@@ -1812,16 +1812,17 @@ var TEAM_CSS = `
   [data-concerto-member-row] { display: flex !important; flex-direction: row !important; align-items: flex-start; gap: 12px !important; }
   [data-concerto-member-row] > .we-avatar { display: none !important; }
   [data-concerto-member-row] > [data-slot="conversation.chat.node"] > * { flex: 1 1 auto; min-width: 0; }
-  [data-concerto-member-row] > .concerto-message-avatar { order: -1; flex: 0 0 48px !important; width: 48px; }
+  [data-concerto-member-row] > .concerto-message-avatar { order: -1; flex: 0 0 54px !important; width: 54px; }
   .concerto-message-avatar button {
     box-sizing: border-box;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 2px;
-    width: 48px;
-    min-height: 60px;
-    padding: 4px 2px;
+    justify-content: center;
+    gap: 3px;
+    width: 54px;
+    min-height: 54px;
+    padding: 5px 3px;
     background: var(--cc-card-nested-bg);
     backdrop-filter: var(--cc-backdrop-blur);
     -webkit-backdrop-filter: var(--cc-backdrop-blur);
@@ -1832,7 +1833,7 @@ var TEAM_CSS = `
     font-family: var(--cc-font-sans);
     font-size: var(--cc-fs-micro);
     font-weight: var(--cc-fw-strong);
-    line-height: 1.3;
+    line-height: 1.2;
     cursor: pointer;
     transition: background-color var(--cc-dur-fast) var(--cc-ease), border-color var(--cc-dur-fast) var(--cc-ease);
   }
@@ -1842,7 +1843,7 @@ var TEAM_CSS = `
     color: var(--cc-text-primary);
   }
   .concerto-message-avatar button[data-state="attention"] svg { animation: concerto-float 2.4s ease-in-out infinite; }
-  .concerto-message-avatar small { font: inherit; max-width: 44px; overflow-wrap: anywhere; }
+  .concerto-message-avatar small { font: inherit; font-size: var(--cc-fs-micro); line-height: 1.2; max-width: 48px; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; }
 
   .concerto-turn-anchor { display: contents; }
   .concerto-turn-card {
@@ -17132,11 +17133,15 @@ function ConcertoTurnCard({ sessionId, turn }) {
         "button",
         {
           type: "button",
+          className: "concerto-surface",
+          "data-concerto-theme": hostTheme.colorScheme,
+          style: hostTheme.cssVars,
+          title: speaker.id,
           "data-state": error ? "unknown" : memberState(snapshot, speaker),
           "aria-label": speaker.id + " \xB7 " + (speaker.roleKind === "commander" ? "\u6307\u6325\u8005" : "\u6210\u5458") + "\uFF0C\u67E5\u770B\u5F53\u524D\u56E2\u961F\u72B6\u6001",
           onClick: () => reveal(speaker.id)
         },
-        h(MemberGlyph, { member: speaker, state: error ? "unknown" : memberState(snapshot, speaker), size: 36 }),
+        h(MemberGlyph, { member: speaker, state: error ? "unknown" : memberState(snapshot, speaker), size: 34 }),
         h("small", null, speaker.id)
       ),
       mount,

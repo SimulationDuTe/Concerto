@@ -445,11 +445,15 @@ export function ConcertoTurnCard({ sessionId, turn }) {
     speaker && placement.mounts.map((mount, index) => createPortal(
       h('button', {
         type: 'button',
+        className: 'concerto-surface',
+        'data-concerto-theme': hostTheme.colorScheme,
+        style: hostTheme.cssVars,
+        title: speaker.id,
         'data-state': error ? 'unknown' : memberState(snapshot, speaker),
         'aria-label': speaker.id + ' · ' + (speaker.roleKind === 'commander' ? '指挥者' : '成员') + '，查看当前团队状态',
         onClick: () => reveal(speaker.id),
       },
-      h(MemberGlyph, { member: speaker, state: error ? 'unknown' : memberState(snapshot, speaker), size: 36 }),
+      h(MemberGlyph, { member: speaker, state: error ? 'unknown' : memberState(snapshot, speaker), size: 34 }),
       h('small', null, speaker.id)),
       mount,
       String(index))),
