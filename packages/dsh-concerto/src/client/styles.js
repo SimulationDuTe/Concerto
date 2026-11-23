@@ -978,6 +978,33 @@ export const TEAM_CSS = `
   .concerto-stage-arc--handoff { fill: none; stroke: var(--cc-state-review); stroke-width: 2.5; stroke-dasharray: 6 5; stroke-linecap: round; animation: concerto-stage-flow 1.1s linear infinite; filter: drop-shadow(0 0 4px color-mix(in srgb, var(--cc-state-review) 55%, transparent)); }
   .concerto-stage-pulse-dot { fill: var(--cc-accent); }
   .concerto-stage-pulse-dot--handoff { fill: var(--cc-state-review); }
+  /* Live Speech Bubble & Drag-and-Drop Targets */
+  .concerto-speech-bubble { position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); z-index: 5; max-width: 168px; padding: 3px 8px; border-radius: var(--cc-radius-pill); border: 1px solid var(--cc-border); background: var(--cc-card-bg); color: var(--cc-text-primary); font-size: var(--cc-fs-micro); line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; box-shadow: var(--cc-shadow-sm); animation: concerto-stage-expand 0.2s var(--cc-ease); }
+  .concerto-speech-bubble[data-tone="active"] { border-color: color-mix(in srgb, var(--cc-accent) 55%, var(--cc-border)); color: var(--cc-accent-text); }
+  .concerto-speech-bubble[data-tone="attention"] { border-color: var(--cc-state-attention); color: var(--cc-state-attention); }
+  .concerto-speech-bubble[data-tone="done"] { border-color: var(--cc-state-done); color: var(--cc-state-done); }
+  .concerto-live-node--drop-target .concerto-sprite { outline: 2px dashed var(--cc-accent); outline-offset: 2px; background: var(--cc-accent-soft); }
+  .concerto-kcard--dragging { opacity: 0.55; }
+  .concerto-kcard--drop-over { outline: 2px dashed var(--cc-accent); }
+  /* Inline Unified Diff Viewer */
+  .concerto-diff-viewer { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; max-height: 320px; overflow: auto; }
+  .concerto-diff-file { border: 1px solid var(--cc-border-subtle); border-radius: var(--cc-radius-ctrl); background: var(--cc-card-nested-bg); overflow: hidden; }
+  .concerto-diff-file-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 5px 8px; cursor: pointer; font-size: var(--cc-fs-caption); font-weight: var(--cc-fw-strong); background: var(--cc-card-bg); }
+  .concerto-diff-counts { display: inline-flex; gap: 6px; }
+  .concerto-diff-add-count { color: var(--cc-state-done); }
+  .concerto-diff-del-count { color: var(--cc-state-blocked); }
+  .concerto-diff-rows { font-family: var(--cc-font-mono); font-size: var(--cc-fs-code); line-height: 1.45; overflow-x: auto; }
+  .concerto-diff-row { display: grid; grid-template-columns: 36px 36px minmax(0, 1fr); padding: 0 6px; white-space: pre; }
+  .concerto-diff-row--add { background: color-mix(in srgb, var(--cc-state-done) 14%, transparent); color: var(--cc-text-primary); }
+  .concerto-diff-row--del { background: color-mix(in srgb, var(--cc-state-blocked) 14%, transparent); color: var(--cc-text-primary); }
+  .concerto-diff-row--hunk { background: color-mix(in srgb, var(--cc-accent) 10%, transparent); color: var(--cc-accent-text); }
+  .concerto-diff-ln { color: var(--cc-text-muted); user-select: none; text-align: right; padding-right: 6px; }
+  .concerto-diff-code { overflow-wrap: normal; }
+  .concerto-diff-fallback { margin: 6px 0 0; max-height: 240px; overflow: auto; padding: 8px; border-radius: var(--cc-radius-ctrl); background: var(--cc-card-nested-bg); font-family: var(--cc-font-mono); font-size: var(--cc-fs-code); white-space: pre-wrap; }
+  /* Command Palette */
+  .concerto-palette-list { display: flex; flex-direction: column; gap: 4px; max-height: 52vh; overflow: auto; }
+  .concerto-palette-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 7px 10px; border: 1px solid transparent; border-radius: var(--cc-radius-ctrl); background: transparent; color: var(--cc-text-primary); font: inherit; font-size: var(--cc-fs-meta); cursor: pointer; }
+  .concerto-palette-item:hover, .concerto-palette-item[data-active="true"] { border-color: var(--cc-accent-border); background: var(--cc-accent-soft); }
   /* A/B Compare Race Board */
   .concerto-race-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--cc-space-3); width: 100%; }
   .concerto-race-col { display: flex; flex-direction: column; gap: var(--cc-space-2); padding: var(--cc-space-3); border: 1px solid var(--cc-border-subtle); border-radius: var(--cc-radius-card); background: var(--cc-card-bg); min-width: 0; }
@@ -1015,7 +1042,7 @@ export const TEAM_CSS = `
   .concerto-attention-popover, .concerto-hero-menu-list { animation: concerto-rise var(--cc-dur-fast) var(--cc-ease); }
   @media (prefers-reduced-motion: reduce) {
     .concerto-surface *, .concerto-surface *::before, .concerto-surface *::after { transition: none !important; }
-    .concerto-sprite svg, .concerto-message-avatar svg, .concerto-sprite .concerto-halo-pulse, .concerto-semantic-pill::before, .concerto-stage-arc, .concerto-stage-arc--dispatch, .concerto-stage-arc--handoff, .concerto-live-node--celebrate, .concerto-stage-node--commander .concerto-pixel, .concerto-stage-inspector, .concerto-battle-node--running > rect:first-of-type, .concerto-point-cmd-bar { animation: none !important; }
+    .concerto-sprite svg, .concerto-message-avatar svg, .concerto-sprite .concerto-halo-pulse, .concerto-semantic-pill::before, .concerto-stage-arc, .concerto-stage-arc--dispatch, .concerto-stage-arc--handoff, .concerto-live-node--celebrate, .concerto-speech-bubble, .concerto-stage-node--commander .concerto-pixel, .concerto-stage-inspector, .concerto-battle-node--running > rect:first-of-type, .concerto-point-cmd-bar { animation: none !important; }
     .concerto-live-dot::before, .concerto-tab-btn::after, .concerto-tab-content, .concerto-board-card-list > li, .concerto-jump-banner, .concerto-attention-popover, .concerto-hero-menu-list, .concerto-drawer[open], .concerto-canvas-modal[open], .concerto-drawer::backdrop, .concerto-canvas-modal::backdrop { animation: none !important; }
     .concerto-kcard:hover, .concerto-btn:active:not(:disabled) { transform: none; }
     .concerto-task-highlight, .concerto-card-highlight { animation: none !important; outline: 2px solid var(--cc-accent); }

@@ -2498,6 +2498,33 @@ var TEAM_CSS = `
   .concerto-stage-arc--handoff { fill: none; stroke: var(--cc-state-review); stroke-width: 2.5; stroke-dasharray: 6 5; stroke-linecap: round; animation: concerto-stage-flow 1.1s linear infinite; filter: drop-shadow(0 0 4px color-mix(in srgb, var(--cc-state-review) 55%, transparent)); }
   .concerto-stage-pulse-dot { fill: var(--cc-accent); }
   .concerto-stage-pulse-dot--handoff { fill: var(--cc-state-review); }
+  /* Live Speech Bubble & Drag-and-Drop Targets */
+  .concerto-speech-bubble { position: absolute; bottom: calc(100% + 6px); left: 50%; transform: translateX(-50%); z-index: 5; max-width: 168px; padding: 3px 8px; border-radius: var(--cc-radius-pill); border: 1px solid var(--cc-border); background: var(--cc-card-bg); color: var(--cc-text-primary); font-size: var(--cc-fs-micro); line-height: 1.3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; pointer-events: none; box-shadow: var(--cc-shadow-sm); animation: concerto-stage-expand 0.2s var(--cc-ease); }
+  .concerto-speech-bubble[data-tone="active"] { border-color: color-mix(in srgb, var(--cc-accent) 55%, var(--cc-border)); color: var(--cc-accent-text); }
+  .concerto-speech-bubble[data-tone="attention"] { border-color: var(--cc-state-attention); color: var(--cc-state-attention); }
+  .concerto-speech-bubble[data-tone="done"] { border-color: var(--cc-state-done); color: var(--cc-state-done); }
+  .concerto-live-node--drop-target .concerto-sprite { outline: 2px dashed var(--cc-accent); outline-offset: 2px; background: var(--cc-accent-soft); }
+  .concerto-kcard--dragging { opacity: 0.55; }
+  .concerto-kcard--drop-over { outline: 2px dashed var(--cc-accent); }
+  /* Inline Unified Diff Viewer */
+  .concerto-diff-viewer { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; max-height: 320px; overflow: auto; }
+  .concerto-diff-file { border: 1px solid var(--cc-border-subtle); border-radius: var(--cc-radius-ctrl); background: var(--cc-card-nested-bg); overflow: hidden; }
+  .concerto-diff-file-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 5px 8px; cursor: pointer; font-size: var(--cc-fs-caption); font-weight: var(--cc-fw-strong); background: var(--cc-card-bg); }
+  .concerto-diff-counts { display: inline-flex; gap: 6px; }
+  .concerto-diff-add-count { color: var(--cc-state-done); }
+  .concerto-diff-del-count { color: var(--cc-state-blocked); }
+  .concerto-diff-rows { font-family: var(--cc-font-mono); font-size: var(--cc-fs-code); line-height: 1.45; overflow-x: auto; }
+  .concerto-diff-row { display: grid; grid-template-columns: 36px 36px minmax(0, 1fr); padding: 0 6px; white-space: pre; }
+  .concerto-diff-row--add { background: color-mix(in srgb, var(--cc-state-done) 14%, transparent); color: var(--cc-text-primary); }
+  .concerto-diff-row--del { background: color-mix(in srgb, var(--cc-state-blocked) 14%, transparent); color: var(--cc-text-primary); }
+  .concerto-diff-row--hunk { background: color-mix(in srgb, var(--cc-accent) 10%, transparent); color: var(--cc-accent-text); }
+  .concerto-diff-ln { color: var(--cc-text-muted); user-select: none; text-align: right; padding-right: 6px; }
+  .concerto-diff-code { overflow-wrap: normal; }
+  .concerto-diff-fallback { margin: 6px 0 0; max-height: 240px; overflow: auto; padding: 8px; border-radius: var(--cc-radius-ctrl); background: var(--cc-card-nested-bg); font-family: var(--cc-font-mono); font-size: var(--cc-fs-code); white-space: pre-wrap; }
+  /* Command Palette */
+  .concerto-palette-list { display: flex; flex-direction: column; gap: 4px; max-height: 52vh; overflow: auto; }
+  .concerto-palette-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 7px 10px; border: 1px solid transparent; border-radius: var(--cc-radius-ctrl); background: transparent; color: var(--cc-text-primary); font: inherit; font-size: var(--cc-fs-meta); cursor: pointer; }
+  .concerto-palette-item:hover, .concerto-palette-item[data-active="true"] { border-color: var(--cc-accent-border); background: var(--cc-accent-soft); }
   /* A/B Compare Race Board */
   .concerto-race-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--cc-space-3); width: 100%; }
   .concerto-race-col { display: flex; flex-direction: column; gap: var(--cc-space-2); padding: var(--cc-space-3); border: 1px solid var(--cc-border-subtle); border-radius: var(--cc-radius-card); background: var(--cc-card-bg); min-width: 0; }
@@ -2535,7 +2562,7 @@ var TEAM_CSS = `
   .concerto-attention-popover, .concerto-hero-menu-list { animation: concerto-rise var(--cc-dur-fast) var(--cc-ease); }
   @media (prefers-reduced-motion: reduce) {
     .concerto-surface *, .concerto-surface *::before, .concerto-surface *::after { transition: none !important; }
-    .concerto-sprite svg, .concerto-message-avatar svg, .concerto-sprite .concerto-halo-pulse, .concerto-semantic-pill::before, .concerto-stage-arc, .concerto-stage-arc--dispatch, .concerto-stage-arc--handoff, .concerto-live-node--celebrate, .concerto-stage-node--commander .concerto-pixel, .concerto-stage-inspector, .concerto-battle-node--running > rect:first-of-type, .concerto-point-cmd-bar { animation: none !important; }
+    .concerto-sprite svg, .concerto-message-avatar svg, .concerto-sprite .concerto-halo-pulse, .concerto-semantic-pill::before, .concerto-stage-arc, .concerto-stage-arc--dispatch, .concerto-stage-arc--handoff, .concerto-live-node--celebrate, .concerto-speech-bubble, .concerto-stage-node--commander .concerto-pixel, .concerto-stage-inspector, .concerto-battle-node--running > rect:first-of-type, .concerto-point-cmd-bar { animation: none !important; }
     .concerto-live-dot::before, .concerto-tab-btn::after, .concerto-tab-content, .concerto-board-card-list > li, .concerto-jump-banner, .concerto-attention-popover, .concerto-hero-menu-list, .concerto-drawer[open], .concerto-canvas-modal[open], .concerto-drawer::backdrop, .concerto-canvas-modal::backdrop { animation: none !important; }
     .concerto-kcard:hover, .concerto-btn:active:not(:disabled) { transform: none; }
     .concerto-task-highlight, .concerto-card-highlight { animation: none !important; outline: 2px solid var(--cc-accent); }
@@ -4995,7 +5022,7 @@ function AdjudicationCard({ execution, disabled, onSubmit, bare = false }) {
 }
 
 // packages/dsh-concerto/src/client/components/TeamHome.js
-var import_react20 = __toESM(require_react(), 1);
+var import_react21 = __toESM(require_react(), 1);
 
 // packages/dsh-concerto/src/client/components/ExcalidrawImport.js
 var import_react6 = __toESM(require_react(), 1);
@@ -12596,6 +12623,186 @@ function preferredRendererSize(object, renderer, options = {}) {
   }
 }
 
+// packages/dsh-concerto/src/client/components/UnifiedDiffViewer.js
+var import_react20 = __toESM(require_react(), 1);
+function parseUnifiedDiff(rawDiff) {
+  const text = typeof rawDiff === "string" ? rawDiff : "";
+  if (!text.trim()) return [];
+  const lines = text.split(/\r?\n/);
+  const files = [];
+  let current = null;
+  let oldLine = 0;
+  let newLine = 0;
+  const ensureFile = (name) => {
+    current = { file: name || "changes", added: 0, removed: 0, rows: [] };
+    files.push(current);
+  };
+  for (const line of lines) {
+    const gitHeader = /^diff --git a\/(.+?) b\/(.+)$/.exec(line);
+    if (gitHeader) {
+      ensureFile(gitHeader[2]);
+      continue;
+    }
+    if (!current) {
+      if (line.startsWith("@@ ") || line.startsWith("+++ ") || line.startsWith("--- ")) {
+        ensureFile("diff");
+      } else {
+        continue;
+      }
+    }
+    if (line.startsWith("index ") || line.startsWith("new file mode") || line.startsWith("deleted file mode") || line.startsWith("--- ") || line.startsWith("+++ ")) {
+      continue;
+    }
+    const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@(.*)$/.exec(line);
+    if (hunk) {
+      oldLine = Number.parseInt(hunk[1], 10) || 1;
+      newLine = Number.parseInt(hunk[2], 10) || 1;
+      current.rows.push({ kind: "hunk", oldNo: "", newNo: "", text: line });
+      continue;
+    }
+    if (line.startsWith("+")) {
+      current.added += 1;
+      current.rows.push({ kind: "add", oldNo: "", newNo: String(newLine++), text: line });
+    } else if (line.startsWith("-")) {
+      current.removed += 1;
+      current.rows.push({ kind: "del", oldNo: String(oldLine++), newNo: "", text: line });
+    } else if (line.startsWith("\\")) {
+      current.rows.push({ kind: "meta", oldNo: "", newNo: "", text: line });
+    } else {
+      current.rows.push({ kind: "ctx", oldNo: String(oldLine++), newNo: String(newLine++), text: line });
+    }
+  }
+  return files;
+}
+function UnifiedDiffViewer({ diff = "", emptyText = "\u6682\u65E0\u6587\u672C\u6539\u52A8\u3002" }) {
+  const files = import_react20.default.useMemo(() => parseUnifiedDiff(diff), [diff]);
+  if (!diff || !diff.trim()) {
+    return h("div", { className: "concerto-quiet" }, emptyText);
+  }
+  if (files.length === 0) {
+    return h("pre", { className: "concerto-diff-fallback" }, diff);
+  }
+  return h(
+    "div",
+    { className: "concerto-diff-viewer", "data-concerto-diff-viewer": "true" },
+    files.map((f, idx) => h(
+      "details",
+      {
+        key: `${f.file}-${idx}`,
+        className: "concerto-diff-file",
+        open: files.length <= 4 || idx === 0
+      },
+      h(
+        "summary",
+        { className: "concerto-diff-file-head" },
+        h("span", { className: "concerto-id" }, f.file),
+        h(
+          "span",
+          { className: "concerto-diff-counts concerto-num" },
+          f.added > 0 && h("span", { className: "concerto-diff-add-count" }, `+${f.added}`),
+          f.removed > 0 && h("span", { className: "concerto-diff-del-count" }, `-${f.removed}`)
+        )
+      ),
+      h(
+        "div",
+        { className: "concerto-diff-rows" },
+        f.rows.map((row, rIdx) => h(
+          "div",
+          {
+            key: rIdx,
+            className: `concerto-diff-row concerto-diff-row--${row.kind}`
+          },
+          h("span", { className: "concerto-diff-ln concerto-num", "aria-hidden": true }, row.oldNo),
+          h("span", { className: "concerto-diff-ln concerto-num", "aria-hidden": true }, row.newNo),
+          h("span", { className: "concerto-diff-code" }, row.text)
+        ))
+      )
+    ))
+  );
+}
+
+// packages/dsh-concerto/src/client/notifications.js
+var NOTIFY_PREFS_KEY = "concerto:notify-prefs:v1";
+function readNotifyPrefs() {
+  try {
+    if (typeof localStorage === "undefined") return { sound: false, desktop: false };
+    const raw = JSON.parse(localStorage.getItem(NOTIFY_PREFS_KEY) || "{}");
+    return {
+      sound: raw?.sound === true,
+      desktop: raw?.desktop === true
+    };
+  } catch {
+    return { sound: false, desktop: false };
+  }
+}
+function writeNotifyPrefs(next) {
+  const normalized = {
+    sound: Boolean(next?.sound),
+    desktop: Boolean(next?.desktop)
+  };
+  try {
+    if (typeof localStorage !== "undefined") {
+      localStorage.setItem(NOTIFY_PREFS_KEY, JSON.stringify(normalized));
+    }
+  } catch {
+  }
+  return normalized;
+}
+function playConcertoChime(kind = "attention") {
+  try {
+    const AudioCtx = typeof window !== "undefined" && (window.AudioContext || window.webkitAudioContext);
+    if (!AudioCtx) return false;
+    const ctx = new AudioCtx();
+    const notes = kind === "complete" ? [523.25, 659.25, 783.99] : [392, 587.33];
+    const now = ctx.currentTime;
+    notes.forEach((freq, idx) => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "triangle";
+      osc.frequency.setValueAtTime(freq, now + idx * 0.11);
+      gain.gain.setValueAtTime(1e-4, now + idx * 0.11);
+      gain.gain.exponentialRampToValueAtTime(0.05, now + idx * 0.11 + 0.02);
+      gain.gain.exponentialRampToValueAtTime(1e-4, now + idx * 0.11 + 0.34);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + idx * 0.11);
+      osc.stop(now + idx * 0.11 + 0.36);
+    });
+    setTimeout(() => {
+      try {
+        ctx.close();
+      } catch {
+      }
+    }, 1e3);
+    return true;
+  } catch {
+    return false;
+  }
+}
+async function requestDesktopNotificationPermission() {
+  try {
+    if (typeof window === "undefined" || typeof window.Notification !== "function") return "unsupported";
+    if (window.Notification.permission === "granted") return "granted";
+    if (window.Notification.permission === "denied") return "denied";
+    return await window.Notification.requestPermission();
+  } catch {
+    return "unsupported";
+  }
+}
+function sendDesktopNotification(title, body) {
+  try {
+    if (typeof window === "undefined" || typeof window.Notification !== "function") return false;
+    if (window.Notification.permission !== "granted") return false;
+    new window.Notification(String(title || "Concerto"), {
+      body: String(body || ""),
+      silent: true
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 // packages/dsh-concerto/src/client/components/TeamHome.js
 var KANBAN_COLUMNS = [
   { id: "pending", title: "\u5F85\u6D3E\u53D1", cls: "concerto-state-idle" },
@@ -12855,41 +13062,129 @@ function ConcertoTeamView({ sessionId, openView }) {
   useTeamCss();
   const { info, error, refresh } = useTeamSession(sessionId);
   const snapshot = info?.snapshot;
-  const initialView = import_react20.default.useMemo(() => readSessionViewState(sessionId), [sessionId]);
-  const containerRef = import_react20.default.useRef(null);
-  const taskRefs = import_react20.default.useRef(/* @__PURE__ */ new Map());
-  const taskCardRefs = import_react20.default.useRef(/* @__PURE__ */ new Map());
-  const boardColumnRefs = import_react20.default.useRef(/* @__PURE__ */ new Map());
-  const boardScrollRef = import_react20.default.useRef(null);
-  const restoredScrollRef = import_react20.default.useRef(false);
-  const compactRef = import_react20.default.useRef(false);
-  const expandedHeroHeightRef = import_react20.default.useRef(0);
-  const compactHeroHeightRef = import_react20.default.useRef(0);
-  const lastCommand = import_react20.default.useRef(null);
-  const tabsId = import_react20.default.useId();
-  const pinRequestRef = import_react20.default.useRef(null);
-  const [drawerState, setDrawerState] = import_react20.default.useState({ memberId: "", tab: "messages", returnTaskId: "" });
-  const [inspectorStack, setInspectorStack] = import_react20.default.useState([]);
-  const [activeTab, setActiveTab] = import_react20.default.useState(initialView.activeTab || "overview");
-  const [selectedTaskId, setSelectedTaskId] = import_react20.default.useState(initialView.selectedTaskId || "");
-  const [inspectorWide, setInspectorWide] = import_react20.default.useState(false);
-  const [artifactFilters, setArtifactFilters] = import_react20.default.useState(initialView.artifactFilters || { taskId: "all", memberId: "all", type: "all" });
-  const [savedFilterBeforeJump, setSavedFilterBeforeJump] = import_react20.default.useState(null);
-  const [jumpOrigin, setJumpOrigin] = import_react20.default.useState(null);
-  const [compact, setCompact] = import_react20.default.useState(false);
-  const [attentionOpen, setAttentionOpen] = import_react20.default.useState(false);
-  const [activeBoardColumn, setActiveBoardColumn] = import_react20.default.useState("pending");
-  const [optimisticUserPins, setOptimisticUserPins] = import_react20.default.useState(null);
-  const [pinningRef, setPinningRef] = import_react20.default.useState("");
-  const [pinFailure, setPinFailure] = import_react20.default.useState(null);
-  const [highlightTaskId, setHighlightTaskId] = import_react20.default.useState("");
-  const [highlightObjectId, setHighlightObjectId] = import_react20.default.useState("");
-  const [pinnedPreview, setPinnedPreview] = import_react20.default.useState(null);
-  const [filePreview, setFilePreview] = import_react20.default.useState(null);
-  const [reportModal, setReportModal] = import_react20.default.useState(null);
-  const [memoryOpen, setMemoryOpen] = import_react20.default.useState(false);
-  const [approvalRulesOpen, setApprovalRulesOpen] = import_react20.default.useState(false);
-  const openCloseoutReport = import_react20.default.useCallback(async () => {
+  const initialView = import_react21.default.useMemo(() => readSessionViewState(sessionId), [sessionId]);
+  const containerRef = import_react21.default.useRef(null);
+  const taskRefs = import_react21.default.useRef(/* @__PURE__ */ new Map());
+  const taskCardRefs = import_react21.default.useRef(/* @__PURE__ */ new Map());
+  const boardColumnRefs = import_react21.default.useRef(/* @__PURE__ */ new Map());
+  const boardScrollRef = import_react21.default.useRef(null);
+  const restoredScrollRef = import_react21.default.useRef(false);
+  const compactRef = import_react21.default.useRef(false);
+  const expandedHeroHeightRef = import_react21.default.useRef(0);
+  const compactHeroHeightRef = import_react21.default.useRef(0);
+  const lastCommand = import_react21.default.useRef(null);
+  const tabsId = import_react21.default.useId();
+  const pinRequestRef = import_react21.default.useRef(null);
+  const [drawerState, setDrawerState] = import_react21.default.useState({ memberId: "", tab: "messages", returnTaskId: "" });
+  const [inspectorStack, setInspectorStack] = import_react21.default.useState([]);
+  const [activeTab, setActiveTab] = import_react21.default.useState(initialView.activeTab || "overview");
+  const [selectedTaskId, setSelectedTaskId] = import_react21.default.useState(initialView.selectedTaskId || "");
+  const [inspectorWide, setInspectorWide] = import_react21.default.useState(false);
+  const [artifactFilters, setArtifactFilters] = import_react21.default.useState(initialView.artifactFilters || { taskId: "all", memberId: "all", type: "all" });
+  const [savedFilterBeforeJump, setSavedFilterBeforeJump] = import_react21.default.useState(null);
+  const [jumpOrigin, setJumpOrigin] = import_react21.default.useState(null);
+  const [compact, setCompact] = import_react21.default.useState(false);
+  const [attentionOpen, setAttentionOpen] = import_react21.default.useState(false);
+  const [activeBoardColumn, setActiveBoardColumn] = import_react21.default.useState("pending");
+  const [optimisticUserPins, setOptimisticUserPins] = import_react21.default.useState(null);
+  const [pinningRef, setPinningRef] = import_react21.default.useState("");
+  const [pinFailure, setPinFailure] = import_react21.default.useState(null);
+  const [highlightTaskId, setHighlightTaskId] = import_react21.default.useState("");
+  const [highlightObjectId, setHighlightObjectId] = import_react21.default.useState("");
+  const [pinnedPreview, setPinnedPreview] = import_react21.default.useState(null);
+  const [filePreview, setFilePreview] = import_react21.default.useState(null);
+  const [reportModal, setReportModal] = import_react21.default.useState(null);
+  const [memoryOpen, setMemoryOpen] = import_react21.default.useState(false);
+  const [approvalRulesOpen, setApprovalRulesOpen] = import_react21.default.useState(false);
+  const [paletteOpen, setPaletteOpen] = import_react21.default.useState(false);
+  const [notifyPrefs, setNotifyPrefs] = import_react21.default.useState(() => readNotifyPrefs());
+  const [draggingTaskId, setDraggingTaskId] = import_react21.default.useState("");
+  const [dropOverTaskId, setDropOverTaskId] = import_react21.default.useState("");
+  const [pendingOrder, setPendingOrder] = import_react21.default.useState(() => {
+    try {
+      const raw = typeof localStorage !== "undefined" ? localStorage.getItem(`concerto:pending-order:${sessionId}`) : "";
+      const arr = raw ? JSON.parse(raw) : [];
+      return Array.isArray(arr) ? arr : [];
+    } catch {
+      return [];
+    }
+  });
+  const prevPendingIdsRef = import_react21.default.useRef(null);
+  const prevGoalDoneRef = import_react21.default.useRef(null);
+  import_react21.default.useEffect(() => {
+    if (typeof window === "undefined") return void 0;
+    const onKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && String(e.key || "").toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+  const toggleSoundNotify = import_react21.default.useCallback(() => {
+    setNotifyPrefs((prev) => {
+      const next = writeNotifyPrefs({ ...prev, sound: !prev.sound });
+      if (next.sound) playConcertoChime("complete");
+      return next;
+    });
+  }, []);
+  const toggleDesktopNotify = import_react21.default.useCallback(async () => {
+    if (!notifyPrefs.desktop) {
+      const perm = await requestDesktopNotificationPermission();
+      if (perm !== "granted") {
+        setActionError(perm === "denied" ? "\u6D4F\u89C8\u5668\u5DF2\u62D2\u7EDD\u684C\u9762\u901A\u77E5\u6743\u9650\uFF0C\u8BF7\u5728\u7CFB\u7EDF\u6216\u7AD9\u70B9\u8BBE\u7F6E\u4E2D\u5F00\u542F\u3002" : "\u5F53\u524D\u73AF\u5883\u4E0D\u652F\u6301\u684C\u9762\u7CFB\u7EDF\u901A\u77E5\u3002");
+        return;
+      }
+    }
+    setNotifyPrefs((prev) => writeNotifyPrefs({ ...prev, desktop: !prev.desktop }));
+  }, [notifyPrefs.desktop]);
+  const reorderPendingTask = import_react21.default.useCallback((dragId, targetId, allPendingIds) => {
+    if (!dragId || !targetId || dragId === targetId) return;
+    const base = [.../* @__PURE__ */ new Set([...pendingOrder.filter((id) => allPendingIds.includes(id)), ...allPendingIds])];
+    const fromIdx = base.indexOf(dragId);
+    const toIdx = base.indexOf(targetId);
+    if (fromIdx < 0 || toIdx < 0) return;
+    base.splice(fromIdx, 1);
+    base.splice(toIdx, 0, dragId);
+    setPendingOrder(base);
+    try {
+      if (typeof localStorage !== "undefined") localStorage.setItem(`concerto:pending-order:${sessionId}`, JSON.stringify(base));
+    } catch {
+    }
+  }, [pendingOrder, sessionId]);
+  import_react21.default.useEffect(() => {
+    const snap = info?.snapshot;
+    if (!snap) return;
+    const curPending = pendingRequests(snap);
+    const curPendingIds = new Set(curPending.map((r) => r.requestId));
+    const curGoalDone = snap.goalCompletion?.state === "completed";
+    if (prevPendingIdsRef.current === null) {
+      prevPendingIdsRef.current = curPendingIds;
+      prevGoalDoneRef.current = curGoalDone;
+      return;
+    }
+    const newReqs = curPending.filter((r) => !prevPendingIdsRef.current.has(r.requestId));
+    const justCompleted = curGoalDone && !prevGoalDoneRef.current;
+    prevPendingIdsRef.current = curPendingIds;
+    prevGoalDoneRef.current = curGoalDone;
+    if (newReqs.length > 0) {
+      if (notifyPrefs.sound) playConcertoChime("attention");
+      if (notifyPrefs.desktop) {
+        const first = newReqs[0];
+        sendDesktopNotification(
+          `Concerto \xB7 ${first.kind === "approval" ? "\u9700\u8981\u4F60\u5BA1\u6279" : "\u6210\u5458\u5411\u4F60\u63D0\u95EE"}`,
+          `${first.memberId || "\u6210\u5458"}\uFF08${first.taskId || ""}\uFF09\u6B63\u5728\u7B49\u5F85\u4F60\u7684\u786E\u8BA4`
+        );
+      }
+    } else if (justCompleted) {
+      if (notifyPrefs.sound) playConcertoChime("complete");
+      if (notifyPrefs.desktop) {
+        sendDesktopNotification("Concerto \xB7 \u76EE\u6807\u5DF2\u7ED3\u9879", snap.goalCompletion?.summary || "\u6240\u6709\u4EFB\u52A1\u5DF2\u5B8C\u6210\uFF0C\u53EF\u4E00\u952E\u5BFC\u51FA\u7ED3\u9879\u590D\u76D8\u5355\u3002");
+      }
+    }
+  }, [info, notifyPrefs]);
+  const openCloseoutReport = import_react21.default.useCallback(async () => {
     setReportModal({ loading: true, error: "", markdown: "", filename: "concerto-report.md", copied: false });
     try {
       const res = await request(`/runs/report?sessionId=${encodeURIComponent(sessionId)}`);
@@ -12905,26 +13200,26 @@ function ConcertoTeamView({ sessionId, openView }) {
       setReportModal({ loading: false, error: error2?.message || "\u751F\u6210\u7ED3\u9879\u4EA4\u4ED8\u5355\u5931\u8D25", markdown: "", filename: "concerto-report.md", copied: false });
     }
   }, [sessionId]);
-  const [busy, setBusy] = import_react20.default.useState(false);
-  const [actionError, setActionError] = import_react20.default.useState("");
-  const [runLimitsOpen, setRunLimitsOpen] = import_react20.default.useState(false);
-  const [runLimitsError, setRunLimitsError] = import_react20.default.useState("");
+  const [busy, setBusy] = import_react21.default.useState(false);
+  const [actionError, setActionError] = import_react21.default.useState("");
+  const [runLimitsOpen, setRunLimitsOpen] = import_react21.default.useState(false);
+  const [runLimitsError, setRunLimitsError] = import_react21.default.useState("");
   const hostTheme = useHostTheme();
   const isLight = hostTheme.isLight;
   const effectiveTheme = hostTheme.colorScheme;
-  const snapshotViewObjectsRef = import_react20.default.useRef([]);
+  const snapshotViewObjectsRef = import_react21.default.useRef([]);
   snapshotViewObjectsRef.current = Array.isArray(snapshot?.viewObjects) ? snapshot.viewObjects : [];
-  const artifactFiltersRef = import_react20.default.useRef(artifactFilters);
+  const artifactFiltersRef = import_react21.default.useRef(artifactFilters);
   artifactFiltersRef.current = artifactFilters;
-  const activeTabRef = import_react20.default.useRef(activeTab);
+  const activeTabRef = import_react21.default.useRef(activeTab);
   activeTabRef.current = activeTab;
-  const selectedTaskIdRef = import_react20.default.useRef(selectedTaskId);
+  const selectedTaskIdRef = import_react21.default.useRef(selectedTaskId);
   selectedTaskIdRef.current = selectedTaskId;
-  const drawerStateRef = import_react20.default.useRef(drawerState);
+  const drawerStateRef = import_react21.default.useRef(drawerState);
   drawerStateRef.current = drawerState;
-  const inspectorStackRef = import_react20.default.useRef(inspectorStack);
+  const inspectorStackRef = import_react21.default.useRef(inspectorStack);
   inspectorStackRef.current = inspectorStack;
-  import_react20.default.useEffect(() => {
+  import_react21.default.useEffect(() => {
     const vs = readSessionViewState(sessionId);
     setDrawerState({ memberId: "", tab: "messages", returnTaskId: "" });
     setInspectorStack([]);
@@ -12950,12 +13245,12 @@ function ConcertoTeamView({ sessionId, openView }) {
     restoredScrollRef.current = false;
     lastCommand.current = null;
   }, [sessionId]);
-  import_react20.default.useEffect(() => {
+  import_react21.default.useEffect(() => {
     if (optimisticUserPins && JSON.stringify(snapshot?.userPinnedRefs || []) === JSON.stringify(optimisticUserPins)) {
       setOptimisticUserPins(null);
     }
   }, [snapshot?.userPinnedRefs, optimisticUserPins]);
-  import_react20.default.useEffect(() => {
+  import_react21.default.useEffect(() => {
     const consumePending = () => {
       const pending2 = consumeMemberDrawerOpen(sessionId);
       if (pending2?.memberId) {
@@ -12967,7 +13262,7 @@ function ConcertoTeamView({ sessionId, openView }) {
       if (targetSessionId === sessionId) consumePending();
     });
   }, [sessionId]);
-  import_react20.default.useLayoutEffect(() => {
+  import_react21.default.useLayoutEffect(() => {
     if (restoredScrollRef.current || !snapshot || !containerRef.current) return;
     const el = containerRef.current;
     const savedTop = readSessionViewState(sessionId).scrollTop;
@@ -12991,7 +13286,7 @@ function ConcertoTeamView({ sessionId, openView }) {
     }
     restoredScrollRef.current = true;
   }, [sessionId, snapshot]);
-  import_react20.default.useLayoutEffect(() => {
+  import_react21.default.useLayoutEffect(() => {
     const root = containerRef.current;
     const header = root?.querySelector("header");
     if (!header) return;
@@ -13018,7 +13313,7 @@ function ConcertoTeamView({ sessionId, openView }) {
     observer.observe(root);
     return () => observer.disconnect();
   }, [sessionId, Boolean(snapshot)]);
-  import_react20.default.useEffect(() => {
+  import_react21.default.useEffect(() => {
     const root = boardScrollRef.current;
     if (activeTab !== "tasks" || !root || typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver((entries) => {
@@ -13028,14 +13323,14 @@ function ConcertoTeamView({ sessionId, openView }) {
     for (const element of boardColumnRefs.current.values()) observer.observe(element);
     return () => observer.disconnect();
   }, [activeTab, snapshot?.tasks?.length, selectedTaskId, inspectorWide]);
-  const closeAttention = import_react20.default.useCallback(() => setAttentionOpen(false), []);
-  const changeTab = import_react20.default.useCallback((tab, keepJumpOrigin = false) => {
+  const closeAttention = import_react21.default.useCallback(() => setAttentionOpen(false), []);
+  const changeTab = import_react21.default.useCallback((tab, keepJumpOrigin = false) => {
     setAttentionOpen(false);
     if (!keepJumpOrigin) setJumpOrigin(null);
     setActiveTab(tab);
     writeSessionViewState(sessionId, { activeTab: tab });
   }, [sessionId]);
-  const updateFilters = import_react20.default.useCallback((patch) => {
+  const updateFilters = import_react21.default.useCallback((patch) => {
     setSavedFilterBeforeJump(null);
     setArtifactFilters((prev) => {
       const next = { ...prev, ...patch };
@@ -13043,14 +13338,14 @@ function ConcertoTeamView({ sessionId, openView }) {
       return next;
     });
   }, [sessionId]);
-  const restoreSavedFilters = import_react20.default.useCallback(() => {
+  const restoreSavedFilters = import_react21.default.useCallback(() => {
     if (!savedFilterBeforeJump?.filters) return;
     const prevFilters = { ...savedFilterBeforeJump.filters };
     setSavedFilterBeforeJump(null);
     setArtifactFilters(prevFilters);
     writeSessionViewState(sessionId, { artifactFilters: prevFilters });
   }, [sessionId, savedFilterBeforeJump]);
-  const goInspectorBack = import_react20.default.useCallback(() => {
+  const goInspectorBack = import_react21.default.useCallback(() => {
     const stack = [...inspectorStackRef.current];
     const previous = stack.pop();
     if (!previous) return false;
@@ -13072,7 +13367,7 @@ function ConcertoTeamView({ sessionId, openView }) {
     });
     return true;
   }, [sessionId]);
-  const openMemberDrawer = import_react20.default.useCallback((memberId, tab = "messages") => {
+  const openMemberDrawer = import_react21.default.useCallback((memberId, tab = "messages") => {
     if (!memberId) return;
     setAttentionOpen(false);
     const visibleTaskId = activeTabRef.current === "tasks" ? selectedTaskIdRef.current : "";
@@ -13090,12 +13385,12 @@ function ConcertoTeamView({ sessionId, openView }) {
     }
     setDrawerState({ memberId, tab, returnTaskId: "" });
   }, [sessionId]);
-  const closeMemberDrawer = import_react20.default.useCallback((restore = true) => {
+  const closeMemberDrawer = import_react21.default.useCallback((restore = true) => {
     if (restore && goInspectorBack()) return;
     setDrawerState({ memberId: "", tab: "messages", returnTaskId: "" });
     if (restore) setInspectorStack([]);
   }, [goInspectorBack]);
-  const closeTaskInspector = import_react20.default.useCallback(() => {
+  const closeTaskInspector = import_react21.default.useCallback(() => {
     const taskId = selectedTaskIdRef.current;
     setSelectedTaskId("");
     setInspectorStack([]);
@@ -13105,7 +13400,7 @@ function ConcertoTeamView({ sessionId, openView }) {
       taskCardRefs.current.get(taskId)?.focus({ preventScroll: true });
     });
   }, [sessionId]);
-  const returnToJumpOrigin = import_react20.default.useCallback(() => {
+  const returnToJumpOrigin = import_react21.default.useCallback(() => {
     if (!jumpOrigin) return;
     const origin = jumpOrigin;
     setJumpOrigin(null);
@@ -13123,7 +13418,7 @@ function ConcertoTeamView({ sessionId, openView }) {
       openMemberDrawer(origin.memberId, "tasks");
     }
   }, [jumpOrigin, sessionId, openMemberDrawer, tabsId]);
-  const jumpToTask = import_react20.default.useCallback((taskId, origin = null) => {
+  const jumpToTask = import_react21.default.useCallback((taskId, origin = null) => {
     if (!taskId) return;
     setAttentionOpen(false);
     const curTab = activeTabRef.current;
@@ -13165,7 +13460,7 @@ function ConcertoTeamView({ sessionId, openView }) {
       setHighlightTaskId((cur) => cur === taskId ? "" : cur);
     }, 2400);
   }, [sessionId, closeTaskInspector]);
-  const jumpToStageObject = import_react20.default.useCallback((refOrObj, origin = null) => {
+  const jumpToStageObject = import_react21.default.useCallback((refOrObj, origin = null) => {
     setAttentionOpen(false);
     if (!refOrObj || !refOrObj.id) {
       changeTab("artifacts");
@@ -13929,6 +14224,30 @@ function ConcertoTeamView({ sessionId, openView }) {
           className: "concerto-btn concerto-btn--ghost",
           onClick: (event) => {
             event.currentTarget.closest("details")?.removeAttribute("open");
+            setPaletteOpen(true);
+          }
+        }, "\u2318K \u547D\u4EE4\u9762\u677F"),
+        h("button", {
+          type: "button",
+          className: "concerto-btn concerto-btn--ghost",
+          onClick: (event) => {
+            event.currentTarget.closest("details")?.removeAttribute("open");
+            toggleSoundNotify();
+          }
+        }, notifyPrefs.sound ? "\u{1F514} \u4E50\u56E2\u63D0\u793A\u97F3\uFF1A\u5F00" : "\u{1F515} \u4E50\u56E2\u63D0\u793A\u97F3\uFF1A\u5173"),
+        h("button", {
+          type: "button",
+          className: "concerto-btn concerto-btn--ghost",
+          onClick: (event) => {
+            event.currentTarget.closest("details")?.removeAttribute("open");
+            toggleDesktopNotify();
+          }
+        }, notifyPrefs.desktop ? "\u{1F5A5} \u684C\u9762\u901A\u77E5\uFF1A\u5F00" : "\u{1F5A5} \u684C\u9762\u901A\u77E5\uFF1A\u5173"),
+        h("button", {
+          type: "button",
+          className: "concerto-btn concerto-btn--ghost",
+          onClick: (event) => {
+            event.currentTarget.closest("details")?.removeAttribute("open");
             setApprovalRulesOpen(true);
           }
         }, `\u{1F6E1}\uFE0F \u5BA1\u6279\u7B56\u7565${snapshot.approvalRules?.autoApproveReadonly || snapshot.approvalRules?.commandWhitelist?.length ? " \xB7 \u5DF2\u542F\u7528" : ""}`),
@@ -14059,7 +14378,7 @@ function ConcertoTeamView({ sessionId, openView }) {
       "header",
       { className: "concerto-hero", "data-concerto-section": "header", "data-compact": compact ? "true" : void 0 },
       !compact && h(
-        import_react20.default.Fragment,
+        import_react21.default.Fragment,
         null,
         h(
           "div",
@@ -14119,7 +14438,7 @@ function ConcertoTeamView({ sessionId, openView }) {
             }, text, " ", h("b", null, String(count))))
           )
         ),
-        // 实时演奏乐团舞台（指挥者居中 + 点对点协作光脉 + 验收通过轻跳）
+        // 实时演奏乐团舞台（指挥者居中 + 点对点协作光脉 + 悬浮气泡 + 拖拽派发 + 验收通过轻跳）
         h(LiveOrchestraStage, {
           members,
           snapshot,
@@ -14127,7 +14446,11 @@ function ConcertoTeamView({ sessionId, openView }) {
           pending,
           capByMemberId,
           selectedMemberId: drawerState.memberId,
-          onOpenMember: (mid) => openMemberDrawer(mid, "messages")
+          onOpenMember: (mid) => openMemberDrawer(mid, "messages"),
+          onDropTask: canAct ? (taskId, memberId) => {
+            setDraggingTaskId("");
+            command("/tasks/dispatch", { taskId, memberId, callerKind: "ui" });
+          } : null
         }),
         snapshot?.runMetrics && (snapshot.runMetrics.elapsedMs > 0 || snapshot.runMetrics.estimatedTokens > 0 || snapshot.runMetrics.byMember?.length > 0) && h(RunMetricsRadar, {
           metrics: snapshot.runMetrics
@@ -14485,7 +14808,7 @@ function ConcertoTeamView({ sessionId, openView }) {
         }, `${taskAttentionCount} \u9879\u5F85\u5904\u7406${stats.block > 0 ? ` \xB7 ${stats.block} \u9879\u963B\u585E` : ""}`)
       ),
       tasks.length === 0 ? h(EmptyState2, { icon: "\u{1F9ED}", text: "\u6682\u65E0\u4EFB\u52A1\uFF0C\u53EF\u901A\u8FC7\u5E95\u90E8\u8F93\u5165\u6846\u5411\u6307\u6325\u8005\u63D0\u51FA\u76EE\u6807\u3002" }) : h(
-        import_react20.default.Fragment,
+        import_react21.default.Fragment,
         null,
         h(
           "div",
@@ -14524,7 +14847,15 @@ function ConcertoTeamView({ sessionId, openView }) {
                 "aria-label": "\u4EFB\u52A1\u770B\u677F\uFF0C\u7A84\u7A97\u53E3\u53EF\u6A2A\u5411\u6EDA\u52A8"
               },
               KANBAN_COLUMNS.map((col) => {
-                const list = kanbanMap[col.id];
+                const rawList = kanbanMap[col.id];
+                const list = col.id === "pending" && pendingOrder.length > 0 ? [...rawList].sort((a, b) => {
+                  const ia = pendingOrder.indexOf(a.taskId);
+                  const ib = pendingOrder.indexOf(b.taskId);
+                  if (ia === -1 && ib === -1) return 0;
+                  if (ia === -1) return 1;
+                  if (ib === -1) return -1;
+                  return ia - ib;
+                }) : rawList;
                 return h(
                   "section",
                   {
@@ -14554,10 +14885,39 @@ function ConcertoTeamView({ sessionId, openView }) {
                     const member = members.find((m) => m.id === task.memberId);
                     const needsAttention = attentionItems.some((item) => item.taskId === task.taskId) || blocked || unknown;
                     const meta = STATE_META[task.viewState] || STATE_META[task.state] || STATE_META.pending;
+                    const canDragPending = col.id === "pending" && task.state === "pending";
                     return h("li", { key: task.taskId }, h(
                       "article",
                       {
-                        className: "concerto-kcard",
+                        className: `concerto-kcard${draggingTaskId === task.taskId ? " concerto-kcard--dragging" : ""}${dropOverTaskId === task.taskId ? " concerto-kcard--drop-over" : ""}`,
+                        draggable: canDragPending || void 0,
+                        title: canDragPending ? "\u53EF\u62D6\u52A8\u8C03\u6574\u987A\u5E8F\uFF0C\u6216\u76F4\u63A5\u62D6\u5230\u4E0A\u65B9\u5C0F\u7CBE\u7075\u5934\u50CF\u4E00\u952E\u6D3E\u53D1" : void 0,
+                        onDragStart: canDragPending ? (e) => {
+                          setDraggingTaskId(task.taskId);
+                          try {
+                            e.dataTransfer.setData("text/concerto-task-id", task.taskId);
+                            e.dataTransfer.effectAllowed = "move";
+                          } catch {
+                          }
+                        } : void 0,
+                        onDragEnd: canDragPending ? () => {
+                          setDraggingTaskId("");
+                          setDropOverTaskId("");
+                        } : void 0,
+                        onDragOver: canDragPending ? (e) => {
+                          e.preventDefault();
+                          if (dropOverTaskId !== task.taskId) setDropOverTaskId(task.taskId);
+                        } : void 0,
+                        onDragLeave: canDragPending ? () => {
+                          if (dropOverTaskId === task.taskId) setDropOverTaskId("");
+                        } : void 0,
+                        onDrop: canDragPending ? (e) => {
+                          e.preventDefault();
+                          const dragId = e.dataTransfer?.getData("text/concerto-task-id") || draggingTaskId;
+                          setDropOverTaskId("");
+                          setDraggingTaskId("");
+                          reorderPendingTask(dragId, task.taskId, list.map((t) => t.taskId));
+                        } : void 0,
                         "data-concerto-kanban-task": task.taskId,
                         "data-status": col.id,
                         "data-attention": needsAttention ? "true" : void 0,
@@ -14832,13 +15192,66 @@ function ConcertoTeamView({ sessionId, openView }) {
         filePreview.loading && h("p", { className: "concerto-quiet" }, "\u8BFB\u53D6\u6587\u4EF6\u4E2D\u2026"),
         filePreview.error && h("p", { role: "alert", className: "concerto-field-error" }, filePreview.error),
         !filePreview.loading && !filePreview.error && h(
-          import_react20.default.Fragment,
+          import_react21.default.Fragment,
           null,
           h("div", { className: "concerto-quiet" }, `${filePreview.sizeBytes} \u5B57\u8282${filePreview.truncated ? "\uFF08\u4EC5\u663E\u793A\u524D 48 KiB\uFF09" : ""}`),
           h("pre", { style: { margin: 0, maxHeight: "60vh", overflow: "auto", padding: 12, borderRadius: "var(--cc-radius-ctrl)", background: "var(--cc-card-nested-bg)", fontFamily: "var(--cc-font-mono)", fontSize: "var(--cc-fs-code)", whiteSpace: "pre-wrap" } }, filePreview.content)
         )
       )
     ),
+    paletteOpen && h(CommandPaletteDialog, {
+      sessionId,
+      tasks,
+      members,
+      viewObjects,
+      dispatchPaused,
+      notifyPrefs,
+      canAct,
+      onClose: () => setPaletteOpen(false),
+      onChangeTab: (tab) => {
+        setPaletteOpen(false);
+        changeTab(tab);
+      },
+      onJumpTask: (tid) => {
+        setPaletteOpen(false);
+        jumpToTask(tid);
+      },
+      onOpenMember: (mid) => {
+        setPaletteOpen(false);
+        openMemberDrawer(mid, "messages");
+      },
+      onJumpObject: (obj) => {
+        setPaletteOpen(false);
+        jumpToStageObject(obj);
+      },
+      onOpenMemory: () => {
+        setPaletteOpen(false);
+        setMemoryOpen(true);
+      },
+      onOpenApprovalRules: () => {
+        setPaletteOpen(false);
+        setApprovalRulesOpen(true);
+      },
+      onOpenReport: () => {
+        setPaletteOpen(false);
+        openCloseoutReport();
+      },
+      onTogglePause: () => {
+        setPaletteOpen(false);
+        command("/runs/halt", { paused: !dispatchPaused });
+      },
+      onToggleSound: toggleSoundNotify,
+      onToggleDesktop: toggleDesktopNotify,
+      onRefresh: () => {
+        setPaletteOpen(false);
+        refresh();
+      },
+      onSuggest: async (text) => {
+        setPaletteOpen(false);
+        await request("/runs/suggest", { method: "POST", body: JSON.stringify({ sessionId, text }) });
+        refresh();
+      }
+    }),
     approvalRulesOpen && h(ApprovalRulesDialog, {
       sessionId,
       rules: snapshot.approvalRules || { autoApproveReadonly: false, commandWhitelist: [] },
@@ -14939,10 +15352,10 @@ function ConcertoTeamView({ sessionId, openView }) {
   );
 }
 function NonHostedCommanderBar({ sessionId, commander, disabled = false, onSent }) {
-  const [text, setText] = import_react20.default.useState("");
-  const [sending, setSending] = import_react20.default.useState(false);
-  const [reply, setReply] = import_react20.default.useState("");
-  const [err, setErr] = import_react20.default.useState("");
+  const [text, setText] = import_react21.default.useState("");
+  const [sending, setSending] = import_react21.default.useState(false);
+  const [reply, setReply] = import_react21.default.useState("");
+  const [err, setErr] = import_react21.default.useState("");
   const labelText = commander?.source === "api" ? `\u81EA\u5B9A\u4E49 API \u6307\u6325\u8005\uFF08${commander.model || "API"}\uFF09` : `\u5916\u90E8 Agent \u6307\u6325\u8005\uFF08${commander?.connector || "external"}\uFF09`;
   async function onSubmit(event) {
     event?.preventDefault?.();
@@ -15000,10 +15413,10 @@ function NonHostedCommanderBar({ sessionId, commander, disabled = false, onSent 
   );
 }
 function LiveSuggestionBar({ sessionId, disabled = false, onSent }) {
-  const [text, setText] = import_react20.default.useState("");
-  const [sending, setSending] = import_react20.default.useState(false);
-  const [notice, setNotice] = import_react20.default.useState("");
-  const [err, setErr] = import_react20.default.useState("");
+  const [text, setText] = import_react21.default.useState("");
+  const [sending, setSending] = import_react21.default.useState(false);
+  const [notice, setNotice] = import_react21.default.useState("");
+  const [err, setErr] = import_react21.default.useState("");
   async function onSubmit(event) {
     event?.preventDefault?.();
     if (!text.trim() || sending || disabled) return;
@@ -15057,10 +15470,10 @@ function LiveSuggestionBar({ sessionId, disabled = false, onSent }) {
   );
 }
 function WorktreeActionBar({ sessionId, taskId, worktree, disabled = false }) {
-  const [busy, setBusy] = import_react20.default.useState("");
-  const [diffResult, setDiffResult] = import_react20.default.useState(null);
-  const [statusMsg, setStatusMsg] = import_react20.default.useState("");
-  const [errMsg, setErrMsg] = import_react20.default.useState("");
+  const [busy, setBusy] = import_react21.default.useState("");
+  const [diffResult, setDiffResult] = import_react21.default.useState(null);
+  const [statusMsg, setStatusMsg] = import_react21.default.useState("");
+  const [errMsg, setErrMsg] = import_react21.default.useState("");
   async function runAction(kind) {
     setBusy(kind);
     setErrMsg("");
@@ -15108,21 +15521,19 @@ function WorktreeActionBar({ sessionId, taskId, worktree, disabled = false }) {
       { open: true, className: "concerto-set-fold" },
       h("summary", null, `Diff \u9884\u89C8${diffResult.untrackedFiles?.length ? `\uFF08\u542B ${diffResult.untrackedFiles.length} \u4E2A\u672A\u8DDF\u8E2A\u6587\u4EF6\uFF09` : ""}`),
       diffResult.stat && h("pre", { style: { margin: "4px 0", whiteSpace: "pre-wrap", fontFamily: "var(--cc-font-mono)", fontSize: "var(--cc-fs-code)" } }, diffResult.stat),
-      h(
-        "pre",
-        { style: { margin: "4px 0", maxHeight: 240, overflow: "auto", whiteSpace: "pre-wrap", fontFamily: "var(--cc-font-mono)", fontSize: "var(--cc-fs-code)", padding: 8, borderRadius: "var(--cc-radius-ctrl)", background: "var(--cc-card-nested-bg)" } },
-        diffResult.diff || (diffResult.untrackedFiles?.length ? `\u672A\u8DDF\u8E2A\u6587\u4EF6\uFF1A
-${diffResult.untrackedFiles.join("\n")}` : "\u65E0\u6539\u52A8")
-      )
+      h(UnifiedDiffViewer, {
+        diff: diffResult.diff || "",
+        emptyText: diffResult.untrackedFiles?.length ? `\u672A\u8DDF\u8E2A\u6587\u4EF6\uFF1A${diffResult.untrackedFiles.join("\u3001")}` : "\u65E0\u6539\u52A8"
+      })
     )
   );
 }
 function RaceLauncherBar({ sessionId, taskId, workers = [], disabled = false, onStarted }) {
-  const [open, setOpen] = import_react20.default.useState(false);
-  const [memberA, setMemberA] = import_react20.default.useState(workers[0]?.id || "");
-  const [memberB, setMemberB] = import_react20.default.useState(workers[1]?.id || workers[0]?.id || "");
-  const [busy, setBusy] = import_react20.default.useState(false);
-  const [err, setErr] = import_react20.default.useState("");
+  const [open, setOpen] = import_react21.default.useState(false);
+  const [memberA, setMemberA] = import_react21.default.useState(workers[0]?.id || "");
+  const [memberB, setMemberB] = import_react21.default.useState(workers[1]?.id || workers[0]?.id || "");
+  const [busy, setBusy] = import_react21.default.useState(false);
+  const [err, setErr] = import_react21.default.useState("");
   async function onStart() {
     if (!memberA || !memberB || memberA === memberB) {
       setErr("\u8BF7\u9009\u62E9\u4E24\u4F4D\u4E0D\u540C\u7684\u6267\u884C\u8005\u8FDB\u884C\u8D5B\u9A6C");
@@ -15187,9 +15598,9 @@ function RaceLauncherBar({ sessionId, taskId, workers = [], disabled = false, on
   );
 }
 function RaceCompareBoard({ sessionId, parentTask, tasks = [], members = [], disabled = false, onOpenFilePreview, onPicked }) {
-  const [busyId, setBusyId] = import_react20.default.useState("");
-  const [mergeWinner, setMergeWinner] = import_react20.default.useState(false);
-  const [err, setErr] = import_react20.default.useState("");
+  const [busyId, setBusyId] = import_react21.default.useState("");
+  const [mergeWinner, setMergeWinner] = import_react21.default.useState(false);
+  const [err, setErr] = import_react21.default.useState("");
   const race = parentTask.raceGroup;
   const candidates = (race?.candidates ?? []).map((c) => ({
     ...c,
@@ -15273,8 +15684,8 @@ function RaceCompareBoard({ sessionId, parentTask, tasks = [], members = [], dis
   );
 }
 function CloseoutReportBar({ sessionId, goalCompletion, onPreview }) {
-  const [busy, setBusy] = import_react20.default.useState("");
-  const [notice, setNotice] = import_react20.default.useState("");
+  const [busy, setBusy] = import_react21.default.useState("");
+  const [notice, setNotice] = import_react21.default.useState("");
   async function quickAction(kind) {
     setBusy(kind);
     setNotice("");
@@ -15341,16 +15752,16 @@ function CloseoutReportBar({ sessionId, goalCompletion, onPreview }) {
   );
 }
 function TeamMemoryDialog({ sessionId, disabled = false, onClose, onChanged }) {
-  const [tab, setTab] = import_react20.default.useState("skills");
-  const [loading, setLoading] = import_react20.default.useState(true);
-  const [data, setData] = import_react20.default.useState({ projectId: "", skills: [], experiences: [] });
-  const [err, setErr] = import_react20.default.useState("");
-  const [notice, setNotice] = import_react20.default.useState("");
-  const [editingSkill, setEditingSkill] = import_react20.default.useState(null);
-  const [editingExp, setEditingExp] = import_react20.default.useState(null);
-  const [saving, setSaving] = import_react20.default.useState(false);
-  const fileInputRef = import_react20.default.useRef(null);
-  const load = import_react20.default.useCallback(async () => {
+  const [tab, setTab] = import_react21.default.useState("skills");
+  const [loading, setLoading] = import_react21.default.useState(true);
+  const [data, setData] = import_react21.default.useState({ projectId: "", skills: [], experiences: [] });
+  const [err, setErr] = import_react21.default.useState("");
+  const [notice, setNotice] = import_react21.default.useState("");
+  const [editingSkill, setEditingSkill] = import_react21.default.useState(null);
+  const [editingExp, setEditingExp] = import_react21.default.useState(null);
+  const [saving, setSaving] = import_react21.default.useState(false);
+  const fileInputRef = import_react21.default.useRef(null);
+  const load = import_react21.default.useCallback(async () => {
     setLoading(true);
     setErr("");
     try {
@@ -15366,7 +15777,7 @@ function TeamMemoryDialog({ sessionId, disabled = false, onClose, onChanged }) {
       setLoading(false);
     }
   }, [sessionId]);
-  import_react20.default.useEffect(() => {
+  import_react21.default.useEffect(() => {
     load();
   }, [load]);
   async function saveSkill(e) {
@@ -15605,16 +16016,17 @@ function TeamMemoryDialog({ sessionId, disabled = false, onClose, onChanged }) {
     )
   );
 }
-function LiveOrchestraStage({ members = [], snapshot, tasks = [], pending = [], capByMemberId, selectedMemberId, onOpenMember }) {
-  const stageRef = import_react20.default.useRef(null);
-  const nodeRefs = import_react20.default.useRef(/* @__PURE__ */ new Map());
-  const [coords, setCoords] = import_react20.default.useState({ width: 0, height: 0, points: {} });
-  const seenCompletedRef = import_react20.default.useRef(null);
-  const [celebrating, setCelebrating] = import_react20.default.useState(() => /* @__PURE__ */ new Set());
+function LiveOrchestraStage({ members = [], snapshot, tasks = [], pending = [], capByMemberId, selectedMemberId, onOpenMember, onDropTask = null }) {
+  const stageRef = import_react21.default.useRef(null);
+  const nodeRefs = import_react21.default.useRef(/* @__PURE__ */ new Map());
+  const [coords, setCoords] = import_react21.default.useState({ width: 0, height: 0, points: {} });
+  const seenCompletedRef = import_react21.default.useRef(null);
+  const [celebrating, setCelebrating] = import_react21.default.useState(() => /* @__PURE__ */ new Set());
+  const [dropTargetMember, setDropTargetMember] = import_react21.default.useState("");
   const cmdMember = members.find((m) => m.roleKind === "commander") || null;
   const workerMembers = members.filter((m) => m.roleKind === "worker");
   const reviewerMembers = members.filter((m) => m.roleKind === "reviewer");
-  import_react20.default.useEffect(() => {
+  import_react21.default.useEffect(() => {
     const completedIds = new Set(tasks.filter((t) => t.state === "completed").map((t) => t.taskId));
     if (seenCompletedRef.current === null) {
       seenCompletedRef.current = completedIds;
@@ -15641,7 +16053,7 @@ function LiveOrchestraStage({ members = [], snapshot, tasks = [], pending = [], 
     }, 1800);
     return () => clearTimeout(timer);
   }, [tasks, snapshot?.executions]);
-  const measure = import_react20.default.useCallback(() => {
+  const measure = import_react21.default.useCallback(() => {
     const stageEl = stageRef.current;
     if (!stageEl) return;
     const sr2 = stageEl.getBoundingClientRect();
@@ -15659,7 +16071,7 @@ function LiveOrchestraStage({ members = [], snapshot, tasks = [], pending = [], 
     }
     setCoords({ width: sr2.width, height: sr2.height, points: pts });
   }, []);
-  import_react20.default.useLayoutEffect(() => {
+  import_react21.default.useLayoutEffect(() => {
     measure();
     const stageEl = stageRef.current;
     if (!stageEl || typeof ResizeObserver !== "function") return;
@@ -15669,27 +16081,65 @@ function LiveOrchestraStage({ members = [], snapshot, tasks = [], pending = [], 
   }, [measure, members.length, tasks.length]);
   const renderSprite = (member) => {
     const st2 = memberState(snapshot, member);
-    const count = pending.filter((r) => r.memberId === member.id).length;
+    const memberPending = pending.filter((r) => r.memberId === member.id);
+    const count = memberPending.length;
     const capInfo = capByMemberId.get(member.id);
     const capBadge = capInfo ? formatCapabilitySummary(capInfo).badge : "";
-    const actLine = deriveMemberActivity(member, snapshot) || capInfo?.persona || capBadge;
+    const liveActivity = deriveMemberActivity(member, snapshot);
+    const actLine = liveActivity || capInfo?.persona || capBadge;
     const isHopping = celebrating.has(member.id);
-    return h("div", {
-      key: member.id,
-      ref: (el) => {
-        if (el) nodeRefs.current.set(member.id, el);
-        else nodeRefs.current.delete(member.id);
+    const canReceiveDrop = Boolean(onDropTask && member.roleKind === "worker");
+    let bubbleText = "";
+    let bubbleTone = "active";
+    if (isHopping) {
+      bubbleText = "\u2713 \u5DF2\u4EA4\u4ED8";
+      bubbleTone = "done";
+    } else if (memberPending.length > 0) {
+      bubbleText = memberPending[0].kind === "approval" ? "\u7B49\u5F85\u4F60\u786E\u8BA4\u6743\u9650" : "\u5411\u4F60\u63D0\u95EE\u4E2D\u2026";
+      bubbleTone = "attention";
+    } else if (st2 === "running" || st2 === "review") {
+      const shortAct = liveActivity ? liveActivity.replace(/^[^·]+·\s*/, "").slice(0, 22) : "";
+      bubbleText = shortAct || (st2 === "review" ? "\u5BA1\u67E5\u4EA4\u4ED8\u4E2D\u2026" : "\u6B63\u5728\u6267\u884C\u4E2D\u2026");
+      bubbleTone = "active";
+    }
+    return h(
+      "div",
+      {
+        key: member.id,
+        ref: (el) => {
+          if (el) nodeRefs.current.set(member.id, el);
+          else nodeRefs.current.delete(member.id);
+        },
+        className: `concerto-live-node-wrap${isHopping ? " concerto-live-node--celebrate" : ""}${dropTargetMember === member.id ? " concerto-live-node--drop-target" : ""}`,
+        "data-concerto-stage-member": member.id,
+        onDragOver: canReceiveDrop ? (e) => {
+          e.preventDefault();
+          if (dropTargetMember !== member.id) setDropTargetMember(member.id);
+        } : void 0,
+        onDragLeave: canReceiveDrop ? () => {
+          if (dropTargetMember === member.id) setDropTargetMember("");
+        } : void 0,
+        onDrop: canReceiveDrop ? (e) => {
+          e.preventDefault();
+          const taskId = e.dataTransfer?.getData("text/concerto-task-id") || "";
+          setDropTargetMember("");
+          if (taskId) onDropTask(taskId, member.id);
+        } : void 0
       },
-      className: `concerto-live-node-wrap${isHopping ? " concerto-live-node--celebrate" : ""}`,
-      "data-concerto-stage-member": member.id
-    }, h(MemberSprite, {
-      member,
-      state: st2,
-      activityLine: actLine,
-      count,
-      selected: selectedMemberId === member.id,
-      onClick: () => onOpenMember?.(member.id)
-    }));
+      bubbleText && h("div", {
+        className: "concerto-speech-bubble",
+        "data-tone": bubbleTone,
+        "data-concerto-speech-bubble": member.id
+      }, bubbleText),
+      h(MemberSprite, {
+        member,
+        state: st2,
+        activityLine: actLine,
+        count,
+        selected: selectedMemberId === member.id,
+        onClick: () => onOpenMember?.(member.id)
+      })
+    );
   };
   if (!cmdMember || workerMembers.length === 0 && reviewerMembers.length === 0) {
     return h(
@@ -15835,13 +16285,13 @@ function RunMetricsRadar({ metrics }) {
   );
 }
 function LiveExecutionTerminal({ sessionId, taskId, executionId, isRunning = false }) {
-  const [open, setOpen] = import_react20.default.useState(isRunning);
-  const [text, setText] = import_react20.default.useState("");
-  const [commands, setCommands] = import_react20.default.useState([]);
-  const [files, setFiles] = import_react20.default.useState([]);
-  const [loading, setLoading] = import_react20.default.useState(false);
-  const preRef = import_react20.default.useRef(null);
-  import_react20.default.useEffect(() => {
+  const [open, setOpen] = import_react21.default.useState(isRunning);
+  const [text, setText] = import_react21.default.useState("");
+  const [commands, setCommands] = import_react21.default.useState([]);
+  const [files, setFiles] = import_react21.default.useState([]);
+  const [loading, setLoading] = import_react21.default.useState(false);
+  const preRef = import_react21.default.useRef(null);
+  import_react21.default.useEffect(() => {
     if (!open || !sessionId || !executionId) return;
     let active = true;
     setLoading(true);
@@ -15868,7 +16318,7 @@ function LiveExecutionTerminal({ sessionId, taskId, executionId, isRunning = fal
       unsub();
     };
   }, [open, sessionId, executionId]);
-  import_react20.default.useEffect(() => {
+  import_react21.default.useEffect(() => {
     if (preRef.current) preRef.current.scrollTop = preRef.current.scrollHeight;
   }, [text]);
   return h(
@@ -15923,11 +16373,11 @@ function LiveExecutionTerminal({ sessionId, taskId, executionId, isRunning = fal
   );
 }
 function ApprovalRulesDialog({ sessionId, rules, disabled = false, onClose, onUpdated }) {
-  const [autoReadonly, setAutoReadonly] = import_react20.default.useState(Boolean(rules?.autoApproveReadonly));
-  const [whitelist, setWhitelist] = import_react20.default.useState(Array.isArray(rules?.commandWhitelist) ? rules.commandWhitelist : []);
-  const [draft, setDraft] = import_react20.default.useState("");
-  const [saving, setSaving] = import_react20.default.useState(false);
-  const [err, setErr] = import_react20.default.useState("");
+  const [autoReadonly, setAutoReadonly] = import_react21.default.useState(Boolean(rules?.autoApproveReadonly));
+  const [whitelist, setWhitelist] = import_react21.default.useState(Array.isArray(rules?.commandWhitelist) ? rules.commandWhitelist : []);
+  const [draft, setDraft] = import_react21.default.useState("");
+  const [saving, setSaving] = import_react21.default.useState(false);
+  const [err, setErr] = import_react21.default.useState("");
   async function save(patch) {
     setSaving(true);
     setErr("");
@@ -16012,12 +16462,12 @@ function ApprovalRulesDialog({ sessionId, rules, disabled = false, onClose, onUp
   );
 }
 function WorktreeCloseoutPanel({ sessionId, worktreeCount, disabled = false, onMerged }) {
-  const [inspectData, setInspectData] = import_react20.default.useState(null);
-  const [loading, setLoading] = import_react20.default.useState(false);
-  const [merging, setMerging] = import_react20.default.useState(false);
-  const [mergeResult, setMergeResult] = import_react20.default.useState(null);
-  const [err, setErr] = import_react20.default.useState("");
-  const runInspect = import_react20.default.useCallback(async () => {
+  const [inspectData, setInspectData] = import_react21.default.useState(null);
+  const [loading, setLoading] = import_react21.default.useState(false);
+  const [merging, setMerging] = import_react21.default.useState(false);
+  const [mergeResult, setMergeResult] = import_react21.default.useState(null);
+  const [err, setErr] = import_react21.default.useState("");
+  const runInspect = import_react21.default.useCallback(async () => {
     setLoading(true);
     setErr("");
     try {
@@ -16029,7 +16479,7 @@ function WorktreeCloseoutPanel({ sessionId, worktreeCount, disabled = false, onM
       setLoading(false);
     }
   }, [sessionId]);
-  import_react20.default.useEffect(() => {
+  import_react21.default.useEffect(() => {
     runInspect();
   }, [runInspect, worktreeCount]);
   async function runBatchMerge() {
@@ -16102,9 +16552,135 @@ function WorktreeCloseoutPanel({ sessionId, worktreeCount, disabled = false, onM
     err && h("p", { role: "alert", className: "concerto-field-error" }, err)
   );
 }
+function CommandPaletteDialog({
+  tasks = [],
+  members = [],
+  viewObjects = [],
+  dispatchPaused = false,
+  notifyPrefs = { sound: false, desktop: false },
+  canAct = false,
+  onClose,
+  onChangeTab,
+  onJumpTask,
+  onOpenMember,
+  onJumpObject,
+  onOpenMemory,
+  onOpenApprovalRules,
+  onOpenReport,
+  onTogglePause,
+  onToggleSound,
+  onToggleDesktop,
+  onRefresh,
+  onSuggest
+}) {
+  const [query, setQuery] = import_react21.default.useState("");
+  const [activeIdx, setActiveIdx] = import_react21.default.useState(0);
+  const inputRef = import_react21.default.useRef(null);
+  import_react21.default.useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+  const items = import_react21.default.useMemo(() => {
+    const q2 = query.trim().toLowerCase();
+    const all = [
+      { id: "act-overview", label: "\u5207\u6362\u5230 \u6982\u89C8\u9875\u7B7E", hint: "\u5BFC\u822A", run: () => onChangeTab("overview") },
+      { id: "act-tasks", label: "\u5207\u6362\u5230 \u4EFB\u52A1\u770B\u677F", hint: "\u5BFC\u822A", run: () => onChangeTab("tasks") },
+      { id: "act-artifacts", label: "\u5207\u6362\u5230 \u6210\u679C\u4EA7\u7269\u9875\u7B7E", hint: "\u5BFC\u822A", run: () => onChangeTab("artifacts") },
+      { id: "act-memory", label: "\u{1F9E0} \u6253\u5F00\u56E2\u961F\u8BB0\u5FC6\u4E0E\u7ECF\u9A8C\u5E93", hint: "\u8BB0\u5FC6", run: onOpenMemory },
+      { id: "act-approval", label: "\u{1F6E1}\uFE0F \u6253\u5F00\u5BA1\u6279\u7B56\u7565\u4E0E\u767D\u540D\u5355", hint: "\u5B89\u5168", run: onOpenApprovalRules },
+      { id: "act-report", label: "\u{1F4CB} \u5BFC\u51FA\u7ED3\u9879\u4EA4\u4ED8\u590D\u76D8\u5355", hint: "\u62A5\u544A", run: onOpenReport },
+      ...canAct ? [{ id: "act-pause", label: dispatchPaused ? "\u25B6 \u6062\u590D\u4EFB\u52A1\u6D3E\u53D1" : "\u23F8 \u6682\u505C\u4EFB\u52A1\u6D3E\u53D1", hint: "\u63A7\u5236", run: onTogglePause }] : [],
+      { id: "act-sound", label: notifyPrefs.sound ? "\u{1F515} \u5173\u95ED\u4E50\u56E2\u63D0\u793A\u97F3" : "\u{1F514} \u5F00\u542F\u4E50\u56E2\u63D0\u793A\u97F3", hint: "\u901A\u77E5", run: () => {
+        onToggleSound();
+        onClose();
+      } },
+      { id: "act-desktop", label: notifyPrefs.desktop ? "\u{1F5A5} \u5173\u95ED\u684C\u9762\u7CFB\u7EDF\u901A\u77E5" : "\u{1F5A5} \u5F00\u542F\u684C\u9762\u7CFB\u7EDF\u901A\u77E5", hint: "\u901A\u77E5", run: () => {
+        onToggleDesktop();
+        onClose();
+      } },
+      { id: "act-refresh", label: "\u27F3 \u5237\u65B0\u56E2\u961F\u5FEB\u7167", hint: "\u64CD\u4F5C", run: onRefresh },
+      ...members.map((m) => ({
+        id: `mem-${m.id}`,
+        label: `\u67E5\u770B\u6210\u5458 ${m.name || m.id} (${m.roleKind})`,
+        hint: "\u6210\u5458",
+        run: () => onOpenMember(m.id)
+      })),
+      ...tasks.map((t) => ({
+        id: `task-${t.taskId}`,
+        label: `${t.taskId} \xB7 ${t.title}`,
+        hint: STATE_META[t.viewState || t.state]?.label || t.state,
+        run: () => onJumpTask(t.taskId)
+      })),
+      ...viewObjects.map((o) => ({
+        id: `obj-${o.id}`,
+        label: `${o.title || o.id} (${o.type}:${o.id})`,
+        hint: "\u4EA7\u7269",
+        run: () => onJumpObject(o)
+      }))
+    ];
+    const filtered = q2 ? all.filter((item) => item.label.toLowerCase().includes(q2) || item.hint.toLowerCase().includes(q2)) : all.slice(0, 14);
+    if (q2 && canAct) {
+      filtered.push({
+        id: "act-suggest",
+        label: `\u{1F4AC} \u4F5C\u4E3A\u5EFA\u8BAE\u53D1\u7ED9\u6307\u6325\u8005\uFF1A\u300C${query.trim()}\u300D`,
+        hint: "\u63D2\u8BDD",
+        run: () => onSuggest(query.trim())
+      });
+    }
+    return filtered;
+  }, [query, tasks, members, viewObjects, dispatchPaused, notifyPrefs, canAct]);
+  import_react21.default.useEffect(() => {
+    setActiveIdx(0);
+  }, [query]);
+  const onKeyDown = (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setActiveIdx((i) => Math.min(items.length - 1, i + 1));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setActiveIdx((i) => Math.max(0, i - 1));
+    } else if (e.key === "Enter" && items[activeIdx]) {
+      e.preventDefault();
+      items[activeIdx].run();
+    }
+  };
+  return h(
+    InspectorDialog,
+    { title: "\u2318K Concerto \u547D\u4EE4\u9762\u677F", onClose },
+    h(
+      "div",
+      { className: "concerto-drawer-body", style: { display: "flex", flexDirection: "column", gap: 10 }, "data-concerto-command-palette": "true", onKeyDown },
+      h("input", {
+        ref: inputRef,
+        className: "concerto-input",
+        value: query,
+        placeholder: "\u8F93\u5165\u4EFB\u52A1\u3001\u6210\u5458\u3001\u4EA7\u7269\u540D\uFF0C\u6216\u76F4\u63A5\u8F93\u5165\u5EFA\u8BAE\u56DE\u8F66\u53D1\u7ED9\u6307\u6325\u8005\u2026",
+        onChange: (e) => setQuery(e.target.value)
+      }),
+      h(
+        "div",
+        { className: "concerto-palette-list", role: "listbox" },
+        items.length === 0 ? h("p", { className: "concerto-quiet" }, "\u65E0\u5339\u914D\u547D\u4EE4") : items.map((item, idx) => h(
+          "button",
+          {
+            key: item.id,
+            type: "button",
+            role: "option",
+            "aria-selected": idx === activeIdx,
+            "data-active": idx === activeIdx ? "true" : void 0,
+            className: "concerto-palette-item",
+            onMouseEnter: () => setActiveIdx(idx),
+            onClick: () => item.run()
+          },
+          h("span", null, item.label),
+          h("span", { className: "concerto-tag" }, item.hint)
+        ))
+      )
+    )
+  );
+}
 
 // packages/dsh-concerto/src/client/components/ChatIntegration.js
-var import_react21 = __toESM(require_react(), 1);
+var import_react22 = __toESM(require_react(), 1);
 var import_react_dom3 = __toESM(require_react_dom(), 1);
 var TOOL_LABELS = {
   get_team_status: "\u8BFB\u53D6\u56E2\u961F\u72B6\u6001",
@@ -16166,9 +16742,9 @@ function ConcertoDock({ sessionId }) {
   useTeamCss();
   const hostTheme = useHostTheme();
   const { info, error, loaded, refresh } = useTeamSession(sessionId);
-  const [teamTabAvailable, setTeamTabAvailable] = import_react21.default.useState(false);
+  const [teamTabAvailable, setTeamTabAvailable] = import_react22.default.useState(false);
   const snapshot = info?.snapshot;
-  import_react21.default.useEffect(() => {
+  import_react22.default.useEffect(() => {
     if (!loaded || typeof requestAnimationFrame === "undefined") return;
     const frame = requestAnimationFrame(() => {
       syncHostTeamTabVisibility(Boolean(info));
@@ -16181,25 +16757,25 @@ function ConcertoDock({ sessionId }) {
     });
     return () => cancelAnimationFrame(frame);
   }, [sessionId, loaded, Boolean(info)]);
-  const [actionError, setActionError] = import_react21.default.useState("");
-  const [busy, setBusy] = import_react21.default.useState(false);
-  const [open, setOpen] = import_react21.default.useState(false);
-  const [filter, setFilter] = import_react21.default.useState("");
-  const [selectedMember, setSelectedMember] = import_react21.default.useState("");
-  const button = import_react21.default.useRef(null);
-  const lastCommand = import_react21.default.useRef(null);
-  import_react21.default.useEffect(() => {
+  const [actionError, setActionError] = import_react22.default.useState("");
+  const [busy, setBusy] = import_react22.default.useState(false);
+  const [open, setOpen] = import_react22.default.useState(false);
+  const [filter, setFilter] = import_react22.default.useState("");
+  const [selectedMember, setSelectedMember] = import_react22.default.useState("");
+  const button = import_react22.default.useRef(null);
+  const lastCommand = import_react22.default.useRef(null);
+  import_react22.default.useEffect(() => {
     setOpen(false);
     setFilter("");
     setSelectedMember("");
     setActionError("");
     lastCommand.current = null;
   }, [sessionId]);
-  const close = import_react21.default.useCallback(() => {
+  const close = import_react22.default.useCallback(() => {
     setOpen(false);
     button.current?.focus?.();
   }, []);
-  import_react21.default.useEffect(() => {
+  import_react22.default.useEffect(() => {
     if (!open || typeof document === "undefined") return;
     const escape = (event) => {
       if (event.key === "Escape" && !document.querySelector(".concerto-surface:modal")) close();
@@ -16386,7 +16962,7 @@ function ConcertoDock({ sessionId }) {
   const hasTeamViewOrTab = teamTabAvailable || typeof document !== "undefined" && (Boolean(document.querySelector("[data-concerto-team-view]")) || Boolean(findTeamTab()));
   if (hasTeamViewOrTab) return null;
   return h(
-    import_react21.default.Fragment,
+    import_react22.default.Fragment,
     null,
     h(
       "div",
@@ -16476,8 +17052,8 @@ function bindMessageAvatars(flow, binding) {
   return () => manager.remove(binding);
 }
 function useMessageAvatars(anchor, turn, memberId, enabled) {
-  const [placement, setPlacement] = import_react21.default.useState({ mounts: [], latest: false, error: "" });
-  import_react21.default.useEffect(() => {
+  const [placement, setPlacement] = import_react22.default.useState({ mounts: [], latest: false, error: "" });
+  import_react22.default.useEffect(() => {
     if (!enabled || typeof document === "undefined") return;
     const flow = anchor.current?.closest('[data-slot="conversation.chat.flow"]');
     if (!flow || !Number.isInteger(turn)) {
@@ -16498,15 +17074,15 @@ function ConcertoTurnCard({ sessionId, turn }) {
   useTeamCss();
   const hostTheme = useHostTheme();
   const { info, error, refresh } = useTeamSession(sessionId);
-  const anchor = import_react21.default.useRef(null);
-  const card = import_react21.default.useRef(null);
-  const [opened, setOpened] = import_react21.default.useState(false);
-  const [selected, setSelected] = import_react21.default.useState("");
-  const [busy, setBusy] = import_react21.default.useState(false);
-  const [actionError, setActionError] = import_react21.default.useState("");
-  const lastCommand = import_react21.default.useRef(null);
+  const anchor = import_react22.default.useRef(null);
+  const card = import_react22.default.useRef(null);
+  const [opened, setOpened] = import_react22.default.useState(false);
+  const [selected, setSelected] = import_react22.default.useState("");
+  const [busy, setBusy] = import_react22.default.useState(false);
+  const [actionError, setActionError] = import_react22.default.useState("");
+  const lastCommand = import_react22.default.useRef(null);
   const snapshot = info?.snapshot;
-  import_react21.default.useEffect(() => {
+  import_react22.default.useEffect(() => {
     setOpened(false);
     setSelected("");
     setActionError("");

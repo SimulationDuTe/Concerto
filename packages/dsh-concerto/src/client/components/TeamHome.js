@@ -35,6 +35,14 @@ import { TaskReviewFeedback } from './TaskReviewFeedback.js'
 import { SharedAcceptanceChecklist } from './SharedAcceptanceChecklist.js'
 import { preferredRendererSize } from './renderers/layoutSize.js'
 import { downloadTextFile } from './renderers/exportUtils.js'
+import { UnifiedDiffViewer } from './UnifiedDiffViewer.js'
+import {
+  readNotifyPrefs,
+  writeNotifyPrefs,
+  playConcertoChime,
+  requestDesktopNotificationPermission,
+  sendDesktopNotification,
+} from '../notifications.js'
 import { TabList, tabPanelProps, focusAndReveal } from './Tabs.js'
 
 const KANBAN_COLUMNS = [
@@ -357,6 +365,97 @@ export function ConcertoTeamView({ sessionId, openView }) {
   const [reportModal, setReportModal] = React.useState(null)
   const [memoryOpen, setMemoryOpen] = React.useState(false)
   const [approvalRulesOpen, setApprovalRulesOpen] = React.useState(false)
+  const [paletteOpen, setPaletteOpen] = React.useState(false)
+  const [notifyPrefs, setNotifyPrefs] = React.useState(() => readNotifyPrefs())
+  const [draggingTaskId, setDraggingTaskId] = React.useState('')
+  const [dropOverTaskId, setDropOverTaskId] = React.useState('')
+  const [pendingOrder, setPendingOrder] = React.useState(() => {
+    try {
+      const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(`concerto:pending-order:${sessionId}`) : ''
+      const arr = raw ? JSON.parse(raw) : []
+      return Array.isArray(arr) ? arr : []
+    } catch { return [] }
+  })
+  const prevPendingIdsRef = React.useRef(null)
+  const prevGoalDoneRef = React.useRef(null)
+
+  React.useEffect(() => {
+    if (typeof window === 'undefined') return undefined
+    const onKeyDown = (e) => {
+      if ((e.ctrlKey || e.metaKey) && String(e.key || '').toLowerCase() === 'k') {
+        e.preventDefault()
+        setPaletteOpen((v) => !v)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
+  const toggleSoundNotify = React.useCallback(() => {
+    setNotifyPrefs((prev) => {
+      const next = writeNotifyPrefs({ ...prev, sound: !prev.sound })
+      if (next.sound) playConcertoChime('complete')
+      return next
+    })
+  }, [])
+
+  const toggleDesktopNotify = React.useCallback(async () => {
+    if (!notifyPrefs.desktop) {
+      const perm = await requestDesktopNotificationPermission()
+      if (perm !== 'granted') {
+        setActionError(perm === 'denied' ? '浏览器已拒绝桌面通知权限，请在系统或站点设置中开启。' : '当前环境不支持桌面系统通知。')
+        return
+      }
+    }
+    setNotifyPrefs((prev) => writeNotifyPrefs({ ...prev, desktop: !prev.desktop }))
+  }, [notifyPrefs.desktop])
+
+  const reorderPendingTask = React.useCallback((dragId, targetId, allPendingIds) => {
+    if (!dragId || !targetId || dragId === targetId) return
+    const base = [...new Set([...pendingOrder.filter((id) => allPendingIds.includes(id)), ...allPendingIds])]
+    const fromIdx = base.indexOf(dragId)
+    const toIdx = base.indexOf(targetId)
+    if (fromIdx < 0 || toIdx < 0) return
+    base.splice(fromIdx, 1)
+    base.splice(toIdx, 0, dragId)
+    setPendingOrder(base)
+    try {
+      if (typeof localStorage !== 'undefined') localStorage.setItem(`concerto:pending-order:${sessionId}`, JSON.stringify(base))
+    } catch { /* ignore */ }
+  }, [pendingOrder, sessionId])
+
+  // 桌面系统通知 + 柔和乐团提示音（新审批/提问或目标结项时触发）
+  React.useEffect(() => {
+    const snap = info?.snapshot
+    if (!snap) return
+    const curPending = pendingRequests(snap)
+    const curPendingIds = new Set(curPending.map((r) => r.requestId))
+    const curGoalDone = snap.goalCompletion?.state === 'completed'
+    if (prevPendingIdsRef.current === null) {
+      prevPendingIdsRef.current = curPendingIds
+      prevGoalDoneRef.current = curGoalDone
+      return
+    }
+    const newReqs = curPending.filter((r) => !prevPendingIdsRef.current.has(r.requestId))
+    const justCompleted = curGoalDone && !prevGoalDoneRef.current
+    prevPendingIdsRef.current = curPendingIds
+    prevGoalDoneRef.current = curGoalDone
+    if (newReqs.length > 0) {
+      if (notifyPrefs.sound) playConcertoChime('attention')
+      if (notifyPrefs.desktop) {
+        const first = newReqs[0]
+        sendDesktopNotification(
+          `Concerto · ${first.kind === 'approval' ? '需要你审批' : '成员向你提问'}`,
+          `${first.memberId || '成员'}（${first.taskId || ''}）正在等待你的确认`,
+        )
+      }
+    } else if (justCompleted) {
+      if (notifyPrefs.sound) playConcertoChime('complete')
+      if (notifyPrefs.desktop) {
+        sendDesktopNotification('Concerto · 目标已结项', snap.goalCompletion?.summary || '所有任务已完成，可一键导出结项复盘单。')
+      }
+    }
+  }, [info, notifyPrefs])
   const openCloseoutReport = React.useCallback(async () => {
     setReportModal({ loading: true, error: '', markdown: '', filename: 'concerto-report.md', copied: false })
     try {
@@ -1319,6 +1418,30 @@ export function ConcertoTeamView({ sessionId, openView }) {
           className: 'concerto-btn concerto-btn--ghost',
           onClick: (event) => {
             event.currentTarget.closest('details')?.removeAttribute('open')
+            setPaletteOpen(true)
+          },
+        }, '⌘K 命令面板'),
+        h('button', {
+          type: 'button',
+          className: 'concerto-btn concerto-btn--ghost',
+          onClick: (event) => {
+            event.currentTarget.closest('details')?.removeAttribute('open')
+            toggleSoundNotify()
+          },
+        }, notifyPrefs.sound ? '🔔 乐团提示音：开' : '🔕 乐团提示音：关'),
+        h('button', {
+          type: 'button',
+          className: 'concerto-btn concerto-btn--ghost',
+          onClick: (event) => {
+            event.currentTarget.closest('details')?.removeAttribute('open')
+            toggleDesktopNotify()
+          },
+        }, notifyPrefs.desktop ? '🖥 桌面通知：开' : '🖥 桌面通知：关'),
+        h('button', {
+          type: 'button',
+          className: 'concerto-btn concerto-btn--ghost',
+          onClick: (event) => {
+            event.currentTarget.closest('details')?.removeAttribute('open')
             setApprovalRulesOpen(true)
           },
         }, `🛡️ 审批策略${snapshot.approvalRules?.autoApproveReadonly || snapshot.approvalRules?.commandWhitelist?.length ? ' · 已启用' : ''}`),
@@ -1476,7 +1599,7 @@ export function ConcertoTeamView({ sessionId, openView }) {
         'data-status': status,
       }, text, ' ', h('b', null, String(count)))))),
 
-    // 实时演奏乐团舞台（指挥者居中 + 点对点协作光脉 + 验收通过轻跳）
+    // 实时演奏乐团舞台（指挥者居中 + 点对点协作光脉 + 悬浮气泡 + 拖拽派发 + 验收通过轻跳）
     h(LiveOrchestraStage, {
       members,
       snapshot,
@@ -1485,6 +1608,10 @@ export function ConcertoTeamView({ sessionId, openView }) {
       capByMemberId,
       selectedMemberId: drawerState.memberId,
       onOpenMember: (mid) => openMemberDrawer(mid, 'messages'),
+      onDropTask: canAct ? (taskId, memberId) => {
+        setDraggingTaskId('')
+        command('/tasks/dispatch', { taskId, memberId, callerKind: 'ui' })
+      } : null,
     }),
     snapshot?.runMetrics && (snapshot.runMetrics.elapsedMs > 0 || snapshot.runMetrics.estimatedTokens > 0 || snapshot.runMetrics.byMember?.length > 0) && h(RunMetricsRadar, {
       metrics: snapshot.runMetrics,
@@ -1770,7 +1897,17 @@ export function ConcertoTeamView({ sessionId, openView }) {
               'aria-label': '任务看板，窄窗口可横向滚动',
             },
               KANBAN_COLUMNS.map((col) => {
-                const list = kanbanMap[col.id]
+                const rawList = kanbanMap[col.id]
+                const list = col.id === 'pending' && pendingOrder.length > 0
+                  ? [...rawList].sort((a, b) => {
+                      const ia = pendingOrder.indexOf(a.taskId)
+                      const ib = pendingOrder.indexOf(b.taskId)
+                      if (ia === -1 && ib === -1) return 0
+                      if (ia === -1) return 1
+                      if (ib === -1) return -1
+                      return ia - ib
+                    })
+                  : rawList
                 return h('section', {
                   key: col.id,
                   ref: (element) => {
@@ -1795,8 +1932,33 @@ export function ConcertoTeamView({ sessionId, openView }) {
                   const member = members.find((m) => m.id === task.memberId)
                   const needsAttention = attentionItems.some((item) => item.taskId === task.taskId) || blocked || unknown
                   const meta = STATE_META[task.viewState] || STATE_META[task.state] || STATE_META.pending
+                  const canDragPending = col.id === 'pending' && task.state === 'pending'
                   return h('li', { key: task.taskId }, h('article', {
-                    className: 'concerto-kcard',
+                    className: `concerto-kcard${draggingTaskId === task.taskId ? ' concerto-kcard--dragging' : ''}${dropOverTaskId === task.taskId ? ' concerto-kcard--drop-over' : ''}`,
+                    draggable: canDragPending || undefined,
+                    title: canDragPending ? '可拖动调整顺序，或直接拖到上方小精灵头像一键派发' : undefined,
+                    onDragStart: canDragPending ? (e) => {
+                      setDraggingTaskId(task.taskId)
+                      try {
+                        e.dataTransfer.setData('text/concerto-task-id', task.taskId)
+                        e.dataTransfer.effectAllowed = 'move'
+                      } catch { /* ignore */ }
+                    } : undefined,
+                    onDragEnd: canDragPending ? () => { setDraggingTaskId(''); setDropOverTaskId('') } : undefined,
+                    onDragOver: canDragPending ? (e) => {
+                      e.preventDefault()
+                      if (dropOverTaskId !== task.taskId) setDropOverTaskId(task.taskId)
+                    } : undefined,
+                    onDragLeave: canDragPending ? () => {
+                      if (dropOverTaskId === task.taskId) setDropOverTaskId('')
+                    } : undefined,
+                    onDrop: canDragPending ? (e) => {
+                      e.preventDefault()
+                      const dragId = e.dataTransfer?.getData('text/concerto-task-id') || draggingTaskId
+                      setDropOverTaskId('')
+                      setDraggingTaskId('')
+                      reorderPendingTask(dragId, task.taskId, list.map((t) => t.taskId))
+                    } : undefined,
                     'data-concerto-kanban-task': task.taskId,
                     'data-status': col.id,
                     'data-attention': needsAttention ? 'true' : undefined,
@@ -1996,6 +2158,33 @@ export function ConcertoTeamView({ sessionId, openView }) {
       !filePreview.loading && !filePreview.error && h(React.Fragment, null,
         h('div', { className: 'concerto-quiet' }, `${filePreview.sizeBytes} 字节${filePreview.truncated ? '（仅显示前 48 KiB）' : ''}`),
         h('pre', { style: { margin: 0, maxHeight: '60vh', overflow: 'auto', padding: 12, borderRadius: 'var(--cc-radius-ctrl)', background: 'var(--cc-card-nested-bg)', fontFamily: 'var(--cc-font-mono)', fontSize: 'var(--cc-fs-code)', whiteSpace: 'pre-wrap' } }, filePreview.content)))),
+
+  paletteOpen && h(CommandPaletteDialog, {
+    sessionId,
+    tasks,
+    members,
+    viewObjects,
+    dispatchPaused,
+    notifyPrefs,
+    canAct,
+    onClose: () => setPaletteOpen(false),
+    onChangeTab: (tab) => { setPaletteOpen(false); changeTab(tab) },
+    onJumpTask: (tid) => { setPaletteOpen(false); jumpToTask(tid) },
+    onOpenMember: (mid) => { setPaletteOpen(false); openMemberDrawer(mid, 'messages') },
+    onJumpObject: (obj) => { setPaletteOpen(false); jumpToStageObject(obj) },
+    onOpenMemory: () => { setPaletteOpen(false); setMemoryOpen(true) },
+    onOpenApprovalRules: () => { setPaletteOpen(false); setApprovalRulesOpen(true) },
+    onOpenReport: () => { setPaletteOpen(false); openCloseoutReport() },
+    onTogglePause: () => { setPaletteOpen(false); command('/runs/halt', { paused: !dispatchPaused }) },
+    onToggleSound: toggleSoundNotify,
+    onToggleDesktop: toggleDesktopNotify,
+    onRefresh: () => { setPaletteOpen(false); refresh() },
+    onSuggest: async (text) => {
+      setPaletteOpen(false)
+      await request('/runs/suggest', { method: 'POST', body: JSON.stringify({ sessionId, text }) })
+      refresh()
+    },
+  }),
 
   approvalRulesOpen && h(ApprovalRulesDialog, {
     sessionId,
@@ -2231,8 +2420,10 @@ function WorktreeActionBar({ sessionId, taskId, worktree, disabled = false }) {
     diffResult && h('details', { open: true, className: 'concerto-set-fold' },
       h('summary', null, `Diff 预览${diffResult.untrackedFiles?.length ? `（含 ${diffResult.untrackedFiles.length} 个未跟踪文件）` : ''}`),
       diffResult.stat && h('pre', { style: { margin: '4px 0', whiteSpace: 'pre-wrap', fontFamily: 'var(--cc-font-mono)', fontSize: 'var(--cc-fs-code)' } }, diffResult.stat),
-      h('pre', { style: { margin: '4px 0', maxHeight: 240, overflow: 'auto', whiteSpace: 'pre-wrap', fontFamily: 'var(--cc-font-mono)', fontSize: 'var(--cc-fs-code)', padding: 8, borderRadius: 'var(--cc-radius-ctrl)', background: 'var(--cc-card-nested-bg)' } },
-        diffResult.diff || (diffResult.untrackedFiles?.length ? `未跟踪文件：\n${diffResult.untrackedFiles.join('\n')}` : '无改动'))))
+      h(UnifiedDiffViewer, {
+        diff: diffResult.diff || '',
+        emptyText: diffResult.untrackedFiles?.length ? `未跟踪文件：${diffResult.untrackedFiles.join('、')}` : '无改动',
+      })))
 }
 
 function RaceLauncherBar({ sessionId, taskId, workers = [], disabled = false, onStarted }) {
@@ -2636,12 +2827,13 @@ function TeamMemoryDialog({ sessionId, disabled = false, onClose, onChanged }) {
               exp.detail && h('div', { style: { fontSize: 'var(--cc-fs-caption)', color: 'var(--cc-text-secondary)', whiteSpace: 'pre-wrap' } }, exp.detail))))))
 }
 
-function LiveOrchestraStage({ members = [], snapshot, tasks = [], pending = [], capByMemberId, selectedMemberId, onOpenMember }) {
+function LiveOrchestraStage({ members = [], snapshot, tasks = [], pending = [], capByMemberId, selectedMemberId, onOpenMember, onDropTask = null }) {
   const stageRef = React.useRef(null)
   const nodeRefs = React.useRef(new Map())
   const [coords, setCoords] = React.useState({ width: 0, height: 0, points: {} })
   const seenCompletedRef = React.useRef(null)
   const [celebrating, setCelebrating] = React.useState(() => new Set())
+  const [dropTargetMember, setDropTargetMember] = React.useState('')
 
   const cmdMember = members.find((m) => m.roleKind === 'commander') || null
   const workerMembers = members.filter((m) => m.roleKind === 'worker')
@@ -2706,20 +2898,57 @@ function LiveOrchestraStage({ members = [], snapshot, tasks = [], pending = [], 
 
   const renderSprite = (member) => {
     const st = memberState(snapshot, member)
-    const count = pending.filter((r) => r.memberId === member.id).length
+    const memberPending = pending.filter((r) => r.memberId === member.id)
+    const count = memberPending.length
     const capInfo = capByMemberId.get(member.id)
     const capBadge = capInfo ? formatCapabilitySummary(capInfo).badge : ''
-    const actLine = deriveMemberActivity(member, snapshot) || capInfo?.persona || capBadge
+    const liveActivity = deriveMemberActivity(member, snapshot)
+    const actLine = liveActivity || capInfo?.persona || capBadge
     const isHopping = celebrating.has(member.id)
+    const canReceiveDrop = Boolean(onDropTask && member.roleKind === 'worker')
+
+    let bubbleText = ''
+    let bubbleTone = 'active'
+    if (isHopping) {
+      bubbleText = '✓ 已交付'
+      bubbleTone = 'done'
+    } else if (memberPending.length > 0) {
+      bubbleText = memberPending[0].kind === 'approval' ? '等待你确认权限' : '向你提问中…'
+      bubbleTone = 'attention'
+    } else if (st === 'running' || st === 'review') {
+      const shortAct = liveActivity ? liveActivity.replace(/^[^·]+·\s*/, '').slice(0, 22) : ''
+      bubbleText = shortAct || (st === 'review' ? '审查交付中…' : '正在执行中…')
+      bubbleTone = 'active'
+    }
+
     return h('div', {
       key: member.id,
       ref: (el) => {
         if (el) nodeRefs.current.set(member.id, el)
         else nodeRefs.current.delete(member.id)
       },
-      className: `concerto-live-node-wrap${isHopping ? ' concerto-live-node--celebrate' : ''}`,
+      className: `concerto-live-node-wrap${isHopping ? ' concerto-live-node--celebrate' : ''}${dropTargetMember === member.id ? ' concerto-live-node--drop-target' : ''}`,
       'data-concerto-stage-member': member.id,
-    }, h(MemberSprite, {
+      onDragOver: canReceiveDrop ? (e) => {
+        e.preventDefault()
+        if (dropTargetMember !== member.id) setDropTargetMember(member.id)
+      } : undefined,
+      onDragLeave: canReceiveDrop ? () => {
+        if (dropTargetMember === member.id) setDropTargetMember('')
+      } : undefined,
+      onDrop: canReceiveDrop ? (e) => {
+        e.preventDefault()
+        const taskId = e.dataTransfer?.getData('text/concerto-task-id') || ''
+        setDropTargetMember('')
+        if (taskId) onDropTask(taskId, member.id)
+      } : undefined,
+    },
+    bubbleText && h('div', {
+      className: 'concerto-speech-bubble',
+      'data-tone': bubbleTone,
+      'data-concerto-speech-bubble': member.id,
+    }, bubbleText),
+    h(MemberSprite, {
       member,
       state: st,
       activityLine: actLine,
@@ -3079,4 +3308,120 @@ function WorktreeCloseoutPanel({ sessionId, worktreeCount, disabled = false, onM
       ? `✅ 已成功合并并清理 ${mergeResult.mergedCount} 个 Worktree 分支。`
       : `已合并 ${mergeResult.mergedCount} 个，在 ${mergeResult.failedTaskId} 处停止：${mergeResult.results?.at(-1)?.detail || '存在冲突'}`),
   err && h('p', { role: 'alert', className: 'concerto-field-error' }, err))
+}
+
+function CommandPaletteDialog({
+  tasks = [],
+  members = [],
+  viewObjects = [],
+  dispatchPaused = false,
+  notifyPrefs = { sound: false, desktop: false },
+  canAct = false,
+  onClose,
+  onChangeTab,
+  onJumpTask,
+  onOpenMember,
+  onJumpObject,
+  onOpenMemory,
+  onOpenApprovalRules,
+  onOpenReport,
+  onTogglePause,
+  onToggleSound,
+  onToggleDesktop,
+  onRefresh,
+  onSuggest,
+}) {
+  const [query, setQuery] = React.useState('')
+  const [activeIdx, setActiveIdx] = React.useState(0)
+  const inputRef = React.useRef(null)
+
+  React.useEffect(() => {
+    inputRef.current?.focus()
+  }, [])
+
+  const items = React.useMemo(() => {
+    const q = query.trim().toLowerCase()
+    const all = [
+      { id: 'act-overview', label: '切换到 概览页签', hint: '导航', run: () => onChangeTab('overview') },
+      { id: 'act-tasks', label: '切换到 任务看板', hint: '导航', run: () => onChangeTab('tasks') },
+      { id: 'act-artifacts', label: '切换到 成果产物页签', hint: '导航', run: () => onChangeTab('artifacts') },
+      { id: 'act-memory', label: '🧠 打开团队记忆与经验库', hint: '记忆', run: onOpenMemory },
+      { id: 'act-approval', label: '🛡️ 打开审批策略与白名单', hint: '安全', run: onOpenApprovalRules },
+      { id: 'act-report', label: '📋 导出结项交付复盘单', hint: '报告', run: onOpenReport },
+      ...(canAct ? [{ id: 'act-pause', label: dispatchPaused ? '▶ 恢复任务派发' : '⏸ 暂停任务派发', hint: '控制', run: onTogglePause }] : []),
+      { id: 'act-sound', label: notifyPrefs.sound ? '🔕 关闭乐团提示音' : '🔔 开启乐团提示音', hint: '通知', run: () => { onToggleSound(); onClose() } },
+      { id: 'act-desktop', label: notifyPrefs.desktop ? '🖥 关闭桌面系统通知' : '🖥 开启桌面系统通知', hint: '通知', run: () => { onToggleDesktop(); onClose() } },
+      { id: 'act-refresh', label: '⟳ 刷新团队快照', hint: '操作', run: onRefresh },
+      ...members.map((m) => ({
+        id: `mem-${m.id}`,
+        label: `查看成员 ${m.name || m.id} (${m.roleKind})`,
+        hint: '成员',
+        run: () => onOpenMember(m.id),
+      })),
+      ...tasks.map((t) => ({
+        id: `task-${t.taskId}`,
+        label: `${t.taskId} · ${t.title}`,
+        hint: STATE_META[t.viewState || t.state]?.label || t.state,
+        run: () => onJumpTask(t.taskId),
+      })),
+      ...viewObjects.map((o) => ({
+        id: `obj-${o.id}`,
+        label: `${o.title || o.id} (${o.type}:${o.id})`,
+        hint: '产物',
+        run: () => onJumpObject(o),
+      })),
+    ]
+    const filtered = q
+      ? all.filter((item) => item.label.toLowerCase().includes(q) || item.hint.toLowerCase().includes(q))
+      : all.slice(0, 14)
+    if (q && canAct) {
+      filtered.push({
+        id: 'act-suggest',
+        label: `💬 作为建议发给指挥者：「${query.trim()}」`,
+        hint: '插话',
+        run: () => onSuggest(query.trim()),
+      })
+    }
+    return filtered
+  }, [query, tasks, members, viewObjects, dispatchPaused, notifyPrefs, canAct])
+
+  React.useEffect(() => { setActiveIdx(0) }, [query])
+
+  const onKeyDown = (e) => {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      setActiveIdx((i) => Math.min(items.length - 1, i + 1))
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      setActiveIdx((i) => Math.max(0, i - 1))
+    } else if (e.key === 'Enter' && items[activeIdx]) {
+      e.preventDefault()
+      items[activeIdx].run()
+    }
+  }
+
+  return h(InspectorDialog, { title: '⌘K Concerto 命令面板', onClose },
+    h('div', { className: 'concerto-drawer-body', style: { display: 'flex', flexDirection: 'column', gap: 10 }, 'data-concerto-command-palette': 'true', onKeyDown },
+      h('input', {
+        ref: inputRef,
+        className: 'concerto-input',
+        value: query,
+        placeholder: '输入任务、成员、产物名，或直接输入建议回车发给指挥者…',
+        onChange: (e) => setQuery(e.target.value),
+      }),
+      h('div', { className: 'concerto-palette-list', role: 'listbox' },
+        items.length === 0
+          ? h('p', { className: 'concerto-quiet' }, '无匹配命令')
+          : items.map((item, idx) => h('button', {
+              key: item.id,
+              type: 'button',
+              role: 'option',
+              'aria-selected': idx === activeIdx,
+              'data-active': idx === activeIdx ? 'true' : undefined,
+              className: 'concerto-palette-item',
+              onMouseEnter: () => setActiveIdx(idx),
+              onClick: () => item.run(),
+            },
+            h('span', null, item.label),
+            h('span', { className: 'concerto-tag' }, item.hint))))))
 }
