@@ -169,6 +169,170 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
   let projectSkills = new Map()
   let memberDuties = new Map()
   const eventSubscribers = new Set()
+  /** In-memory live streaming buffer per execution (not persisted to SQLite audit log). */
+  const liveStreams = new Map()
+  const MAX_LIVE_STREAM_CHARS = 16384
+  const MAX_LIVE_STREAM_ENTRIES = 64
+
+  function emitSubscriberEvent(event) {
+    if (eventSubscribers.size === 0) return
+    queueMicrotask(() => {
+      for (const fn of eventSubscribers) {
+        try { fn(event) } catch { /* ignore listener error */ }
+      }
+    })
+  }
+
+  function appendLiveStream(sessionId, taskId, execution, event) {
+    if (!execution?.executionId) return
+    const execId = execution.executionId
+    let buf = liveStreams.get(execId)
+    if (!buf) {
+      if (liveStreams.size >= MAX_LIVE_STREAM_ENTRIES) {
+        const oldestKey = liveStreams.keys().next().value
+        if (oldestKey) liveStreams.delete(oldestKey)
+      }
+      buf = {
+        executionId: execId,
+        sessionId,
+        taskId,
+        memberId: execution.memberId || '',
+        text: '',
+        commands: [],
+        files: [],
+        charCount: 0,
+        updatedAt: new Date().toISOString(),
+      }
+      liveStreams.set(execId, buf)
+    }
+    const now = new Date().toISOString()
+    buf.updatedAt = now
+    if (event.type === 'output.delta' || event.type === 'output.message') {
+      const chunk = typeof event.text === 'string' ? event.text : (typeof event.delta === 'string' ? event.delta : '')
+      if (chunk) {
+        buf.charCount += chunk.length
+        const nextText = buf.text + (event.type === 'output.message' && buf.text && !buf.text.endsWith('\n') ? '\n' : '') + chunk
+        buf.text = nextText.length > MAX_LIVE_STREAM_CHARS ? nextText.slice(nextText.length - MAX_LIVE_STREAM_CHARS) : nextText
+        execution.metrics ??= {}
+        execution.metrics.outputChars = (execution.metrics.outputChars || 0) + chunk.length
+        emitSubscriberEvent({
+          type: 'stream.delta',
+          teamSessionId: sessionId,
+          sessionId,
+          taskId,
+          executionId: execId,
+          memberId: execution.memberId || '',
+          text: chunk.slice(0, 2000),
+          recordedAt: now,
+        })
+      }
+    } else if (event.type === 'command.completed') {
+      const cmd = String(event.command || event.cmd || '').slice(0, 240)
+      if (cmd) {
+        buf.commands.push({ command: cmd, exitCode: event.exitCode ?? null, status: event.status || 'completed', at: now })
+        if (buf.commands.length > 30) buf.commands.shift()
+      }
+    } else if (event.type === 'file.changed') {
+      const file = String(event.path || event.file || '').trim()
+      if (file && !buf.files.includes(file)) {
+        buf.files.push(file)
+        if (buf.files.length > 60) buf.files.shift()
+      }
+    }
+  }
+
+  const READONLY_CMD_RE = /^(git\s+(status|diff|log|show|branch|rev-parse)|ls\b|dir\b|cat\b|head\b|tail\b|rg\b|grep\b|find\b|pwd\b|echo\b|which\b|where\b|node\s+--test\b|npm\s+(test|run\s+test)\b|pytest\b|tsc\s+--noEmit\b|cargo\s+test\b|go\s+test\b)/i
+  const DANGEROUS_SHELL_RE = /[>|;&`]|(\$\()|\b(rm|del|rmdir|mv|chmod|chown|sudo|curl|wget|git\s+(push|reset|clean|checkout\s+--)|npm\s+publish)\b/i
+
+  function normalizeApprovalRules(raw) {
+    const autoApproveReadonly = Boolean(raw?.autoApproveReadonly)
+    const whitelist = Array.isArray(raw?.commandWhitelist)
+      ? [...new Set(raw.commandWhitelist.map((s) => String(s || '').trim()).filter((s) => s.length > 0 && s.length <= 120))].slice(0, 32)
+      : []
+    return { autoApproveReadonly, commandWhitelist: whitelist }
+  }
+
+  function extractApprovalCommand(event) {
+    const p = event?.payload ?? event ?? {}
+    const raw = p.command ?? p.cmd ?? p.toolCall?.title ?? p.toolCall?.rawInput?.command ?? p.parsedCmd ?? ''
+    if (Array.isArray(raw)) return raw.map(String).join(' ').trim()
+    return String(raw || '').trim()
+  }
+
+  function matchAutoApproval(scope, event) {
+    const state = stateOf(scope)
+    if (!state) return { matched: false }
+    const rules = normalizeApprovalRules(state.approvalRules)
+    if (!rules.autoApproveReadonly && rules.commandWhitelist.length === 0) return { matched: false }
+    const cmd = extractApprovalCommand(event)
+    const kind = String(event?.payload?.kind || event?.payload?.toolCall?.kind || event?.kind || '').toLowerCase()
+    if (rules.autoApproveReadonly) {
+      if (kind === 'read' || kind === 'search') return { matched: true, rule: 'auto_readonly' }
+      if (cmd && !DANGEROUS_SHELL_RE.test(cmd) && READONLY_CMD_RE.test(cmd)) {
+        return { matched: true, rule: 'auto_readonly' }
+      }
+    }
+    if (cmd && rules.commandWhitelist.length > 0) {
+      const lower = cmd.toLowerCase()
+      for (const prefix of rules.commandWhitelist) {
+        const pLower = prefix.toLowerCase()
+        if (lower === pLower || lower.startsWith(`${pLower} `)) {
+          return { matched: true, rule: `whitelist:${prefix}` }
+        }
+      }
+    }
+    return { matched: false }
+  }
+
+  function computeRunMetrics(state) {
+    const tasksList = [...state.tasks.values()]
+    const execsList = [...state.executions.values()]
+    const eventsList = state.events ?? []
+    const parseMs = (iso) => {
+      if (!iso || typeof iso !== 'string') return null
+      const ms = Date.parse(iso)
+      return Number.isFinite(ms) ? ms : null
+    }
+    const startMs = parseMs(state.metadata?.createdAt || eventsList[0]?.recordedAt)
+    const endMs = parseMs(state.goalCompletion?.completedAt) ?? Date.now()
+    const elapsedMs = startMs !== null && endMs >= startMs ? endMs - startMs : 0
+
+    const memberMap = new Map()
+    const ensure = (mid) => {
+      const id = mid || 'unknown'
+      let rec = memberMap.get(id)
+      if (!rec) {
+        rec = { memberId: id, durationMs: 0, executions: 0, completedTasks: 0, reworks: 0, estimatedTokens: 0 }
+        memberMap.set(id, rec)
+      }
+      return rec
+    }
+    for (const e of execsList) {
+      const rec = ensure(e.memberId)
+      rec.executions += 1
+      const s = parseMs(e.startedAt || e.createdAt)
+      const end = parseMs(e.finishedAt || e.settledAt || e.updatedAt) ?? (['running', 'waiting_input', 'waiting_approval'].includes(e.state) ? Date.now() : s)
+      if (s !== null && end !== null && end >= s) rec.durationMs += (end - s)
+      const reported = Number(e.metrics?.usage?.total_tokens ?? e.metrics?.totalTokens ?? 0)
+      const approxFromChars = Math.round(((e.metrics?.outputChars || 0) + (e.resultText?.length || 0)) / 3.2)
+      rec.estimatedTokens += reported > 0 ? reported : approxFromChars
+    }
+    let totalReworks = 0
+    for (const t of tasksList) {
+      const workerExecs = execsList.filter((e) => e.taskId === t.taskId && e.kind !== 'review')
+      const rw = Math.max(0, workerExecs.length - 1)
+      totalReworks += rw
+      const owner = t.memberId || workerExecs.at(-1)?.memberId
+      if (owner) {
+        const rec = ensure(owner)
+        if (t.state === 'completed') rec.completedTasks += 1
+        rec.reworks += rw
+      }
+    }
+    const byMember = [...memberMap.values()].sort((a, b) => b.durationMs - a.durationMs)
+    const estimatedTokens = byMember.reduce((sum, m) => sum + m.estimatedTokens, 0)
+    return { elapsedMs, totalReworks, estimatedTokens, byMember }
+  }
   let transactionOpen = false
   let migrated = false
   let lastPersistenceMs = null
@@ -256,6 +420,7 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
           loadedSkills: new Map((record.loadedSkills ?? []).map(([id, rec]) => [id, rec])),
           userExperiences: Array.isArray(record.userExperiences) ? record.userExperiences : [],
           deletedExperienceIds: Array.isArray(record.deletedExperienceIds) ? record.deletedExperienceIds : [],
+          approvalRules: normalizeApprovalRules(record.approvalRules),
           publicView: normalizePublicView(record.publicView),
           userPinnedRefs: normalizeUserPinnedRefs(record.userPinnedRefs),
         })
@@ -306,6 +471,7 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
           loadedSkills: [...(s.loadedSkills?.entries() ?? [])],
           userExperiences: Array.isArray(s.userExperiences) ? s.userExperiences : [],
           deletedExperienceIds: Array.isArray(s.deletedExperienceIds) ? s.deletedExperienceIds : [],
+          approvalRules: normalizeApprovalRules(s.approvalRules),
           publicView: normalizePublicView(s.publicView),
           userPinnedRefs: normalizeUserPinnedRefs(s.userPinnedRefs),
         })),
@@ -603,6 +769,8 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
       missingRequiredViews,
       publicView: normalizePublicView(state.publicView),
       userPinnedRefs: normalizeUserPinnedRefs(state.userPinnedRefs),
+      approvalRules: normalizeApprovalRules(state.approvalRules),
+      runMetrics: computeRunMetrics(state),
       memoryCount: (projectSkills.get(projectIdOf(sessionId, state))?.size ?? 0)
         + (Array.isArray(state.userExperiences) ? state.userExperiences.length : 0),
     }
@@ -1971,7 +2139,13 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     if (!task || !execution || execution.taskId !== taskId) return fail('stale', 'execution is no longer current')
     if (execution.kind !== 'review' && task.executionId !== executionId) return fail('stale', 'execution is no longer current')
     if (!execution || ['finished', 'stopped', 'unknown'].includes(execution.state)) return fail('precondition_failed', 'execution no longer accepts events')
-    if (event.type === 'output.delta') return { ok: true } // Streaming text is not the durable audit log.
+    if (event.type === 'output.delta') {
+      appendLiveStream(sessionId, taskId, execution, event)
+      return { ok: true } // Streaming text is not the durable audit log.
+    }
+    if (event.type === 'output.message' || event.type === 'command.completed' || event.type === 'file.changed') {
+      appendLiveStream(sessionId, taskId, execution, event)
+    }
     execution.metrics ??= {}
     if (event.observedAt) execution.metrics.lastForwardingMs = Math.max(0, Date.now() - Date.parse(event.observedAt))
     if (event.type === 'execution.phase') execution.metrics[event.phase] = event.elapsedMs
@@ -4244,6 +4418,47 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
       eventSubscribers.add(fn)
       return () => { eventSubscribers.delete(fn) }
     },
+    getExecutionStream(scope, executionId) {
+      const state = stateOf(scope)
+      const exec = executionId ? state.executions.get(executionId) : null
+      const buf = executionId ? liveStreams.get(executionId) : null
+      if (!buf && !exec) return fail('not_found', `execution "${executionId}" not found`)
+      return {
+        ok: true,
+        stream: buf
+          ? structuredClone(buf)
+          : {
+              executionId,
+              sessionId: scope,
+              taskId: exec.taskId,
+              memberId: exec.memberId || '',
+              text: exec.resultText || '',
+              commands: [],
+              files: [],
+              charCount: (exec.resultText || '').length,
+              updatedAt: exec.updatedAt || exec.startedAt || null,
+            },
+      }
+    },
+    matchAutoApproval,
+    setApprovalRules: transaction((scope, input = {}) => {
+      const state = stateOf(scope)
+      const prev = normalizeApprovalRules(state.approvalRules)
+      const next = normalizeApprovalRules({
+        autoApproveReadonly: input.autoApproveReadonly !== undefined ? Boolean(input.autoApproveReadonly) : prev.autoApproveReadonly,
+        commandWhitelist: input.commandWhitelist !== undefined ? input.commandWhitelist : prev.commandWhitelist,
+      })
+      if (typeof input.addPrefix === 'string' && input.addPrefix.trim()) {
+        const p = input.addPrefix.trim().slice(0, 120)
+        if (!next.commandWhitelist.includes(p)) next.commandWhitelist.push(p)
+      }
+      if (typeof input.removePrefix === 'string' && input.removePrefix.trim()) {
+        next.commandWhitelist = next.commandWhitelist.filter((x) => x !== input.removePrefix.trim())
+      }
+      state.approvalRules = next
+      appendEvent(scope, 'approval.rules_updated', next, { kind: 'user', id: 'local-owner' })
+      return { ok: true, approvalRules: next }
+    }),
     recordExecutionEvent: transaction(recordExecutionEvent), completeExecution: transaction(completeExecution),
     settleExecution: transaction(settleExecution),
     adjudicate: transaction(adjudicate),

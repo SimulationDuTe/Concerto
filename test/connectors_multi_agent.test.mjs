@@ -16,7 +16,7 @@ import { createTeamRuntime } from '../packages/dsh-concerto/lib/team_runtime.mjs
 import { createTaskRunner } from '../packages/dsh-concerto/lib/runner.mjs'
 import { createConnectorRegistry } from '../packages/dsh-concerto/lib/connector/registry.mjs'
 import { presetRowFromTeam } from '../packages/dsh-concerto/lib/projection/team_preset.mjs'
-import { createGitWorktree, inspectGitWorktreeDiff, mergeGitWorktree, removeGitWorktree, runVerificationCommand } from '../packages/dsh-concerto/lib/workspace_scope.mjs'
+import { batchMergeWorktrees, createGitWorktree, inspectBatchWorktrees, inspectGitWorktreeDiff, mergeGitWorktree, removeGitWorktree, runVerificationCommand } from '../packages/dsh-concerto/lib/workspace_scope.mjs'
 import { buildCloseoutReport } from '../packages/dsh-concerto/lib/domain/closeout_report.mjs'
 import { execFileSync } from 'node:child_process'
 import http from 'node:http'
@@ -1039,6 +1039,83 @@ test('Team Memory supports Project Skill & Experience CRUD and cross-project JSO
   const memBetaAfter = rt.getTeamMemory('run-mem-2')
   assert.equal(memBetaAfter.skills.length, 0)
   assert.equal(memBetaAfter.experiences.length, 0)
+})
+
+test('Live stream buffer, RunMetrics radar, Approval Rules whitelist, and Batch Worktree inspect/merge', async (t) => {
+  const rt = createTeamRuntime()
+  rt.bindSession('cmd-deep', 'run-deep', { teamId: 't-deep', commanderId: 'c1', requirePlanApproval: false })
+  const t1 = rt.submit({
+    decisionId: 'd-deep-1',
+    expectedPlanRevision: 1,
+    action: 'create_task',
+    payload: { title: 'Stream & Rules', objective: 'Verify live stream and rules', acceptance: ['done'], constraints: [], dependsOn: [], assigneeRole: 'worker' },
+  }, 'run-deep')
+  assert.equal(t1.ok, true)
+
+  const started = rt.startExecution('run-deep', 'task-1', { memberId: 'w1', connectorId: 'codex', commandId: 'exec-deep-1' })
+  assert.equal(started.ok, true)
+
+  // 1. Live stream delta emits stream.delta and populates in-memory buffer + runMetrics
+  const streamEvents = []
+  const unsub = rt.subscribe((ev) => { if (ev.type === 'stream.delta') streamEvents.push(ev) })
+  rt.recordExecutionEvent('run-deep', 'task-1', { type: 'output.delta', text: 'Compiling module...\n' }, started.executionId)
+  rt.recordExecutionEvent('run-deep', 'task-1', { type: 'command.completed', command: 'npm test', exitCode: 0 }, started.executionId)
+  rt.recordExecutionEvent('run-deep', 'task-1', { type: 'file.changed', path: 'src/app.js' }, started.executionId)
+  await new Promise((r) => setTimeout(r, 15))
+  unsub()
+
+  assert.equal(streamEvents.length, 1)
+  assert.equal(streamEvents[0].executionId, started.executionId)
+  const streamRes = rt.getExecutionStream('run-deep', started.executionId)
+  assert.equal(streamRes.ok, true)
+  assert.match(streamRes.stream.text, /Compiling module/)
+  assert.equal(streamRes.stream.commands.length, 1)
+  assert.deepEqual(streamRes.stream.files, ['src/app.js'])
+
+  const snap = rt.getStatus('run-deep')
+  assert.ok(snap.runMetrics.estimatedTokens > 0)
+  assert.equal(snap.runMetrics.byMember.some((m) => m.memberId === 'w1'), true)
+
+  // 2. Approval rules: readonly auto-approval + custom whitelist + dangerous command rejection
+  const rulesRes = rt.setApprovalRules('run-deep', { autoApproveReadonly: true, addPrefix: 'cargo check' })
+  assert.equal(rulesRes.ok, true)
+  assert.equal(rt.matchAutoApproval('run-deep', { payload: { command: 'git status' } }).matched, true)
+  assert.equal(rt.matchAutoApproval('run-deep', { payload: { command: 'npm test' } }).matched, true)
+  assert.equal(rt.matchAutoApproval('run-deep', { payload: { command: 'cargo check --all' } }).matched, true)
+  assert.equal(rt.matchAutoApproval('run-deep', { payload: { command: 'rm -rf ./dist' } }).matched, false)
+  assert.equal(rt.matchAutoApproval('run-deep', { payload: { command: 'git status && rm -rf /' } }).matched, false)
+
+  // 3. Batch Worktree inspect & merge across 2 real Git worktrees
+  const repoDir = mkdtempSync(join(os.tmpdir(), 'concerto-batch-wt-'))
+  t.after(() => rmSync(repoDir, { recursive: true, force: true }))
+  execFileSync('git', ['init'], { cwd: repoDir, stdio: 'ignore' })
+  execFileSync('git', ['config', 'user.name', 'Test'], { cwd: repoDir, stdio: 'ignore' })
+  execFileSync('git', ['config', 'user.email', 'test@local'], { cwd: repoDir, stdio: 'ignore' })
+  writeFileSync(join(repoDir, 'base.txt'), 'base\n')
+  execFileSync('git', ['add', '-A'], { cwd: repoDir, stdio: 'ignore' })
+  execFileSync('git', ['commit', '-m', 'init'], { cwd: repoDir, stdio: 'ignore' })
+  const baseCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repoDir, encoding: 'utf8' }).trim()
+
+  const wt1 = createGitWorktree({ repositoryRoot: repoDir, baseCommit, taskId: 'task-a', executionId: 'e-a' })
+  const wt2 = createGitWorktree({ repositoryRoot: repoDir, baseCommit, taskId: 'task-b', executionId: 'e-b' })
+  assert.equal(wt1.ok, true)
+  assert.equal(wt2.ok, true)
+  writeFileSync(join(wt1.worktree.path, 'a.txt'), 'from A\n')
+  writeFileSync(join(wt2.worktree.path, 'b.txt'), 'from B\n')
+
+  const entries = [
+    { taskId: 'task-a', title: 'Task A', state: 'completed', worktree: wt1.worktree },
+    { taskId: 'task-b', title: 'Task B', state: 'completed', worktree: wt2.worktree },
+  ]
+  const inspected = inspectBatchWorktrees(entries)
+  assert.equal(inspected.ok, true)
+  assert.equal(inspected.mergeableCount, 2)
+  assert.equal(inspected.overlaps.length, 0)
+
+  const merged = batchMergeWorktrees(entries, { cleanupAfterMerge: true })
+  assert.equal(merged.ok, true, JSON.stringify(merged))
+  assert.equal(merged.mergedCount, 2)
+  assert.equal(merged.results.every((r) => r.ok && r.cleaned), true)
 })
 
 

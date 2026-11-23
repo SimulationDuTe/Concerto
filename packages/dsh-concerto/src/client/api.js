@@ -152,6 +152,7 @@ export const EVENT_LABEL = {
   'verification.passed': '✅ 验证门禁通过',
   'verification.failed': '❌ 验证门禁未通过',
   'memory.updated': '🧠 团队记忆已更新',
+  'approval.rules_updated': '🛡️ 审批策略已更新',
 }
 
 export const STATE_META = {
@@ -903,7 +904,23 @@ export function readHostChatMessages(sessionId) {
 }
 
 const sessionReaders = new Map()
-export function sessionReader(sessionId) {
+export const streamListenersBySession = new Map()
+
+export function subscribeExecutionStream(sessionId, listener) {
+  if (!sessionId || typeof listener !== 'function') return () => {}
+  let set = streamListenersBySession.get(sessionId)
+  if (!set) {
+    set = new Set()
+    streamListenersBySession.set(sessionId, set)
+  }
+  set.add(listener)
+  return () => {
+    set.delete(listener)
+    if (set.size === 0) streamListenersBySession.delete(sessionId)
+  }
+}
+
+function sessionReader(sessionId) {
   if (sessionReaders.has(sessionId)) return sessionReaders.get(sessionId)
   let value = { info: null, error: '', loaded: false }
   const listeners = new Set()
@@ -955,6 +972,17 @@ export function sessionReader(sessionId) {
       try {
         eventSource = new EventSource(API + '/events?sessionId=' + encodeURIComponent(sessionId))
         eventSource.addEventListener('ready', () => { sseConnected = true })
+        eventSource.addEventListener('stream', (ev) => {
+          sseConnected = true
+          const set = streamListenersBySession.get(sessionId)
+          if (!set || set.size === 0) return
+          try {
+            const payload = JSON.parse(ev.data || '{}')
+            for (const fn of set) {
+              try { fn(payload) } catch { /* ignore */ }
+            }
+          } catch { /* ignore */ }
+        })
         eventSource.addEventListener('update', () => {
           sseConnected = true
           clearTimeout(sseTimer)

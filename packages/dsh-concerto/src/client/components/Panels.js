@@ -262,6 +262,41 @@ function TeamDeleteDialog({ team, onClose, onConfirm }) {
       h('button', { type: 'button', className: 'concerto-btn concerto-btn--danger', onClick: onConfirm }, '确认删除'))))
 }
 
+const RUNBOOK_STORAGE_KEY = 'concerto:quick-runbooks:v1'
+
+const BUILTIN_RUNBOOKS = [
+  {
+    id: 'rb-fullstack',
+    label: '🚀 全栈功能开发',
+    prompt: '请先拆解后端接口、前端交互与单元测试计划（发布计划清单并申请开工确认）；执行阶段按依赖并行推进，交付前务必跑通自动验证与单测。',
+  },
+  {
+    id: 'rb-bugfix',
+    label: '🐛 Bug 根因排查与修复',
+    prompt: '请先定位最小复现路径并补一条失败回归测试，再修复根因并确认回归测试全绿，严禁只掩盖表象。',
+  },
+  {
+    id: 'rb-review',
+    label: '🔍 PR 深度代码审查',
+    prompt: '请以只读审查模式全面检查近期改动的架构边界、错误处理、并发/状态机安全与测试覆盖，输出结构化问题矩阵表（table:review-findings）。',
+  },
+  {
+    id: 'rb-refactor',
+    label: '🧹 重构与补测试',
+    prompt: '请在不改变外部行为的前提下拆分过长模块、消除重复逻辑，并补齐边界条件单元测试，确保全部现有测试保持通过。',
+  },
+]
+
+function loadCustomRunbooks() {
+  try {
+    if (typeof localStorage === 'undefined') return []
+    const raw = JSON.parse(localStorage.getItem(RUNBOOK_STORAGE_KEY) || '[]')
+    return Array.isArray(raw) ? raw.filter((r) => r && r.id && r.label && r.prompt) : []
+  } catch {
+    return []
+  }
+}
+
 export function ConcertoPanel() {
   useTeamCss()
   const hostTheme = useHostTheme()
@@ -287,6 +322,9 @@ export function ConcertoPanel() {
   const [requiredViewsInput, setRequiredViewsInput] = React.useState('')
   const [verificationCommand, setVerificationCommand] = React.useState('')
   const [launchCwd, setLaunchCwd] = React.useState('')
+  const [runbookPrompt, setRunbookPrompt] = React.useState('')
+  const [customRunbooks, setCustomRunbooks] = React.useState(() => loadCustomRunbooks())
+  const [newRunbookLabel, setNewRunbookLabel] = React.useState('')
   const [membersDraft, setMembersDraft] = React.useState([])
   const [selectedStageNode, setSelectedStageNode] = React.useState(null)
   const [hash, setHash] = React.useState('')
@@ -592,6 +630,14 @@ export function ConcertoPanel() {
         teamSessionId: launched.teamSessionId,
         openTeamTab: true,
       })
+      if (runbookPrompt.trim()) {
+        try {
+          await request('/runs/suggest', {
+            method: 'POST',
+            body: JSON.stringify({ sessionId: launched.sessionId, text: runbookPrompt.trim() }),
+          })
+        } catch { /* best-effort kickoff brief */ }
+      }
       setStatus(opened.navigated
         ? `已打开团队会话 ${launched.sessionId}（工作目录：${launched.cwd || '默认工作区'}）`
         : `团队会话 ${launched.sessionId}（运行 ${launched.teamSessionId}）可从侧栏工作区打开`)
@@ -1011,6 +1057,42 @@ export function ConcertoPanel() {
   h(SettingsSection, { title: '已保存的团队', count: teams.length },
     h(SettingsField, { label: '桌面启动目录', hint: '续开一轮时留空沿用项目最近目录。' },
       h('input', { className: 'concerto-input', value: launchCwd, onChange: (e) => setLaunchCwd(e.target.value), placeholder: '例如 D:\\projects\\my-app' })),
+    h('details', { className: 'concerto-set-fold', 'data-concerto-quick-runbooks': 'true' },
+      h('summary', null, `⚡ 快捷任务指令模板（Runbooks）${runbookPrompt.trim() ? ' · 已选定开场指令' : ''}`),
+      h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 } },
+        h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
+          [...BUILTIN_RUNBOOKS, ...customRunbooks].map((rb) => h('button', {
+            key: rb.id,
+            type: 'button',
+            className: runbookPrompt === rb.prompt ? 'concerto-btn concerto-btn--primary' : 'concerto-btn',
+            onClick: () => setRunbookPrompt(runbookPrompt === rb.prompt ? '' : rb.prompt),
+          }, rb.label))),
+        h('textarea', {
+          className: 'concerto-input',
+          rows: 2,
+          value: runbookPrompt,
+          placeholder: '可选：选择上方模板或手写开场指令，点击「启动新项目」后自动送达指挥者…',
+          onChange: (e) => setRunbookPrompt(e.target.value),
+        }),
+        h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' } },
+          h('input', {
+            className: 'concerto-input',
+            style: { flex: 1, minWidth: 140 },
+            value: newRunbookLabel,
+            placeholder: '保存当前指令为自定义模板名称…',
+            onChange: (e) => setNewRunbookLabel(e.target.value),
+          }),
+          h('button', {
+            type: 'button',
+            className: 'concerto-btn',
+            disabled: !newRunbookLabel.trim() || !runbookPrompt.trim(),
+            onClick: () => {
+              const next = [...customRunbooks, { id: `rb-${Date.now().toString(36)}`, label: `📌 ${newRunbookLabel.trim()}`, prompt: runbookPrompt.trim() }]
+              setCustomRunbooks(next)
+              setNewRunbookLabel('')
+              try { localStorage.setItem(RUNBOOK_STORAGE_KEY, JSON.stringify(next)) } catch { /* ignore */ }
+            },
+          }, '保存模板')))),
     projects.length > 0 && h('div', { className: 'concerto-set-actions' },
       h(SettingsField, { label: '继续已有项目' },
         h('select', {
@@ -1510,11 +1592,22 @@ export function RequestCard({ item, disabled, onAnswer, bare = false }) {
     item.payload?.cwd && h('div', { style: { ...styles.muted, fontSize: 'var(--cc-fs-caption)', overflowWrap: 'anywhere' } }, '工作目录：' + item.payload.cwd),
     item.payload?.decisionScope && h('div', { style: { ...styles.muted, fontSize: 'var(--cc-fs-caption)' } }, '决策范围：' + String(item.payload.decisionScope)),
     item.payload?.reason && h('p', { style: { fontSize: 'var(--cc-fs-meta)', margin: '2px 0' } }, item.payload.reason),
-    item.kind === 'approval' && h('div', { style: { display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap', justifyContent: 'flex-end' } },
-      h('button', { type: 'button', className: 'concerto-btn concerto-btn--ghost', disabled: disabled || item.status !== 'pending',
-        onClick: () => onAnswer(item, { decision: 'decline' }) }, '拒绝'),
-      h('button', { type: 'button', className: 'concerto-btn concerto-btn--primary', disabled: disabled || item.status !== 'pending',
-        onClick: () => onAnswer(item, { decision: 'accept' }) }, '批准这次')),
+    item.kind === 'approval' && (() => {
+      const rawCmd = typeof item.payload?.command === 'string' ? item.payload.command.trim() : ''
+      const cmdPrefix = rawCmd ? rawCmd.split(/\s+/).slice(0, 2).join(' ') : ''
+      return h('div', { style: { display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap', justifyContent: 'flex-end' } },
+        h('button', { type: 'button', className: 'concerto-btn concerto-btn--ghost', disabled: disabled || item.status !== 'pending',
+          onClick: () => onAnswer(item, { decision: 'decline' }) }, '拒绝'),
+        cmdPrefix && h('button', {
+          type: 'button',
+          className: 'concerto-btn',
+          disabled: disabled || item.status !== 'pending',
+          title: `批准并将 "${cmdPrefix}" 加入本次运行命令白名单`,
+          onClick: () => onAnswer(item, { decision: 'accept', whitelistCommand: cmdPrefix }),
+        }, `始终允许 ${cmdPrefix}`),
+        h('button', { type: 'button', className: 'concerto-btn concerto-btn--primary', disabled: disabled || item.status !== 'pending',
+          onClick: () => onAnswer(item, { decision: 'accept' }) }, '批准这次'))
+    })(),
     item.kind === 'question' && h('form', {
       'aria-label': `回答 ${item.memberId || '成员'} 的问题`,
       'aria-describedby': questionMode ? `${inputId}-mode` : undefined,

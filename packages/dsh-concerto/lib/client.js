@@ -616,7 +616,8 @@ var EVENT_LABEL = {
   "race.winner_selected": "\u{1F3C6} \u91C7\u7EB3\u8D5B\u9A6C\u80DC\u8005",
   "verification.passed": "\u2705 \u9A8C\u8BC1\u95E8\u7981\u901A\u8FC7",
   "verification.failed": "\u274C \u9A8C\u8BC1\u95E8\u7981\u672A\u901A\u8FC7",
-  "memory.updated": "\u{1F9E0} \u56E2\u961F\u8BB0\u5FC6\u5DF2\u66F4\u65B0"
+  "memory.updated": "\u{1F9E0} \u56E2\u961F\u8BB0\u5FC6\u5DF2\u66F4\u65B0",
+  "approval.rules_updated": "\u{1F6E1}\uFE0F \u5BA1\u6279\u7B56\u7565\u5DF2\u66F4\u65B0"
 };
 var STATE_META = {
   running: { cls: "concerto-state-running", icon: "\u27F3", label: "\u6267\u884C\u4E2D" },
@@ -1081,7 +1082,7 @@ function onMemberDrawerRequest(listener) {
   drawerListeners.add(listener);
   return () => drawerListeners.delete(listener);
 }
-async function request2(path, init) {
+async function request(path, init) {
   const res = await fetch(API + path, {
     headers: { "content-type": "application/json" },
     credentials: "same-origin",
@@ -1099,62 +1100,62 @@ async function fetchMemberActivity(sessionId, memberId, { before = null, limit =
   const params = new URLSearchParams({ sessionId, limit: String(limit) });
   if (memberId) params.set("memberId", memberId);
   if (before !== null && before !== void 0 && String(before) !== "") params.set("before", String(before));
-  return await request2("/members/activity?" + params.toString());
+  return await request("/members/activity?" + params.toString());
 }
 function fetchMemberDuties(sessionId, memberId) {
-  return request2("/members/duties?" + new URLSearchParams({ sessionId, memberId }));
+  return request("/members/duties?" + new URLSearchParams({ sessionId, memberId }));
 }
 function updateMemberDuties(sessionId, memberId, change) {
-  return request2("/members/duties", {
+  return request("/members/duties", {
     method: "POST",
     body: JSON.stringify({ sessionId, memberId, ...change })
   });
 }
 async function saveViewObjectUserLayout(sessionId, payload) {
-  return await request2("/view-objects/user-layout", {
+  return await request("/view-objects/user-layout", {
     method: "POST",
     body: JSON.stringify({ ...payload, sessionId })
   });
 }
 async function importExcalidrawBoard(sessionId, file) {
   const params = new URLSearchParams({ sessionId, filename: file.name });
-  return await request2("/view-objects/import-excalidraw?" + params.toString(), {
+  return await request("/view-objects/import-excalidraw?" + params.toString(), {
     method: "POST",
     body: file
   });
 }
 async function saveUserViewPreferences(sessionId, payload) {
-  return await request2("/view-preferences", {
+  return await request("/view-preferences", {
     method: "POST",
     body: JSON.stringify({ ...payload, sessionId })
   });
 }
 async function fetchRuns() {
-  return await request2("/runs");
+  return await request("/runs");
 }
 async function launchTeamSession(payload) {
-  return await request2("/teams/launch", {
+  return await request("/teams/launch", {
     method: "POST",
     body: JSON.stringify(payload || {})
   });
 }
 async function revealSession(payload) {
-  return await request2("/sessions/reveal", {
+  return await request("/sessions/reveal", {
     method: "POST",
     body: JSON.stringify(payload || {})
   });
 }
 async function fetchUnknownExecutions() {
-  return await request2("/recovery/unknown");
+  return await request("/recovery/unknown");
 }
 async function reconcileUnknownExecution(payload) {
-  return await request2("/recovery/reconcile", {
+  return await request("/recovery/reconcile", {
     method: "POST",
     body: JSON.stringify(payload || {})
   });
 }
 async function adjudicateRecoveryExecution(payload) {
-  return await request2("/recovery/adjudicate", {
+  return await request("/recovery/adjudicate", {
     method: "POST",
     body: JSON.stringify(payload || {})
   });
@@ -1317,6 +1318,21 @@ function readHostChatMessages(sessionId) {
   }
 }
 var sessionReaders = /* @__PURE__ */ new Map();
+var streamListenersBySession = /* @__PURE__ */ new Map();
+function subscribeExecutionStream(sessionId, listener) {
+  if (!sessionId || typeof listener !== "function") return () => {
+  };
+  let set = streamListenersBySession.get(sessionId);
+  if (!set) {
+    set = /* @__PURE__ */ new Set();
+    streamListenersBySession.set(sessionId, set);
+  }
+  set.add(listener);
+  return () => {
+    set.delete(listener);
+    if (set.size === 0) streamListenersBySession.delete(sessionId);
+  };
+}
 function sessionReader(sessionId) {
   if (sessionReaders.has(sessionId)) return sessionReaders.get(sessionId);
   let value = { info: null, error: "", loaded: false };
@@ -1340,7 +1356,7 @@ function sessionReader(sessionId) {
       if (disposed || inFlight) return;
       inFlight = true;
       try {
-        const info = await request2("/session?sessionId=" + encodeURIComponent(sessionId), { signal: controller.signal });
+        const info = await request("/session?sessionId=" + encodeURIComponent(sessionId), { signal: controller.signal });
         if (!disposed) {
           publish({
             info: value.info && value.info.snapshot?.serverTime > info.snapshot?.serverTime ? value.info : info,
@@ -1369,6 +1385,21 @@ function sessionReader(sessionId) {
         eventSource = new EventSource(API + "/events?sessionId=" + encodeURIComponent(sessionId));
         eventSource.addEventListener("ready", () => {
           sseConnected = true;
+        });
+        eventSource.addEventListener("stream", (ev) => {
+          sseConnected = true;
+          const set = streamListenersBySession.get(sessionId);
+          if (!set || set.size === 0) return;
+          try {
+            const payload = JSON.parse(ev.data || "{}");
+            for (const fn2 of set) {
+              try {
+                fn2(payload);
+              } catch {
+              }
+            }
+          } catch {
+          }
         });
         eventSource.addEventListener("update", () => {
           sseConnected = true;
@@ -1448,7 +1479,7 @@ function memberState(snapshot, member) {
 async function fetchViewObjectVersion(sessionId, id, version) {
   const params = new URLSearchParams({ sessionId: String(sessionId || ""), id: String(id || "") });
   if (Number.isInteger(version)) params.set("version", String(version));
-  return request2("/view-objects/read?" + params.toString());
+  return request("/view-objects/read?" + params.toString());
 }
 var autoOpenedSessions = /* @__PURE__ */ new Set();
 function findTeamTab() {
@@ -3154,7 +3185,7 @@ function ConnectionCheck({ label: label2, member, disabled }) {
   async function runCheck() {
     setCheck({ key, pending: true, message: `${label2}\u68C0\u6D4B\u4E2D\u2026` });
     try {
-      const result = await request2("/connection/check", { method: "POST", body: JSON.stringify({ member }) });
+      const result = await request("/connection/check", { method: "POST", body: JSON.stringify({ member }) });
       const summary = result.state === "reachable" ? "\u63E1\u624B\u6210\u529F" : result.state === "configured" ? "\u6A21\u578B\u5DF2\u767B\u8BB0\uFF0C\u5B9E\u9645\u8C03\u7528\u5F85\u9A8C\u8BC1" : CONNECTION_MESSAGES[result.reason] || "\u65E0\u6CD5\u786E\u8BA4\u8FDE\u63A5";
       const detail = result.version || result.detail;
       setCheck({ key, message: `${label2}\uFF1A${detail ? `${summary} \xB7 ${detail}` : summary}` });
@@ -3198,6 +3229,38 @@ function TeamDeleteDialog({ team, onClose, onConfirm }) {
     )
   ));
 }
+var RUNBOOK_STORAGE_KEY = "concerto:quick-runbooks:v1";
+var BUILTIN_RUNBOOKS = [
+  {
+    id: "rb-fullstack",
+    label: "\u{1F680} \u5168\u6808\u529F\u80FD\u5F00\u53D1",
+    prompt: "\u8BF7\u5148\u62C6\u89E3\u540E\u7AEF\u63A5\u53E3\u3001\u524D\u7AEF\u4EA4\u4E92\u4E0E\u5355\u5143\u6D4B\u8BD5\u8BA1\u5212\uFF08\u53D1\u5E03\u8BA1\u5212\u6E05\u5355\u5E76\u7533\u8BF7\u5F00\u5DE5\u786E\u8BA4\uFF09\uFF1B\u6267\u884C\u9636\u6BB5\u6309\u4F9D\u8D56\u5E76\u884C\u63A8\u8FDB\uFF0C\u4EA4\u4ED8\u524D\u52A1\u5FC5\u8DD1\u901A\u81EA\u52A8\u9A8C\u8BC1\u4E0E\u5355\u6D4B\u3002"
+  },
+  {
+    id: "rb-bugfix",
+    label: "\u{1F41B} Bug \u6839\u56E0\u6392\u67E5\u4E0E\u4FEE\u590D",
+    prompt: "\u8BF7\u5148\u5B9A\u4F4D\u6700\u5C0F\u590D\u73B0\u8DEF\u5F84\u5E76\u8865\u4E00\u6761\u5931\u8D25\u56DE\u5F52\u6D4B\u8BD5\uFF0C\u518D\u4FEE\u590D\u6839\u56E0\u5E76\u786E\u8BA4\u56DE\u5F52\u6D4B\u8BD5\u5168\u7EFF\uFF0C\u4E25\u7981\u53EA\u63A9\u76D6\u8868\u8C61\u3002"
+  },
+  {
+    id: "rb-review",
+    label: "\u{1F50D} PR \u6DF1\u5EA6\u4EE3\u7801\u5BA1\u67E5",
+    prompt: "\u8BF7\u4EE5\u53EA\u8BFB\u5BA1\u67E5\u6A21\u5F0F\u5168\u9762\u68C0\u67E5\u8FD1\u671F\u6539\u52A8\u7684\u67B6\u6784\u8FB9\u754C\u3001\u9519\u8BEF\u5904\u7406\u3001\u5E76\u53D1/\u72B6\u6001\u673A\u5B89\u5168\u4E0E\u6D4B\u8BD5\u8986\u76D6\uFF0C\u8F93\u51FA\u7ED3\u6784\u5316\u95EE\u9898\u77E9\u9635\u8868\uFF08table:review-findings\uFF09\u3002"
+  },
+  {
+    id: "rb-refactor",
+    label: "\u{1F9F9} \u91CD\u6784\u4E0E\u8865\u6D4B\u8BD5",
+    prompt: "\u8BF7\u5728\u4E0D\u6539\u53D8\u5916\u90E8\u884C\u4E3A\u7684\u524D\u63D0\u4E0B\u62C6\u5206\u8FC7\u957F\u6A21\u5757\u3001\u6D88\u9664\u91CD\u590D\u903B\u8F91\uFF0C\u5E76\u8865\u9F50\u8FB9\u754C\u6761\u4EF6\u5355\u5143\u6D4B\u8BD5\uFF0C\u786E\u4FDD\u5168\u90E8\u73B0\u6709\u6D4B\u8BD5\u4FDD\u6301\u901A\u8FC7\u3002"
+  }
+];
+function loadCustomRunbooks() {
+  try {
+    if (typeof localStorage === "undefined") return [];
+    const raw = JSON.parse(localStorage.getItem(RUNBOOK_STORAGE_KEY) || "[]");
+    return Array.isArray(raw) ? raw.filter((r) => r && r.id && r.label && r.prompt) : [];
+  } catch {
+    return [];
+  }
+}
 function ConcertoPanel() {
   useTeamCss();
   const hostTheme = useHostTheme();
@@ -3223,6 +3286,9 @@ function ConcertoPanel() {
   const [requiredViewsInput, setRequiredViewsInput] = import_react5.default.useState("");
   const [verificationCommand, setVerificationCommand] = import_react5.default.useState("");
   const [launchCwd, setLaunchCwd] = import_react5.default.useState("");
+  const [runbookPrompt, setRunbookPrompt] = import_react5.default.useState("");
+  const [customRunbooks, setCustomRunbooks] = import_react5.default.useState(() => loadCustomRunbooks());
+  const [newRunbookLabel, setNewRunbookLabel] = import_react5.default.useState("");
   const [membersDraft, setMembersDraft] = import_react5.default.useState([]);
   const [selectedStageNode, setSelectedStageNode] = import_react5.default.useState(null);
   const [hash, setHash] = import_react5.default.useState("");
@@ -3235,11 +3301,11 @@ function ConcertoPanel() {
   const refresh = import_react5.default.useCallback(async () => {
     try {
       const [teamsRes, runsRes, unkRes, connRes, llmRes] = await Promise.allSettled([
-        request2("/teams"),
+        request("/teams"),
         fetchRuns(),
         fetchUnknownExecutions(),
-        request2("/connectors"),
-        request2("/llm/catalog")
+        request("/connectors"),
+        request("/llm/catalog")
       ]);
       if (teamsRes.status === "fulfilled") setTeams(teamsRes.value?.teams ?? []);
       else setStatus("\u8BFB\u53D6\u56E2\u961F\u5931\u8D25\uFF1A" + teamsRes.reason?.message);
@@ -3250,7 +3316,7 @@ function ConcertoPanel() {
       if (unkRes.status === "fulfilled") setUnknowns(unkRes.value?.runs ?? []);
       if (connRes.status === "fulfilled" && Array.isArray(connRes.value?.connectors)) {
         setConnectors(connRes.value.connectors);
-        request2("/connectors?probe=1").then((probed) => {
+        request("/connectors?probe=1").then((probed) => {
           if (Array.isArray(probed?.connectors)) setConnectors(probed.connectors);
         }).catch(() => {
         });
@@ -3296,7 +3362,7 @@ function ConcertoPanel() {
     setStatus("\u8BFB\u53D6\u56E2\u961F\u914D\u7F6E\u4E2D\u2026");
     try {
       const params = new URLSearchParams({ teamId });
-      const record = await request2(`/teams?${params}`);
+      const record = await request(`/teams?${params}`);
       focusName.current = true;
       loadDraft(record);
       setStatus("");
@@ -3309,7 +3375,7 @@ function ConcertoPanel() {
   async function writeTeam(method, payload) {
     const key = JSON.stringify([method, payload]);
     if (pendingWrite.current?.key !== key) pendingWrite.current = { key, id: crypto.randomUUID() };
-    const response = await request2("/teams", {
+    const response = await request("/teams", {
       method,
       body: JSON.stringify({ ...payload, requestId: pendingWrite.current.id })
     });
@@ -3486,7 +3552,7 @@ function ConcertoPanel() {
     setBusy(true);
     setStatus("\u91CD\u8F7D\u4E2D\u2026");
     try {
-      const body = await request2("/teams/reload", {
+      const body = await request("/teams/reload", {
         method: "POST",
         body: JSON.stringify({ expectedHash: hash })
       });
@@ -3511,6 +3577,15 @@ function ConcertoPanel() {
         teamSessionId: launched.teamSessionId,
         openTeamTab: true
       });
+      if (runbookPrompt.trim()) {
+        try {
+          await request("/runs/suggest", {
+            method: "POST",
+            body: JSON.stringify({ sessionId: launched.sessionId, text: runbookPrompt.trim() })
+          });
+        } catch {
+        }
+      }
       setStatus(opened.navigated ? `\u5DF2\u6253\u5F00\u56E2\u961F\u4F1A\u8BDD ${launched.sessionId}\uFF08\u5DE5\u4F5C\u76EE\u5F55\uFF1A${launched.cwd || "\u9ED8\u8BA4\u5DE5\u4F5C\u533A"}\uFF09` : `\u56E2\u961F\u4F1A\u8BDD ${launched.sessionId}\uFF08\u8FD0\u884C ${launched.teamSessionId}\uFF09\u53EF\u4ECE\u4FA7\u680F\u5DE5\u4F5C\u533A\u6253\u5F00`);
       await refresh();
     } catch (e) {
@@ -4066,6 +4141,57 @@ function ConcertoPanel() {
         { label: "\u684C\u9762\u542F\u52A8\u76EE\u5F55", hint: "\u7EED\u5F00\u4E00\u8F6E\u65F6\u7559\u7A7A\u6CBF\u7528\u9879\u76EE\u6700\u8FD1\u76EE\u5F55\u3002" },
         h("input", { className: "concerto-input", value: launchCwd, onChange: (e) => setLaunchCwd(e.target.value), placeholder: "\u4F8B\u5982 D:\\projects\\my-app" })
       ),
+      h(
+        "details",
+        { className: "concerto-set-fold", "data-concerto-quick-runbooks": "true" },
+        h("summary", null, `\u26A1 \u5FEB\u6377\u4EFB\u52A1\u6307\u4EE4\u6A21\u677F\uFF08Runbooks\uFF09${runbookPrompt.trim() ? " \xB7 \u5DF2\u9009\u5B9A\u5F00\u573A\u6307\u4EE4" : ""}`),
+        h(
+          "div",
+          { style: { display: "flex", flexDirection: "column", gap: 6, marginTop: 6 } },
+          h(
+            "div",
+            { style: { display: "flex", flexWrap: "wrap", gap: 6 } },
+            [...BUILTIN_RUNBOOKS, ...customRunbooks].map((rb) => h("button", {
+              key: rb.id,
+              type: "button",
+              className: runbookPrompt === rb.prompt ? "concerto-btn concerto-btn--primary" : "concerto-btn",
+              onClick: () => setRunbookPrompt(runbookPrompt === rb.prompt ? "" : rb.prompt)
+            }, rb.label))
+          ),
+          h("textarea", {
+            className: "concerto-input",
+            rows: 2,
+            value: runbookPrompt,
+            placeholder: "\u53EF\u9009\uFF1A\u9009\u62E9\u4E0A\u65B9\u6A21\u677F\u6216\u624B\u5199\u5F00\u573A\u6307\u4EE4\uFF0C\u70B9\u51FB\u300C\u542F\u52A8\u65B0\u9879\u76EE\u300D\u540E\u81EA\u52A8\u9001\u8FBE\u6307\u6325\u8005\u2026",
+            onChange: (e) => setRunbookPrompt(e.target.value)
+          }),
+          h(
+            "div",
+            { style: { display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" } },
+            h("input", {
+              className: "concerto-input",
+              style: { flex: 1, minWidth: 140 },
+              value: newRunbookLabel,
+              placeholder: "\u4FDD\u5B58\u5F53\u524D\u6307\u4EE4\u4E3A\u81EA\u5B9A\u4E49\u6A21\u677F\u540D\u79F0\u2026",
+              onChange: (e) => setNewRunbookLabel(e.target.value)
+            }),
+            h("button", {
+              type: "button",
+              className: "concerto-btn",
+              disabled: !newRunbookLabel.trim() || !runbookPrompt.trim(),
+              onClick: () => {
+                const next = [...customRunbooks, { id: `rb-${Date.now().toString(36)}`, label: `\u{1F4CC} ${newRunbookLabel.trim()}`, prompt: runbookPrompt.trim() }];
+                setCustomRunbooks(next);
+                setNewRunbookLabel("");
+                try {
+                  localStorage.setItem(RUNBOOK_STORAGE_KEY, JSON.stringify(next));
+                } catch {
+                }
+              }
+            }, "\u4FDD\u5B58\u6A21\u677F")
+          )
+        )
+      ),
       projects.length > 0 && h(
         "div",
         { className: "concerto-set-actions" },
@@ -4210,7 +4336,7 @@ function ApiEndpointFields({
     setLoading(true);
     setHint("");
     try {
-      const res = await request2("/api/models", {
+      const res = await request("/api/models", {
         method: "POST",
         body: JSON.stringify({ baseUrl: baseUrl.trim(), apiKey: apiKey.trim() })
       });
@@ -4370,7 +4496,7 @@ function CustomConnectorsSection({ connectors = [], disabled = false, onChange }
     }
     setProbeState({ pending: true, text: "\u6D4B\u8BD5\u8FDE\u63A5\u4E2D\u2026" });
     try {
-      const res = await request2("/connectors/probe", {
+      const res = await request("/connectors/probe", {
         method: "POST",
         body: JSON.stringify({ displayName: displayName.trim() || "\u6D4B\u8BD5 Agent", mode, command: command.trim() })
       });
@@ -4387,7 +4513,7 @@ function CustomConnectorsSection({ connectors = [], disabled = false, onChange }
     }
     setSaving(true);
     try {
-      const res = await request2("/connectors/custom", {
+      const res = await request("/connectors/custom", {
         method: "POST",
         body: JSON.stringify({ displayName: displayName.trim(), mode, command: command.trim() })
       });
@@ -4404,7 +4530,7 @@ function CustomConnectorsSection({ connectors = [], disabled = false, onChange }
   async function onTestSaved(id) {
     setTestingId(id);
     try {
-      const res = await request2("/connectors/probe", {
+      const res = await request("/connectors/probe", {
         method: "POST",
         body: JSON.stringify({ connector: id })
       });
@@ -4421,7 +4547,7 @@ function CustomConnectorsSection({ connectors = [], disabled = false, onChange }
   async function onDelete(id) {
     setSaving(true);
     try {
-      const res = await request2(`/connectors/custom?id=${encodeURIComponent(id)}`, { method: "DELETE" });
+      const res = await request(`/connectors/custom?id=${encodeURIComponent(id)}`, { method: "DELETE" });
       if (res?.connectors) onChange?.(res.connectors);
       setRowProbes((prev) => {
         const next = { ...prev };
@@ -4693,22 +4819,33 @@ function RequestCard({ item, disabled, onAnswer, bare = false }) {
     item.payload?.cwd && h("div", { style: { ...styles.muted, fontSize: "var(--cc-fs-caption)", overflowWrap: "anywhere" } }, "\u5DE5\u4F5C\u76EE\u5F55\uFF1A" + item.payload.cwd),
     item.payload?.decisionScope && h("div", { style: { ...styles.muted, fontSize: "var(--cc-fs-caption)" } }, "\u51B3\u7B56\u8303\u56F4\uFF1A" + String(item.payload.decisionScope)),
     item.payload?.reason && h("p", { style: { fontSize: "var(--cc-fs-meta)", margin: "2px 0" } }, item.payload.reason),
-    item.kind === "approval" && h(
-      "div",
-      { style: { display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap", justifyContent: "flex-end" } },
-      h("button", {
-        type: "button",
-        className: "concerto-btn concerto-btn--ghost",
-        disabled: disabled || item.status !== "pending",
-        onClick: () => onAnswer(item, { decision: "decline" })
-      }, "\u62D2\u7EDD"),
-      h("button", {
-        type: "button",
-        className: "concerto-btn concerto-btn--primary",
-        disabled: disabled || item.status !== "pending",
-        onClick: () => onAnswer(item, { decision: "accept" })
-      }, "\u6279\u51C6\u8FD9\u6B21")
-    ),
+    item.kind === "approval" && (() => {
+      const rawCmd = typeof item.payload?.command === "string" ? item.payload.command.trim() : "";
+      const cmdPrefix = rawCmd ? rawCmd.split(/\s+/).slice(0, 2).join(" ") : "";
+      return h(
+        "div",
+        { style: { display: "flex", gap: 8, marginTop: 8, flexWrap: "wrap", justifyContent: "flex-end" } },
+        h("button", {
+          type: "button",
+          className: "concerto-btn concerto-btn--ghost",
+          disabled: disabled || item.status !== "pending",
+          onClick: () => onAnswer(item, { decision: "decline" })
+        }, "\u62D2\u7EDD"),
+        cmdPrefix && h("button", {
+          type: "button",
+          className: "concerto-btn",
+          disabled: disabled || item.status !== "pending",
+          title: `\u6279\u51C6\u5E76\u5C06 "${cmdPrefix}" \u52A0\u5165\u672C\u6B21\u8FD0\u884C\u547D\u4EE4\u767D\u540D\u5355`,
+          onClick: () => onAnswer(item, { decision: "accept", whitelistCommand: cmdPrefix })
+        }, `\u59CB\u7EC8\u5141\u8BB8 ${cmdPrefix}`),
+        h("button", {
+          type: "button",
+          className: "concerto-btn concerto-btn--primary",
+          disabled: disabled || item.status !== "pending",
+          onClick: () => onAnswer(item, { decision: "accept" })
+        }, "\u6279\u51C6\u8FD9\u6B21")
+      );
+    })(),
     item.kind === "question" && h(
       "form",
       {
@@ -10119,7 +10256,7 @@ function StructuredObjectCard({
     try {
       const targetLabel = pointedNode?.label ? ` @ ${pointedNode.label}` : "";
       const fullText = `[\u6307\u56FE\u6279\u6CE8 \xB7 ${object.type}:${object.id}${targetLabel}] ${pointText.trim()}`;
-      await request2("/runs/suggest", {
+      await request("/runs/suggest", {
         method: "POST",
         body: JSON.stringify({
           sessionId,
@@ -12751,6 +12888,7 @@ function ConcertoTeamView({ sessionId, openView }) {
   const [filePreview, setFilePreview] = import_react20.default.useState(null);
   const [reportModal, setReportModal] = import_react20.default.useState(null);
   const [memoryOpen, setMemoryOpen] = import_react20.default.useState(false);
+  const [approvalRulesOpen, setApprovalRulesOpen] = import_react20.default.useState(false);
   const openCloseoutReport = import_react20.default.useCallback(async () => {
     setReportModal({ loading: true, error: "", markdown: "", filename: "concerto-report.md", copied: false });
     try {
@@ -13493,6 +13631,12 @@ function ConcertoTeamView({ sessionId, openView }) {
               worktree: task.worktree,
               disabled: !canAct
             }),
+            task.executionId && h(LiveExecutionTerminal, {
+              sessionId,
+              taskId: task.taskId,
+              executionId: task.executionId,
+              isRunning: ["running", "waiting_input", "waiting_approval"].includes(task.viewState || task.state)
+            }),
             task.lastVerification && h(
               "div",
               {
@@ -13785,6 +13929,14 @@ function ConcertoTeamView({ sessionId, openView }) {
           className: "concerto-btn concerto-btn--ghost",
           onClick: (event) => {
             event.currentTarget.closest("details")?.removeAttribute("open");
+            setApprovalRulesOpen(true);
+          }
+        }, `\u{1F6E1}\uFE0F \u5BA1\u6279\u7B56\u7565${snapshot.approvalRules?.autoApproveReadonly || snapshot.approvalRules?.commandWhitelist?.length ? " \xB7 \u5DF2\u542F\u7528" : ""}`),
+        h("button", {
+          type: "button",
+          className: "concerto-btn concerto-btn--ghost",
+          onClick: (event) => {
+            event.currentTarget.closest("details")?.removeAttribute("open");
             setMemoryOpen(true);
           }
         }, `\u{1F9E0} \u56E2\u961F\u8BB0\u5FC6${snapshot.memoryCount > 0 ? ` (${snapshot.memoryCount})` : ""}`),
@@ -13977,6 +14129,9 @@ function ConcertoTeamView({ sessionId, openView }) {
           selectedMemberId: drawerState.memberId,
           onOpenMember: (mid) => openMemberDrawer(mid, "messages")
         }),
+        snapshot?.runMetrics && (snapshot.runMetrics.elapsedMs > 0 || snapshot.runMetrics.estimatedTokens > 0 || snapshot.runMetrics.byMember?.length > 0) && h(RunMetricsRadar, {
+          metrics: snapshot.runMetrics
+        }),
         renderPrimaryTabs()
       ),
       compact && h(
@@ -14048,6 +14203,16 @@ function ConcertoTeamView({ sessionId, openView }) {
         onOpenFilePreview: openFilePreview,
         onPicked: () => refresh()
       })),
+      (() => {
+        const wtTasks = tasks.filter((t) => t.worktree?.path);
+        if (wtTasks.length < 2 && !(snapshot?.goalCompletion && wtTasks.length >= 1)) return null;
+        return h(WorktreeCloseoutPanel, {
+          sessionId,
+          worktreeCount: wtTasks.length,
+          disabled: !canAct,
+          onMerged: () => refresh()
+        });
+      })(),
       stats.total > 0 && unreadyCaps.length > 0 && h(
         "div",
         { className: "concerto-attn-card", "data-concerto-capability-warning": "true" },
@@ -14674,6 +14839,13 @@ function ConcertoTeamView({ sessionId, openView }) {
         )
       )
     ),
+    approvalRulesOpen && h(ApprovalRulesDialog, {
+      sessionId,
+      rules: snapshot.approvalRules || { autoApproveReadonly: false, commandWhitelist: [] },
+      disabled: !canAct,
+      onClose: () => setApprovalRulesOpen(false),
+      onUpdated: () => refresh()
+    }),
     memoryOpen && h(TeamMemoryDialog, {
       sessionId,
       disabled: !canAct,
@@ -15619,6 +15791,317 @@ function LiveOrchestraStage({ members = [], snapshot, tasks = [], pending = [], 
     )
   );
 }
+function formatRadarDuration(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return "0s";
+  const sec = Math.round(ms / 1e3);
+  if (sec < 60) return `${sec}s`;
+  const min = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return rem > 0 ? `${min}m ${rem}s` : `${min}m`;
+}
+function RunMetricsRadar({ metrics }) {
+  if (!metrics) return null;
+  const isHot = metrics.elapsedMs > 20 * 60 * 1e3 || metrics.totalReworks >= 3;
+  return h(
+    "div",
+    {
+      "data-concerto-metrics-radar": "true",
+      style: {
+        marginTop: 6,
+        padding: "6px 10px",
+        borderRadius: "var(--cc-radius-ctrl)",
+        border: `1px solid ${isHot ? "var(--cc-state-attention)" : "var(--cc-border-subtle)"}`,
+        background: "var(--cc-card-nested-bg)",
+        display: "flex",
+        flexWrap: "wrap",
+        alignItems: "center",
+        gap: "6px 12px",
+        fontSize: "var(--cc-fs-caption)",
+        color: "var(--cc-text-secondary)"
+      }
+    },
+    h("span", { className: "concerto-num" }, `\u23F1 \u8017\u65F6 ${formatRadarDuration(metrics.elapsedMs)}`),
+    h("span", { className: "concerto-num" }, `\u{1FA99} \u4F30\u7B97 ~${(metrics.estimatedTokens || 0).toLocaleString()} tok`),
+    h(
+      "span",
+      { className: "concerto-num", style: metrics.totalReworks >= 3 ? { color: "var(--cc-state-attention)", fontWeight: "var(--cc-fw-strong)" } : void 0 },
+      `\u{1F501} \u8FD4\u5DE5 ${metrics.totalReworks || 0} \u6B21`
+    ),
+    Array.isArray(metrics.byMember) && metrics.byMember.slice(0, 4).map((m) => h("span", {
+      key: m.memberId,
+      className: "concerto-chip concerto-num",
+      title: `${m.memberId}: \u8017\u65F6 ${formatRadarDuration(m.durationMs)} \xB7 \u4F30\u7B97 ~${m.estimatedTokens} tok \xB7 \u8FD4\u5DE5 ${m.reworks} \u6B21`
+    }, `${m.memberId} \xB7 ${formatRadarDuration(m.durationMs)}`))
+  );
+}
+function LiveExecutionTerminal({ sessionId, taskId, executionId, isRunning = false }) {
+  const [open, setOpen] = import_react20.default.useState(isRunning);
+  const [text, setText] = import_react20.default.useState("");
+  const [commands, setCommands] = import_react20.default.useState([]);
+  const [files, setFiles] = import_react20.default.useState([]);
+  const [loading, setLoading] = import_react20.default.useState(false);
+  const preRef = import_react20.default.useRef(null);
+  import_react20.default.useEffect(() => {
+    if (!open || !sessionId || !executionId) return;
+    let active = true;
+    setLoading(true);
+    request(`/executions/stream?sessionId=${encodeURIComponent(sessionId)}&executionId=${encodeURIComponent(executionId)}`).then((res) => {
+      if (!active || !res?.stream) return;
+      setText(res.stream.text || "");
+      setCommands(Array.isArray(res.stream.commands) ? res.stream.commands : []);
+      setFiles(Array.isArray(res.stream.files) ? res.stream.files : []);
+    }).catch(() => {
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
+    const unsub = subscribeExecutionStream(sessionId, (ev) => {
+      if (ev?.executionId !== executionId) return;
+      if (typeof ev.text === "string" && ev.text) {
+        setText((prev) => {
+          const next = prev + ev.text;
+          return next.length > 16384 ? next.slice(next.length - 16384) : next;
+        });
+      }
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [open, sessionId, executionId]);
+  import_react20.default.useEffect(() => {
+    if (preRef.current) preRef.current.scrollTop = preRef.current.scrollHeight;
+  }, [text]);
+  return h(
+    "div",
+    {
+      "data-concerto-live-terminal": executionId,
+      style: { marginBottom: 8 }
+    },
+    h("button", {
+      type: "button",
+      className: "concerto-btn",
+      onClick: () => setOpen((v) => !v)
+    }, open ? "\u6536\u8D77\u5B9E\u65F6\u8F93\u51FA\u6D41" : isRunning ? "\u{1F4FA} \u67E5\u770B\u5B9E\u65F6\u8F93\u51FA\u6D41\uFF08\u8FD0\u884C\u4E2D\uFF09" : "\u{1F4FA} \u67E5\u770B\u6267\u884C\u7EC8\u7AEF\u8F93\u51FA"),
+    open && h(
+      "div",
+      {
+        className: "concerto-acc-box",
+        style: { marginTop: 6, padding: "8px 10px", display: "flex", flexDirection: "column", gap: 6 }
+      },
+      commands.length > 0 && h(
+        "div",
+        { style: { display: "flex", flexWrap: "wrap", gap: 4, fontSize: "var(--cc-fs-caption)" } },
+        h("strong", null, "\u6700\u8FD1\u547D\u4EE4\uFF1A"),
+        commands.slice(-4).map((c, idx) => h(
+          "span",
+          { key: idx, className: "concerto-chip concerto-id" },
+          `${c.exitCode === 0 ? "\u2713" : "\xB7"} ${c.command.slice(0, 48)}`
+        ))
+      ),
+      files.length > 0 && h(
+        "div",
+        { style: { display: "flex", flexWrap: "wrap", gap: 4, fontSize: "var(--cc-fs-caption)" } },
+        h("strong", null, "\u6539\u52A8\u6587\u4EF6\uFF1A"),
+        files.slice(-6).map((f) => h("span", { key: f, className: "concerto-chip concerto-id" }, f))
+      ),
+      h("pre", {
+        ref: preRef,
+        style: {
+          margin: 0,
+          maxHeight: 220,
+          overflow: "auto",
+          padding: 8,
+          borderRadius: "var(--cc-radius-ctrl)",
+          background: "var(--cc-card-nested-bg)",
+          fontFamily: "var(--cc-font-mono)",
+          fontSize: "var(--cc-fs-code)",
+          whiteSpace: "pre-wrap",
+          wordBreak: "break-word"
+        }
+      }, loading && !text ? "\u6B63\u5728\u8FDE\u63A5\u5B9E\u65F6\u8F93\u51FA\u6D41\u2026" : text || "\u6682\u65E0\u589E\u91CF\u8F93\u51FA\uFF0C\u7B49\u5F85\u6210\u5458\u8F93\u51FA\u6D41\u2026")
+    )
+  );
+}
+function ApprovalRulesDialog({ sessionId, rules, disabled = false, onClose, onUpdated }) {
+  const [autoReadonly, setAutoReadonly] = import_react20.default.useState(Boolean(rules?.autoApproveReadonly));
+  const [whitelist, setWhitelist] = import_react20.default.useState(Array.isArray(rules?.commandWhitelist) ? rules.commandWhitelist : []);
+  const [draft, setDraft] = import_react20.default.useState("");
+  const [saving, setSaving] = import_react20.default.useState(false);
+  const [err, setErr] = import_react20.default.useState("");
+  async function save(patch) {
+    setSaving(true);
+    setErr("");
+    try {
+      const res = await request("/runs/approval-rules", {
+        method: "POST",
+        body: JSON.stringify({ sessionId, ...patch })
+      });
+      if (res?.approvalRules) {
+        setAutoReadonly(Boolean(res.approvalRules.autoApproveReadonly));
+        setWhitelist(Array.isArray(res.approvalRules.commandWhitelist) ? res.approvalRules.commandWhitelist : []);
+      }
+      onUpdated?.();
+    } catch (error) {
+      setErr(error?.message || "\u4FDD\u5B58\u5BA1\u6279\u7B56\u7565\u5931\u8D25");
+    } finally {
+      setSaving(false);
+    }
+  }
+  return h(
+    InspectorDialog,
+    { title: "\u{1F6E1}\uFE0F \u5BA1\u6279\u7B56\u7565\u4E0E\u547D\u4EE4\u767D\u540D\u5355", onClose },
+    h(
+      "div",
+      { className: "concerto-drawer-body", style: { display: "flex", flexDirection: "column", gap: 10 }, "data-concerto-approval-rules": "true" },
+      h(
+        "label",
+        { className: "concerto-set-check" },
+        h("input", {
+          type: "checkbox",
+          checked: autoReadonly,
+          disabled: disabled || saving,
+          onChange: (e) => save({ autoApproveReadonly: e.target.checked })
+        }),
+        h("span", null, "\u5B89\u5168\u53EA\u8BFB\u547D\u4EE4\u81EA\u52A8\u653E\u884C\uFF08\u81EA\u52A8\u6279\u51C6 git status/diff/log\u3001ls/rg/find\u3001npm test/pytest/tsc \u7B49\u53EA\u8BFB\u6216\u6D4B\u8BD5\u547D\u4EE4\uFF0C\u62E6\u622A\u542B\u7BA1\u9053/\u91CD\u5B9A\u5411/\u5220\u9664\u7684\u5371\u9669\u547D\u4EE4\uFF09")
+      ),
+      h(
+        "div",
+        { style: { display: "flex", flexDirection: "column", gap: 6 } },
+        h("strong", { style: { fontSize: "var(--cc-fs-meta)" } }, `\u672C\u6B21\u8FD0\u884C\u547D\u4EE4\u767D\u540D\u5355\uFF08${whitelist.length}\uFF09`),
+        h(
+          "form",
+          {
+            style: { display: "flex", gap: 6 },
+            onSubmit: (e) => {
+              e.preventDefault();
+              if (!draft.trim()) return;
+              const prefix = draft.trim();
+              setDraft("");
+              save({ addPrefix: prefix });
+            }
+          },
+          h("input", {
+            className: "concerto-input concerto-id",
+            style: { flex: 1 },
+            disabled: disabled || saving,
+            value: draft,
+            placeholder: "\u8F93\u5165\u547D\u4EE4\u524D\u7F00\uFF0C\u4F8B\u5982 npm run lint / cargo check",
+            onChange: (e) => setDraft(e.target.value)
+          }),
+          h("button", { type: "submit", className: "concerto-btn concerto-btn--primary", disabled: disabled || saving || !draft.trim() }, "\u6DFB\u52A0")
+        ),
+        whitelist.length === 0 ? h("p", { className: "concerto-quiet" }, "\u6682\u65E0\u81EA\u5B9A\u4E49\u767D\u540D\u5355\u524D\u7F00\u3002\u4E5F\u53EF\u5728\u5BA1\u6279\u5F39\u7A97\u70B9\u51FB\u300C\u59CB\u7EC8\u5141\u8BB8\u300D\u4E00\u952E\u6DFB\u52A0\u3002") : h(
+          "div",
+          { style: { display: "flex", flexWrap: "wrap", gap: 6 } },
+          whitelist.map((prefix) => h(
+            "span",
+            { key: prefix, className: "concerto-chip concerto-id", style: { display: "inline-flex", alignItems: "center", gap: 4 } },
+            prefix,
+            h("button", {
+              type: "button",
+              className: "concerto-link",
+              disabled: disabled || saving,
+              "aria-label": `\u79FB\u9664\u767D\u540D\u5355 ${prefix}`,
+              onClick: () => save({ removePrefix: prefix })
+            }, "\xD7")
+          ))
+        )
+      ),
+      err && h("p", { role: "alert", className: "concerto-field-error" }, err)
+    )
+  );
+}
+function WorktreeCloseoutPanel({ sessionId, worktreeCount, disabled = false, onMerged }) {
+  const [inspectData, setInspectData] = import_react20.default.useState(null);
+  const [loading, setLoading] = import_react20.default.useState(false);
+  const [merging, setMerging] = import_react20.default.useState(false);
+  const [mergeResult, setMergeResult] = import_react20.default.useState(null);
+  const [err, setErr] = import_react20.default.useState("");
+  const runInspect = import_react20.default.useCallback(async () => {
+    setLoading(true);
+    setErr("");
+    try {
+      const res = await request(`/worktree/batch-inspect?sessionId=${encodeURIComponent(sessionId)}`);
+      setInspectData(res);
+    } catch (error) {
+      setErr(error?.message || "\u9884\u68C0 Worktree \u5931\u8D25");
+    } finally {
+      setLoading(false);
+    }
+  }, [sessionId]);
+  import_react20.default.useEffect(() => {
+    runInspect();
+  }, [runInspect, worktreeCount]);
+  async function runBatchMerge() {
+    setMerging(true);
+    setErr("");
+    setMergeResult(null);
+    try {
+      const res = await request("/worktree/batch-merge", {
+        method: "POST",
+        body: JSON.stringify({ sessionId, cleanupAfterMerge: true })
+      });
+      setMergeResult(res);
+      await runInspect();
+      onMerged?.();
+    } catch (error) {
+      setErr(error?.message || "\u6279\u91CF\u5408\u5E76\u5931\u8D25");
+    } finally {
+      setMerging(false);
+    }
+  }
+  if (!inspectData || inspectData.mergeableCount === 0) return null;
+  return h(
+    "section",
+    {
+      className: "concerto-acc-box",
+      "data-concerto-worktree-closeout": "true",
+      style: { display: "flex", flexDirection: "column", gap: 8, marginBottom: 10 }
+    },
+    h(
+      "div",
+      { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" } },
+      h("strong", { style: { fontSize: "var(--cc-fs-meta)" } }, `\u{1F33F} Worktree \u7EDF\u4E00\u6536\u53E3\u9762\u677F\uFF08${inspectData.mergeableCount} \u4E2A\u5F85\u5408\u5E76\u5206\u652F\uFF09`),
+      h(
+        "div",
+        { style: { display: "flex", gap: 6 } },
+        h("button", { type: "button", className: "concerto-btn", disabled: loading || merging, onClick: runInspect }, loading ? "\u9884\u68C0\u4E2D\u2026" : "\u91CD\u65B0\u9884\u68C0"),
+        h(
+          "button",
+          { type: "button", className: "concerto-btn concerto-btn--primary", disabled: disabled || merging, onClick: runBatchMerge },
+          merging ? "\u5408\u5E76\u4E2D\u2026" : "\u{1F680} \u4E00\u952E\u6279\u91CF\u5408\u5E76\u5E76\u6E05\u7406"
+        )
+      )
+    ),
+    inspectData.overlaps?.length > 0 && h("div", {
+      role: "status",
+      style: { fontSize: "var(--cc-fs-caption)", color: "var(--cc-state-attention)" }
+    }, `\u26A0\uFE0F \u68C0\u6D4B\u5230 ${inspectData.overlaps.length} \u4E2A\u4EA4\u53C9\u4FEE\u6539\u6587\u4EF6\uFF1A${inspectData.overlaps.map((o) => `${o.file} (${o.taskIds.join(" / ")})`).join("\u3001")}\uFF0C\u6279\u91CF\u5408\u5E76\u9047\u51B2\u7A81\u65F6\u4F1A\u81EA\u52A8\u4E2D\u6B62\u4FDD\u62A4\u4E3B\u5206\u652F\u3002`),
+    h(
+      "div",
+      { style: { display: "flex", flexDirection: "column", gap: 4 } },
+      inspectData.items.filter((i) => i.exists).map((item) => h(
+        "div",
+        {
+          key: item.taskId,
+          style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, fontSize: "var(--cc-fs-caption)", padding: "4px 8px", borderRadius: "var(--cc-radius-ctrl)", background: "var(--cc-card-nested-bg)" }
+        },
+        h("span", null, h("strong", null, item.taskId), " ", item.title, " ", h("code", null, item.branch || "")),
+        h(
+          "span",
+          { style: { color: item.conflictRisk === "overlap" ? "var(--cc-state-attention)" : "var(--cc-state-done)" } },
+          item.conflictRisk === "overlap" ? `\u26A0\uFE0F ${item.fileCount} \u6587\u4EF6\uFF08\u6709\u4EA4\u53C9\uFF09` : `\u2713 ${item.fileCount} \u6587\u4EF6\u53EF\u5408\u5E76`
+        )
+      ))
+    ),
+    mergeResult && h(
+      "p",
+      { role: "status", className: "concerto-quiet" },
+      mergeResult.ok ? `\u2705 \u5DF2\u6210\u529F\u5408\u5E76\u5E76\u6E05\u7406 ${mergeResult.mergedCount} \u4E2A Worktree \u5206\u652F\u3002` : `\u5DF2\u5408\u5E76 ${mergeResult.mergedCount} \u4E2A\uFF0C\u5728 ${mergeResult.failedTaskId} \u5904\u505C\u6B62\uFF1A${mergeResult.results?.at(-1)?.detail || "\u5B58\u5728\u51B2\u7A81"}`
+    ),
+    err && h("p", { role: "alert", className: "concerto-field-error" }, err)
+  );
+}
 
 // packages/dsh-concerto/src/client/components/ChatIntegration.js
 var import_react21 = __toESM(require_react(), 1);
@@ -15732,7 +16215,7 @@ function ConcertoDock({ sessionId }) {
     const signature = JSON.stringify({ path, input, sessionId });
     if (lastCommand.current?.signature !== signature) lastCommand.current = { signature, id: crypto.randomUUID() };
     try {
-      await request2(path, { method: "POST", body: JSON.stringify({ ...input, sessionId, commandId: lastCommand.current.id }) });
+      await request(path, { method: "POST", body: JSON.stringify({ ...input, sessionId, commandId: lastCommand.current.id }) });
       lastCommand.current = null;
       refresh();
     } catch (err) {
@@ -16049,7 +16532,7 @@ function ConcertoTurnCard({ sessionId, turn }) {
     const signature = JSON.stringify({ path, input });
     if (lastCommand.current?.signature !== signature) lastCommand.current = { signature, id: crypto.randomUUID() };
     try {
-      await request2(path, { method: "POST", body: JSON.stringify({ ...input, commandId: lastCommand.current.id }) });
+      await request(path, { method: "POST", body: JSON.stringify({ ...input, commandId: lastCommand.current.id }) });
       lastCommand.current = null;
       refresh();
     } catch (err) {

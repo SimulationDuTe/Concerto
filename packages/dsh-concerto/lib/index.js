@@ -26,8 +26,10 @@ import { createWebAdapter } from './connector/web-adapter.mjs'
 import { createCustomConnectorStore, validateCustomConnectorInput, buildCustomConnectorAdapter } from './connector/custom-store.mjs'
 import { createTaskRunner } from './runner.mjs'
 import {
+  batchMergeWorktrees,
   createGitWorktree,
   createGitWorktreeWithHost,
+  inspectBatchWorktrees,
   inspectGitWorkspace,
   inspectGitWorktreeDiff,
   mergeGitWorktree,
@@ -2067,6 +2069,9 @@ export function apply(ctx, config) {
     answer(input) {
       const owned = ownedRun(input)
       if (!owned.ok) return owned
+      if (input?.decision === 'accept' && typeof input?.whitelistCommand === 'string' && input.whitelistCommand.trim()) {
+        runtime.setApprovalRules(owned.scope.teamSessionId, { addPrefix: input.whitelistCommand.trim() })
+      }
       return runner.answer(owned.scope.teamSessionId, input, { kind: 'user', id: 'local-owner' })
     },
     async adjudicate(input) {
@@ -2757,6 +2762,39 @@ export function apply(ctx, config) {
         ? { ok: true, cleaned: true, path: resolved.worktree.path }
         : { ok: false, code: 'invalid', detail: '清理 Worktree 失败（可能仍有进程占用该目录）' }
     },
+    collectWorktreeEntries(teamSessionId, filterTaskIds = null) {
+      const snap = runtime.getStatus(teamSessionId)
+      if (!snap) return []
+      const wanted = Array.isArray(filterTaskIds) && filterTaskIds.length > 0 ? new Set(filterTaskIds) : null
+      return (snap.tasks ?? [])
+        .filter((t) => t.worktree?.path && (!wanted || wanted.has(t.taskId)))
+        .map((t) => ({ taskId: t.taskId, title: t.title, state: t.state, worktree: t.worktree }))
+    },
+    batchInspect(input) {
+      const owned = ownedRun({ ...input, commandId: input?.commandId || 'wt-batch-inspect' })
+      if (!owned.ok) return owned
+      const entries = worktreeActions.collectWorktreeEntries(owned.scope.teamSessionId)
+      return inspectBatchWorktrees(entries)
+    },
+    batchMerge(input) {
+      const owned = ownedRun({ ...input, commandId: input?.commandId || `wt-batch-merge-${Date.now()}` })
+      if (!owned.ok) return owned
+      const entries = worktreeActions.collectWorktreeEntries(owned.scope.teamSessionId, input?.taskIds)
+      if (entries.length === 0) return { ok: false, code: 'not_found', detail: '当前运行没有可合并的 Git Worktree' }
+      return batchMergeWorktrees(entries, { cleanupAfterMerge: input?.cleanupAfterMerge !== false })
+    },
+  }
+
+  const getExecutionStream = ({ sessionId, executionId } = {}) => {
+    const owned = ownedRun({ sessionId, commandId: `stream-${executionId || 'x'}` })
+    if (!owned.ok) return owned
+    return runtime.getExecutionStream(owned.scope.teamSessionId, executionId)
+  }
+
+  const setApprovalRules = (input = {}) => {
+    const owned = ownedRun({ ...input, commandId: input?.commandId || `approval-rules-${Date.now()}` })
+    if (!owned.ok) return owned
+    return runtime.setApprovalRules(owned.scope.teamSessionId, input)
   }
 
   const subscribeSessionEvents = (sessionId, listener) => {
@@ -2800,6 +2838,8 @@ export function apply(ctx, config) {
       listTeamsWithCapabilities,
       sessionInfo,
       subscribeSessionEvents,
+      getExecutionStream,
+      setApprovalRules,
       worktree: worktreeActions,
       previewFile: previewWorkspaceFile,
       memberActivity,

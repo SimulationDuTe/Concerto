@@ -1,6 +1,7 @@
 import React from 'react'
 import {
   h,
+  request,
   styles,
   label,
   EVENT_LABEL,
@@ -17,6 +18,7 @@ import {
   saveUserViewPreferences,
   fetchViewObjectVersion,
   formatCapabilitySummary,
+  subscribeExecutionStream,
 } from '../api.js'
 import { useTeamCss } from '../styles.js'
 import { ExcalidrawImport } from './ExcalidrawImport.js'
@@ -354,6 +356,7 @@ export function ConcertoTeamView({ sessionId, openView }) {
   const [filePreview, setFilePreview] = React.useState(null)
   const [reportModal, setReportModal] = React.useState(null)
   const [memoryOpen, setMemoryOpen] = React.useState(false)
+  const [approvalRulesOpen, setApprovalRulesOpen] = React.useState(false)
   const openCloseoutReport = React.useCallback(async () => {
     setReportModal({ loading: true, error: '', markdown: '', filename: 'concerto-report.md', copied: false })
     try {
@@ -1092,6 +1095,12 @@ export function ConcertoTeamView({ sessionId, openView }) {
             worktree: task.worktree,
             disabled: !canAct,
           }),
+          task.executionId && h(LiveExecutionTerminal, {
+            sessionId,
+            taskId: task.taskId,
+            executionId: task.executionId,
+            isRunning: ['running', 'waiting_input', 'waiting_approval'].includes(task.viewState || task.state),
+          }),
           task.lastVerification && h('div', {
             className: 'concerto-acc-box',
             'data-concerto-verification-gate': task.lastVerification.ok ? 'passed' : 'failed',
@@ -1310,6 +1319,14 @@ export function ConcertoTeamView({ sessionId, openView }) {
           className: 'concerto-btn concerto-btn--ghost',
           onClick: (event) => {
             event.currentTarget.closest('details')?.removeAttribute('open')
+            setApprovalRulesOpen(true)
+          },
+        }, `🛡️ 审批策略${snapshot.approvalRules?.autoApproveReadonly || snapshot.approvalRules?.commandWhitelist?.length ? ' · 已启用' : ''}`),
+        h('button', {
+          type: 'button',
+          className: 'concerto-btn concerto-btn--ghost',
+          onClick: (event) => {
+            event.currentTarget.closest('details')?.removeAttribute('open')
             setMemoryOpen(true)
           },
         }, `🧠 团队记忆${snapshot.memoryCount > 0 ? ` (${snapshot.memoryCount})` : ''}`),
@@ -1469,6 +1486,9 @@ export function ConcertoTeamView({ sessionId, openView }) {
       selectedMemberId: drawerState.memberId,
       onOpenMember: (mid) => openMemberDrawer(mid, 'messages'),
     }),
+    snapshot?.runMetrics && (snapshot.runMetrics.elapsedMs > 0 || snapshot.runMetrics.estimatedTokens > 0 || snapshot.runMetrics.byMember?.length > 0) && h(RunMetricsRadar, {
+      metrics: snapshot.runMetrics,
+    }),
 
     renderPrimaryTabs()),
     compact && h('div', { className: 'concerto-hero-compact' },
@@ -1525,6 +1545,16 @@ export function ConcertoTeamView({ sessionId, openView }) {
       onOpenFilePreview: openFilePreview,
       onPicked: () => refresh(),
     })),
+    (() => {
+      const wtTasks = tasks.filter((t) => t.worktree?.path)
+      if (wtTasks.length < 2 && !(snapshot?.goalCompletion && wtTasks.length >= 1)) return null
+      return h(WorktreeCloseoutPanel, {
+        sessionId,
+        worktreeCount: wtTasks.length,
+        disabled: !canAct,
+        onMerged: () => refresh(),
+      })
+    })(),
     stats.total > 0 && unreadyCaps.length > 0 && h('div', { className: 'concerto-attn-card', 'data-concerto-capability-warning': 'true' },
       h('strong', null, `成员执行能力尚未就绪（${unreadyCaps.length}）`),
       h('div', { style: { fontSize: 'var(--cc-fs-meta)', color: 'var(--cc-text-secondary)' } },
@@ -1966,6 +1996,14 @@ export function ConcertoTeamView({ sessionId, openView }) {
       !filePreview.loading && !filePreview.error && h(React.Fragment, null,
         h('div', { className: 'concerto-quiet' }, `${filePreview.sizeBytes} 字节${filePreview.truncated ? '（仅显示前 48 KiB）' : ''}`),
         h('pre', { style: { margin: 0, maxHeight: '60vh', overflow: 'auto', padding: 12, borderRadius: 'var(--cc-radius-ctrl)', background: 'var(--cc-card-nested-bg)', fontFamily: 'var(--cc-font-mono)', fontSize: 'var(--cc-fs-code)', whiteSpace: 'pre-wrap' } }, filePreview.content)))),
+
+  approvalRulesOpen && h(ApprovalRulesDialog, {
+    sessionId,
+    rules: snapshot.approvalRules || { autoApproveReadonly: false, commandWhitelist: [] },
+    disabled: !canAct,
+    onClose: () => setApprovalRulesOpen(false),
+    onUpdated: () => refresh(),
+  }),
 
   memoryOpen && h(TeamMemoryDialog, {
     sessionId,
@@ -2782,4 +2820,263 @@ function LiveOrchestraStage({ members = [], snapshot, tasks = [], pending = [], 
   h('div', { className: 'concerto-live-stage-wings' },
     workerMembers.length > 0 && h('div', { className: 'concerto-live-stage-wing' }, workerMembers.map(renderSprite)),
     reviewerMembers.length > 0 && h('div', { className: 'concerto-live-stage-wing' }, reviewerMembers.map(renderSprite))))
+}
+
+function formatRadarDuration(ms) {
+  if (!Number.isFinite(ms) || ms <= 0) return '0s'
+  const sec = Math.round(ms / 1000)
+  if (sec < 60) return `${sec}s`
+  const min = Math.floor(sec / 60)
+  const rem = sec % 60
+  return rem > 0 ? `${min}m ${rem}s` : `${min}m`
+}
+
+function RunMetricsRadar({ metrics }) {
+  if (!metrics) return null
+  const isHot = metrics.elapsedMs > 20 * 60 * 1000 || metrics.totalReworks >= 3
+  return h('div', {
+    'data-concerto-metrics-radar': 'true',
+    style: {
+      marginTop: 6,
+      padding: '6px 10px',
+      borderRadius: 'var(--cc-radius-ctrl)',
+      border: `1px solid ${isHot ? 'var(--cc-state-attention)' : 'var(--cc-border-subtle)'}`,
+      background: 'var(--cc-card-nested-bg)',
+      display: 'flex',
+      flexWrap: 'wrap',
+      alignItems: 'center',
+      gap: '6px 12px',
+      fontSize: 'var(--cc-fs-caption)',
+      color: 'var(--cc-text-secondary)',
+    },
+  },
+  h('span', { className: 'concerto-num' }, `⏱ 耗时 ${formatRadarDuration(metrics.elapsedMs)}`),
+  h('span', { className: 'concerto-num' }, `🪙 估算 ~${(metrics.estimatedTokens || 0).toLocaleString()} tok`),
+  h('span', { className: 'concerto-num', style: metrics.totalReworks >= 3 ? { color: 'var(--cc-state-attention)', fontWeight: 'var(--cc-fw-strong)' } : undefined },
+    `🔁 返工 ${metrics.totalReworks || 0} 次`),
+  Array.isArray(metrics.byMember) && metrics.byMember.slice(0, 4).map((m) => h('span', {
+    key: m.memberId,
+    className: 'concerto-chip concerto-num',
+    title: `${m.memberId}: 耗时 ${formatRadarDuration(m.durationMs)} · 估算 ~${m.estimatedTokens} tok · 返工 ${m.reworks} 次`,
+  }, `${m.memberId} · ${formatRadarDuration(m.durationMs)}`)))
+}
+
+function LiveExecutionTerminal({ sessionId, taskId, executionId, isRunning = false }) {
+  const [open, setOpen] = React.useState(isRunning)
+  const [text, setText] = React.useState('')
+  const [commands, setCommands] = React.useState([])
+  const [files, setFiles] = React.useState([])
+  const [loading, setLoading] = React.useState(false)
+  const preRef = React.useRef(null)
+
+  React.useEffect(() => {
+    if (!open || !sessionId || !executionId) return
+    let active = true
+    setLoading(true)
+    request(`/executions/stream?sessionId=${encodeURIComponent(sessionId)}&executionId=${encodeURIComponent(executionId)}`)
+      .then((res) => {
+        if (!active || !res?.stream) return
+        setText(res.stream.text || '')
+        setCommands(Array.isArray(res.stream.commands) ? res.stream.commands : [])
+        setFiles(Array.isArray(res.stream.files) ? res.stream.files : [])
+      })
+      .catch(() => {})
+      .finally(() => { if (active) setLoading(false) })
+    const unsub = subscribeExecutionStream(sessionId, (ev) => {
+      if (ev?.executionId !== executionId) return
+      if (typeof ev.text === 'string' && ev.text) {
+        setText((prev) => {
+          const next = prev + ev.text
+          return next.length > 16384 ? next.slice(next.length - 16384) : next
+        })
+      }
+    })
+    return () => { active = false; unsub() }
+  }, [open, sessionId, executionId])
+
+  React.useEffect(() => {
+    if (preRef.current) preRef.current.scrollTop = preRef.current.scrollHeight
+  }, [text])
+
+  return h('div', {
+    'data-concerto-live-terminal': executionId,
+    style: { marginBottom: 8 },
+  },
+  h('button', {
+    type: 'button',
+    className: 'concerto-btn',
+    onClick: () => setOpen((v) => !v),
+  }, open ? '收起实时输出流' : (isRunning ? '📺 查看实时输出流（运行中）' : '📺 查看执行终端输出')),
+  open && h('div', {
+    className: 'concerto-acc-box',
+    style: { marginTop: 6, padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 6 },
+  },
+  commands.length > 0 && h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 4, fontSize: 'var(--cc-fs-caption)' } },
+    h('strong', null, '最近命令：'),
+    commands.slice(-4).map((c, idx) => h('span', { key: idx, className: 'concerto-chip concerto-id' },
+      `${c.exitCode === 0 ? '✓' : '·'} ${c.command.slice(0, 48)}`))),
+  files.length > 0 && h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 4, fontSize: 'var(--cc-fs-caption)' } },
+    h('strong', null, '改动文件：'),
+    files.slice(-6).map((f) => h('span', { key: f, className: 'concerto-chip concerto-id' }, f))),
+  h('pre', {
+    ref: preRef,
+    style: {
+      margin: 0,
+      maxHeight: 220,
+      overflow: 'auto',
+      padding: 8,
+      borderRadius: 'var(--cc-radius-ctrl)',
+      background: 'var(--cc-card-nested-bg)',
+      fontFamily: 'var(--cc-font-mono)',
+      fontSize: 'var(--cc-fs-code)',
+      whiteSpace: 'pre-wrap',
+      wordBreak: 'break-word',
+    },
+  }, loading && !text ? '正在连接实时输出流…' : (text || '暂无增量输出，等待成员输出流…'))))
+}
+
+function ApprovalRulesDialog({ sessionId, rules, disabled = false, onClose, onUpdated }) {
+  const [autoReadonly, setAutoReadonly] = React.useState(Boolean(rules?.autoApproveReadonly))
+  const [whitelist, setWhitelist] = React.useState(Array.isArray(rules?.commandWhitelist) ? rules.commandWhitelist : [])
+  const [draft, setDraft] = React.useState('')
+  const [saving, setSaving] = React.useState(false)
+  const [err, setErr] = React.useState('')
+
+  async function save(patch) {
+    setSaving(true)
+    setErr('')
+    try {
+      const res = await request('/runs/approval-rules', {
+        method: 'POST',
+        body: JSON.stringify({ sessionId, ...patch }),
+      })
+      if (res?.approvalRules) {
+        setAutoReadonly(Boolean(res.approvalRules.autoApproveReadonly))
+        setWhitelist(Array.isArray(res.approvalRules.commandWhitelist) ? res.approvalRules.commandWhitelist : [])
+      }
+      onUpdated?.()
+    } catch (error) {
+      setErr(error?.message || '保存审批策略失败')
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return h(InspectorDialog, { title: '🛡️ 审批策略与命令白名单', onClose },
+    h('div', { className: 'concerto-drawer-body', style: { display: 'flex', flexDirection: 'column', gap: 10 }, 'data-concerto-approval-rules': 'true' },
+      h('label', { className: 'concerto-set-check' },
+        h('input', {
+          type: 'checkbox',
+          checked: autoReadonly,
+          disabled: disabled || saving,
+          onChange: (e) => save({ autoApproveReadonly: e.target.checked }),
+        }),
+        h('span', null, '安全只读命令自动放行（自动批准 git status/diff/log、ls/rg/find、npm test/pytest/tsc 等只读或测试命令，拦截含管道/重定向/删除的危险命令）')),
+      h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+        h('strong', { style: { fontSize: 'var(--cc-fs-meta)' } }, `本次运行命令白名单（${whitelist.length}）`),
+        h('form', {
+          style: { display: 'flex', gap: 6 },
+          onSubmit: (e) => {
+            e.preventDefault()
+            if (!draft.trim()) return
+            const prefix = draft.trim()
+            setDraft('')
+            save({ addPrefix: prefix })
+          },
+        },
+        h('input', {
+          className: 'concerto-input concerto-id',
+          style: { flex: 1 },
+          disabled: disabled || saving,
+          value: draft,
+          placeholder: '输入命令前缀，例如 npm run lint / cargo check',
+          onChange: (e) => setDraft(e.target.value),
+        }),
+        h('button', { type: 'submit', className: 'concerto-btn concerto-btn--primary', disabled: disabled || saving || !draft.trim() }, '添加')),
+        whitelist.length === 0
+          ? h('p', { className: 'concerto-quiet' }, '暂无自定义白名单前缀。也可在审批弹窗点击「始终允许」一键添加。')
+          : h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
+              whitelist.map((prefix) => h('span', { key: prefix, className: 'concerto-chip concerto-id', style: { display: 'inline-flex', alignItems: 'center', gap: 4 } },
+                prefix,
+                h('button', {
+                  type: 'button',
+                  className: 'concerto-link',
+                  disabled: disabled || saving,
+                  'aria-label': `移除白名单 ${prefix}`,
+                  onClick: () => save({ removePrefix: prefix }),
+                }, '×'))))),
+      err && h('p', { role: 'alert', className: 'concerto-field-error' }, err)))
+}
+
+function WorktreeCloseoutPanel({ sessionId, worktreeCount, disabled = false, onMerged }) {
+  const [inspectData, setInspectData] = React.useState(null)
+  const [loading, setLoading] = React.useState(false)
+  const [merging, setMerging] = React.useState(false)
+  const [mergeResult, setMergeResult] = React.useState(null)
+  const [err, setErr] = React.useState('')
+
+  const runInspect = React.useCallback(async () => {
+    setLoading(true)
+    setErr('')
+    try {
+      const res = await request(`/worktree/batch-inspect?sessionId=${encodeURIComponent(sessionId)}`)
+      setInspectData(res)
+    } catch (error) {
+      setErr(error?.message || '预检 Worktree 失败')
+    } finally {
+      setLoading(false)
+    }
+  }, [sessionId])
+
+  React.useEffect(() => { runInspect() }, [runInspect, worktreeCount])
+
+  async function runBatchMerge() {
+    setMerging(true)
+    setErr('')
+    setMergeResult(null)
+    try {
+      const res = await request('/worktree/batch-merge', {
+        method: 'POST',
+        body: JSON.stringify({ sessionId, cleanupAfterMerge: true }),
+      })
+      setMergeResult(res)
+      await runInspect()
+      onMerged?.()
+    } catch (error) {
+      setErr(error?.message || '批量合并失败')
+    } finally {
+      setMerging(false)
+    }
+  }
+
+  if (!inspectData || inspectData.mergeableCount === 0) return null
+
+  return h('section', {
+    className: 'concerto-acc-box',
+    'data-concerto-worktree-closeout': 'true',
+    style: { display: 'flex', flexDirection: 'column', gap: 8, marginBottom: 10 },
+  },
+  h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+    h('strong', { style: { fontSize: 'var(--cc-fs-meta)' } }, `🌿 Worktree 统一收口面板（${inspectData.mergeableCount} 个待合并分支）`),
+    h('div', { style: { display: 'flex', gap: 6 } },
+      h('button', { type: 'button', className: 'concerto-btn', disabled: loading || merging, onClick: runInspect }, loading ? '预检中…' : '重新预检'),
+      h('button', { type: 'button', className: 'concerto-btn concerto-btn--primary', disabled: disabled || merging, onClick: runBatchMerge },
+        merging ? '合并中…' : '🚀 一键批量合并并清理'))),
+  inspectData.overlaps?.length > 0 && h('div', {
+    role: 'status',
+    style: { fontSize: 'var(--cc-fs-caption)', color: 'var(--cc-state-attention)' },
+  }, `⚠️ 检测到 ${inspectData.overlaps.length} 个交叉修改文件：${inspectData.overlaps.map((o) => `${o.file} (${o.taskIds.join(' / ')})`).join('、')}，批量合并遇冲突时会自动中止保护主分支。`),
+  h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+    inspectData.items.filter((i) => i.exists).map((item) => h('div', {
+      key: item.taskId,
+      style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, fontSize: 'var(--cc-fs-caption)', padding: '4px 8px', borderRadius: 'var(--cc-radius-ctrl)', background: 'var(--cc-card-nested-bg)' },
+    },
+    h('span', null, h('strong', null, item.taskId), ' ', item.title, ' ', h('code', null, item.branch || '')),
+    h('span', { style: { color: item.conflictRisk === 'overlap' ? 'var(--cc-state-attention)' : 'var(--cc-state-done)' } },
+      item.conflictRisk === 'overlap' ? `⚠️ ${item.fileCount} 文件（有交叉）` : `✓ ${item.fileCount} 文件可合并`)))),
+  mergeResult && h('p', { role: 'status', className: 'concerto-quiet' },
+    mergeResult.ok
+      ? `✅ 已成功合并并清理 ${mergeResult.mergedCount} 个 Worktree 分支。`
+      : `已合并 ${mergeResult.mergedCount} 个，在 ${mergeResult.failedTaskId} 处停止：${mergeResult.results?.at(-1)?.detail || '存在冲突'}`),
+  err && h('p', { role: 'alert', className: 'concerto-field-error' }, err))
 }

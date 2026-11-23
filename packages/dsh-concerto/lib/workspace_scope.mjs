@@ -418,3 +418,94 @@ export function runVerificationCommand({ command, cwd, timeoutMs = 60000, maxOut
     child.once('close', (code) => finish(code))
   })
 }
+
+/**
+ * 批量预检多个任务的 Git Worktree 状态与交叉文件冲突风险。
+ * @param {Array<{ taskId: string, title?: string, state?: string, worktree: object }>} entries
+ */
+export function inspectBatchWorktrees(entries = []) {
+  const fileOwners = new Map()
+  const items = []
+  for (const entry of entries) {
+    if (!entry?.worktree?.path) continue
+    const wtPath = realDirPath(entry.worktree.path)
+    const exists = existsSync(wtPath)
+    const inspected = exists ? inspectGitWorktreeDelivery(entry.worktree) : entry.worktree
+    const files = [...new Set([
+      ...(Array.isArray(inspected?.committedFiles) ? inspected.committedFiles : []),
+      ...(Array.isArray(inspected?.uncommittedFiles) ? inspected.uncommittedFiles : []),
+    ])].sort((a, b) => a.localeCompare(b))
+    for (const f of files) {
+      const list = fileOwners.get(f) ?? []
+      list.push(entry.taskId)
+      fileOwners.set(f, list)
+    }
+    items.push({
+      taskId: entry.taskId,
+      title: entry.title || entry.taskId,
+      state: entry.state || 'unknown',
+      branch: inspected?.branch || entry.worktree.branch || null,
+      path: wtPath,
+      exists,
+      files,
+      fileCount: files.length,
+      conflictRisk: exists ? 'clean' : 'missing',
+      overlapFiles: [],
+    })
+  }
+  const overlaps = []
+  for (const [file, taskIds] of fileOwners.entries()) {
+    if (taskIds.length > 1) {
+      overlaps.push({ file, taskIds })
+      for (const item of items) {
+        if (taskIds.includes(item.taskId)) {
+          item.conflictRisk = 'overlap'
+          item.overlapFiles.push(file)
+        }
+      }
+    }
+  }
+  return {
+    ok: true,
+    items,
+    overlaps,
+    mergeableCount: items.filter((i) => i.exists).length,
+  }
+}
+
+/**
+ * 按顺序批量合并多个任务的 Git Worktree 回主分支；遇到冲突立即安全中止后续合并。
+ */
+export function batchMergeWorktrees(entries = [], { cleanupAfterMerge = true } = {}) {
+  const results = []
+  let mergedCount = 0
+  let failedTaskId = null
+  for (const entry of entries) {
+    if (!entry?.worktree?.path) continue
+    const res = mergeGitWorktree(entry.worktree)
+    if (!res.ok) {
+      failedTaskId = entry.taskId
+      results.push({ taskId: entry.taskId, ok: false, code: res.code, detail: res.detail })
+      break
+    }
+    let cleaned = false
+    if (cleanupAfterMerge) {
+      cleaned = removeGitWorktree(entry.worktree)
+    }
+    mergedCount += 1
+    results.push({
+      taskId: entry.taskId,
+      ok: true,
+      noop: Boolean(res.noop),
+      mergedCommit: res.mergedCommit || null,
+      cleaned,
+      detail: res.detail || '',
+    })
+  }
+  return {
+    ok: failedTaskId === null,
+    mergedCount,
+    failedTaskId,
+    results,
+  }
+}

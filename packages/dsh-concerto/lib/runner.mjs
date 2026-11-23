@@ -79,6 +79,18 @@ export function createTaskRunner({ runtime, registry, defaultCwd = '', hostedSta
       const out = runtime.recordExecutionEvent(scope, taskId, event, executionId)
       if (!out.ok) throw new Error(`Cannot record execution event: ${out.code}`)
       if (event.type === 'question.requested' && !out.replayed) wakeCommander(scope, out.requestId)
+      if (event.type === 'approval.requested' && !out.replayed && typeof runtime.matchAutoApproval === 'function') {
+        const matched = runtime.matchAutoApproval(scope, event)
+        if (matched?.matched) {
+          queueMicrotask(() => {
+            answer(scope, {
+              requestId: out.requestId,
+              decision: 'accept',
+              commandId: `auto-approve-${out.requestId}`,
+            }, { kind: 'runtime', id: `approval-rules:${matched.rule}` }).catch(() => {})
+          })
+        }
+      }
     }
     const afterTurn = async (nativeRef) => {
       const handoff = turnQuestions.get(executionId)

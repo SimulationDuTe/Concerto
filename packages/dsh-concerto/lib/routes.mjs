@@ -490,7 +490,7 @@ export function registerConcertoRoutes(webServer, base, deps) {
   })
 
   // Git Worktree 成果一键查看 Diff / 合并回主分支 / 清理临时工作树
-  for (const [sub, fnName] of [['diff', 'diff'], ['merge', 'merge'], ['cleanup', 'cleanup']]) {
+  for (const [sub, fnName] of [['diff', 'diff'], ['merge', 'merge'], ['cleanup', 'cleanup'], ['batch-merge', 'batchMerge']]) {
     add(`${base}/worktree/${sub}`, async (req, res) => {
       if (!sameOrigin(req)) return replyError(res, 401, 'unauthorized')
       if ((req.method || 'GET').toUpperCase() !== 'POST') return replyError(res, 405, 'invalid', 'method not allowed')
@@ -501,6 +501,38 @@ export function registerConcertoRoutes(webServer, base, deps) {
       return out?.ok ? sendJson(res, 200, out) : replyError(res, statusForError(out?.code), out?.code || 'invalid', out?.detail)
     })
   }
+
+  add(`${base}/worktree/batch-inspect`, async (req, res) => {
+    if (!sameOrigin(req)) return replyError(res, 401, 'unauthorized')
+    if ((req.method || 'GET').toUpperCase() !== 'GET') return replyError(res, 405, 'invalid', 'method not allowed')
+    if (typeof deps.worktree?.batchInspect !== 'function') return replyError(res, 503, 'host_unavailable', 'worktree service unavailable')
+    const sessionId = new URL(req.url || '/', 'http://localhost').searchParams.get('sessionId') ?? ''
+    const out = deps.worktree.batchInspect({ sessionId })
+    return out?.ok ? sendJson(res, 200, out) : replyError(res, statusForError(out?.code), out?.code || 'invalid', out?.detail)
+  })
+
+  // 实时流式终端输出缓冲读取
+  add(`${base}/executions/stream`, async (req, res) => {
+    if (!sameOrigin(req)) return replyError(res, 401, 'unauthorized')
+    if ((req.method || 'GET').toUpperCase() !== 'GET') return replyError(res, 405, 'invalid', 'method not allowed')
+    if (typeof deps.getExecutionStream !== 'function') return replyError(res, 503, 'host_unavailable', 'stream unavailable')
+    const url = new URL(req.url || '/', 'http://localhost')
+    const sessionId = url.searchParams.get('sessionId') ?? ''
+    const executionId = url.searchParams.get('executionId') ?? ''
+    const out = deps.getExecutionStream({ sessionId, executionId })
+    return out?.ok ? sendJson(res, 200, out) : replyError(res, statusForError(out?.code), out?.code || 'invalid', out?.detail)
+  })
+
+  // 审批策略与命令白名单
+  add(`${base}/runs/approval-rules`, async (req, res) => {
+    if (!sameOrigin(req)) return replyError(res, 401, 'unauthorized')
+    if ((req.method || 'GET').toUpperCase() !== 'POST') return replyError(res, 405, 'invalid', 'method not allowed')
+    if (typeof deps.setApprovalRules !== 'function') return replyError(res, 503, 'host_unavailable', 'approval rules unavailable')
+    let body
+    try { body = await readJsonBody(req) } catch (err) { return replyError(res, 400, 'invalid', String(err && err.message ? err.message : err)) }
+    const out = deps.setApprovalRules(body)
+    return out?.ok ? sendJson(res, 200, out) : replyError(res, statusForError(out?.code), out?.code || 'invalid', out?.detail)
+  })
 
   // 团队页轻量 SSE 实时事件流（Runtime 写事件毫秒级推送，替代高频轮询）
   add(`${base}/events`, async (req, res) => {
@@ -517,6 +549,16 @@ export function registerConcertoRoutes(webServer, base, deps) {
     res.write(`event: ready\ndata: ${JSON.stringify({ ok: true, sessionId })}\n\n`)
     const unsubscribe = deps.subscribeSessionEvents(sessionId, (ev) => {
       try {
+        if (ev.type === 'stream.delta') {
+          res.write(`event: stream\ndata: ${JSON.stringify({
+            executionId: ev.executionId ?? null,
+            taskId: ev.taskId ?? null,
+            memberId: ev.memberId ?? '',
+            text: ev.text ?? '',
+            recordedAt: ev.recordedAt ?? null,
+          })}\n\n`)
+          return
+        }
         res.write(`event: update\ndata: ${JSON.stringify({
           type: ev.type,
           seq: ev.seq,
