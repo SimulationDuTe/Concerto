@@ -126,3 +126,28 @@ test('commander roster descriptors do not inject worker personas', () => {
   assert.equal(result.row.config.plugins[0].config.descriptorOnly, undefined)
   assert.ok(result.row.config.plugins.slice(1).every(row=>row.config.descriptorOnly === true))
 })
+
+test('web source and web-* connectors are rejected for both commander and workers', () => {
+  const badWebCmd = presetRowFromTeam({
+    ...team,
+    commander: { id: 'c1', source: 'web', connector: 'web-chatgpt' },
+  })
+  assert.equal(badWebCmd.ok, false)
+  assert.equal(badWebCmd.errors[0].code, 'invalid_member')
+
+  const badWebExt = presetRowFromTeam({
+    ...team,
+    commander: { id: 'c1', source: 'external', connector: 'web-gemini' },
+  })
+  assert.equal(badWebExt.ok, false)
+  assert.equal(badWebExt.errors[0].code, 'invalid_member')
+
+  const badWebWorker = presetRowFromTeam({
+    ...team,
+    members: [
+      { id: 'thinker-pro', roleKind: 'worker', source: 'web', connector: 'web-gemini' },
+    ],
+  })
+  assert.equal(badWebWorker.ok, false)
+  assert.equal(badWebWorker.errors[0].code, 'invalid_member')
+})

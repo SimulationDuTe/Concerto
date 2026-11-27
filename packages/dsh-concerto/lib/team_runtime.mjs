@@ -23,6 +23,8 @@ import { isTerminalTask, transitionExecution, transitionTask, taskViewState } fr
 import { memberViewPublicationIssue, memberViewPatchIssue } from './domain/view_publication.mjs'
 import { normalizeExcalidrawImport } from './domain/excalidraw_import.mjs'
 import { dispatchBudget, validateDispatchLimits } from './domain/dispatch_limits.mjs'
+import { isUnsafeAutoApprovalCommand, normalizeApprovalRules, matchAutoApprovalRule } from './domain/approval_rules.mjs'
+import { computeRunMetrics } from './domain/run_metrics.mjs'
 import { PROJECT_CONTEXT_KINDS, isProjectViewObject, searchProjectEntries, viewObjectVersion } from './domain/project_context.mjs'
 import {
   EXPERIENCE_KINDS, EXPERIENCE_LIMIT, experienceRecords, matchesObservedCommand,
@@ -171,6 +173,8 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
   const eventSubscribers = new Set()
   /** In-memory live streaming buffer per execution (not persisted to SQLite audit log). */
   const liveStreams = new Map()
+  /** In-memory ephemeral Commander live activity per run (not persisted to SQLite). */
+  const commanderLiveByRun = new Map()
   const MAX_LIVE_STREAM_CHARS = 16384
   const MAX_LIVE_STREAM_ENTRIES = 64
 
@@ -181,6 +185,27 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
         try { fn(event) } catch { /* ignore listener error */ }
       }
     })
+  }
+
+  function recordCommanderActivity(scope, { phase = 'thinking', summary = '', tool = '' } = {}) {
+    if (!scope || !sessions.has(scope)) return { ok: false, code: 'not_found' }
+    const now = new Date().toISOString()
+    const cleanSummary = String(summary || '').trim().slice(0, 200)
+    const cleanTool = String(tool || '').trim().slice(0, 80)
+    const entry = {
+      phase: String(phase || 'thinking').slice(0, 40),
+      summary: cleanSummary,
+      tool: cleanTool,
+      updatedAt: now,
+    }
+    commanderLiveByRun.set(scope, entry)
+    emitSubscriberEvent({
+      type: 'commander.activity',
+      teamSessionId: scope,
+      ...entry,
+      recordedAt: now,
+    })
+    return { ok: true, commanderStatus: entry }
   }
 
   function appendLiveStream(sessionId, taskId, execution, event) {
@@ -229,109 +254,52 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     } else if (event.type === 'command.completed') {
       const cmd = String(event.command || event.cmd || '').slice(0, 240)
       if (cmd) {
-        buf.commands.push({ command: cmd, exitCode: event.exitCode ?? null, status: event.status || 'completed', at: now })
+        const cmdItem = { command: cmd, exitCode: event.exitCode ?? null, status: event.status || 'completed', at: now }
+        buf.commands.push(cmdItem)
         if (buf.commands.length > 30) buf.commands.shift()
+        emitSubscriberEvent({
+          type: 'stream.delta',
+          teamSessionId: sessionId,
+          sessionId,
+          taskId,
+          executionId: execId,
+          memberId: execution.memberId || '',
+          command: cmdItem,
+          recordedAt: now,
+        })
       }
     } else if (event.type === 'file.changed') {
-      const file = String(event.path || event.file || '').trim()
-      if (file && !buf.files.includes(file)) {
-        buf.files.push(file)
-        if (buf.files.length > 60) buf.files.shift()
+      const rawPaths = [
+        ...(Array.isArray(event.changes) ? event.changes.map((c) => (typeof c === 'string' ? c : c?.path || c?.file || '')) : []),
+        event.path || event.file || '',
+      ].map((p) => String(p || '').trim()).filter(Boolean)
+      const addedFiles = []
+      for (const file of rawPaths) {
+        if (!buf.files.includes(file)) {
+          buf.files.push(file)
+          addedFiles.push(file)
+          if (buf.files.length > 60) buf.files.shift()
+        }
+      }
+      if (addedFiles.length > 0) {
+        emitSubscriberEvent({
+          type: 'stream.delta',
+          teamSessionId: sessionId,
+          sessionId,
+          taskId,
+          executionId: execId,
+          memberId: execution.memberId || '',
+          files: addedFiles,
+          recordedAt: now,
+        })
       }
     }
-  }
-
-  const READONLY_CMD_RE = /^(git\s+(status|diff|log|show|branch|rev-parse)|ls\b|dir\b|cat\b|head\b|tail\b|rg\b|grep\b|find\b|pwd\b|echo\b|which\b|where\b|node\s+--test\b|npm\s+(test|run\s+test)\b|pytest\b|tsc\s+--noEmit\b|cargo\s+test\b|go\s+test\b)/i
-  const DANGEROUS_SHELL_RE = /[>|;&`]|(\$\()|\b(rm|del|rmdir|mv|chmod|chown|sudo|curl|wget|git\s+(push|reset|clean|checkout\s+--)|npm\s+publish)\b/i
-
-  function normalizeApprovalRules(raw) {
-    const autoApproveReadonly = Boolean(raw?.autoApproveReadonly)
-    const whitelist = Array.isArray(raw?.commandWhitelist)
-      ? [...new Set(raw.commandWhitelist.map((s) => String(s || '').trim()).filter((s) => s.length > 0 && s.length <= 120))].slice(0, 32)
-      : []
-    return { autoApproveReadonly, commandWhitelist: whitelist }
-  }
-
-  function extractApprovalCommand(event) {
-    const p = event?.payload ?? event ?? {}
-    const raw = p.command ?? p.cmd ?? p.toolCall?.title ?? p.toolCall?.rawInput?.command ?? p.parsedCmd ?? ''
-    if (Array.isArray(raw)) return raw.map(String).join(' ').trim()
-    return String(raw || '').trim()
   }
 
   function matchAutoApproval(scope, event) {
     const state = stateOf(scope)
     if (!state) return { matched: false }
-    const rules = normalizeApprovalRules(state.approvalRules)
-    if (!rules.autoApproveReadonly && rules.commandWhitelist.length === 0) return { matched: false }
-    const cmd = extractApprovalCommand(event)
-    const kind = String(event?.payload?.kind || event?.payload?.toolCall?.kind || event?.kind || '').toLowerCase()
-    if (rules.autoApproveReadonly) {
-      if (kind === 'read' || kind === 'search') return { matched: true, rule: 'auto_readonly' }
-      if (cmd && !DANGEROUS_SHELL_RE.test(cmd) && READONLY_CMD_RE.test(cmd)) {
-        return { matched: true, rule: 'auto_readonly' }
-      }
-    }
-    if (cmd && rules.commandWhitelist.length > 0) {
-      const lower = cmd.toLowerCase()
-      for (const prefix of rules.commandWhitelist) {
-        const pLower = prefix.toLowerCase()
-        if (lower === pLower || lower.startsWith(`${pLower} `)) {
-          return { matched: true, rule: `whitelist:${prefix}` }
-        }
-      }
-    }
-    return { matched: false }
-  }
-
-  function computeRunMetrics(state) {
-    const tasksList = [...state.tasks.values()]
-    const execsList = [...state.executions.values()]
-    const eventsList = state.events ?? []
-    const parseMs = (iso) => {
-      if (!iso || typeof iso !== 'string') return null
-      const ms = Date.parse(iso)
-      return Number.isFinite(ms) ? ms : null
-    }
-    const startMs = parseMs(state.metadata?.createdAt || eventsList[0]?.recordedAt)
-    const endMs = parseMs(state.goalCompletion?.completedAt) ?? Date.now()
-    const elapsedMs = startMs !== null && endMs >= startMs ? endMs - startMs : 0
-
-    const memberMap = new Map()
-    const ensure = (mid) => {
-      const id = mid || 'unknown'
-      let rec = memberMap.get(id)
-      if (!rec) {
-        rec = { memberId: id, durationMs: 0, executions: 0, completedTasks: 0, reworks: 0, estimatedTokens: 0 }
-        memberMap.set(id, rec)
-      }
-      return rec
-    }
-    for (const e of execsList) {
-      const rec = ensure(e.memberId)
-      rec.executions += 1
-      const s = parseMs(e.startedAt || e.createdAt)
-      const end = parseMs(e.finishedAt || e.settledAt || e.updatedAt) ?? (['running', 'waiting_input', 'waiting_approval'].includes(e.state) ? Date.now() : s)
-      if (s !== null && end !== null && end >= s) rec.durationMs += (end - s)
-      const reported = Number(e.metrics?.usage?.total_tokens ?? e.metrics?.totalTokens ?? 0)
-      const approxFromChars = Math.round(((e.metrics?.outputChars || 0) + (e.resultText?.length || 0)) / 3.2)
-      rec.estimatedTokens += reported > 0 ? reported : approxFromChars
-    }
-    let totalReworks = 0
-    for (const t of tasksList) {
-      const workerExecs = execsList.filter((e) => e.taskId === t.taskId && e.kind !== 'review')
-      const rw = Math.max(0, workerExecs.length - 1)
-      totalReworks += rw
-      const owner = t.memberId || workerExecs.at(-1)?.memberId
-      if (owner) {
-        const rec = ensure(owner)
-        if (t.state === 'completed') rec.completedTasks += 1
-        rec.reworks += rw
-      }
-    }
-    const byMember = [...memberMap.values()].sort((a, b) => b.durationMs - a.durationMs)
-    const estimatedTokens = byMember.reduce((sum, m) => sum + m.estimatedTokens, 0)
-    return { elapsedMs, totalReworks, estimatedTokens, byMember }
+    return matchAutoApprovalRule(state.approvalRules, event)
   }
   let transactionOpen = false
   let migrated = false
@@ -735,6 +703,7 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
         objective: t.objective ?? '',
         acceptance: t.acceptance ?? [],
         constraints: t.constraints ?? [],
+        dependsOn: Array.isArray(t.dependsOn) ? [...t.dependsOn] : [],
         requiredViews: Array.isArray(t.requiredViews) ? t.requiredViews : [],
         state: t.state,
         attempt: t.attempt,
@@ -752,6 +721,21 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
         result: t.result,
         review: t.review ?? null,
         reviewFeedback: t.reviewFeedback ?? [],
+        // 只透出最近 5 条且正文截断：插话正文上限 4000 字，全量透出会撑破 256 KiB 快照预算。
+        steers: (t.steers ?? []).slice(-5).map((steer) => {
+          const body = String(steer.text ?? '')
+          return {
+            steerId: steer.steerId,
+            executionId: steer.executionId ?? null,
+            memberId: steer.memberId ?? null,
+            delivery: steer.delivery ?? null,
+            status: steer.status ?? 'queued',
+            createdAt: steer.createdAt ?? null,
+            ...(steer.deliveredAt ? { deliveredAt: steer.deliveredAt } : {}),
+            text: body.slice(0, STEER_SNAPSHOT_TEXT_MAX),
+            ...(body.length > STEER_SNAPSHOT_TEXT_MAX ? { textTruncated: true, fullTextLength: body.length } : {}),
+          }
+        }),
         checklistChanges: checklistChangesForTask(state, t),
         deliveryHistory: (t.events ?? []).filter((event) => ['result.submitted', 'review.submitted'].includes(event.type)),
         ...(t.viewObjectVersions ? { viewObjectVersions: structuredClone(t.viewObjectVersions) } : {}),
@@ -771,6 +755,12 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
       userPinnedRefs: normalizeUserPinnedRefs(state.userPinnedRefs),
       approvalRules: normalizeApprovalRules(state.approvalRules),
       runMetrics: computeRunMetrics(state),
+      commanderStatus: (() => {
+        const live = commanderLiveByRun.get(sessionId)
+        if (!live) return null
+        const ageMs = Date.now() - Date.parse(live.updatedAt || '')
+        return Number.isFinite(ageMs) && ageMs <= 120000 ? live : null
+      })(),
       memoryCount: (projectSkills.get(projectIdOf(sessionId, state))?.size ?? 0)
         + (Array.isArray(state.userExperiences) ? state.userExperiences.length : 0),
     }
@@ -1557,7 +1547,19 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     if (input.artifactRefs !== undefined && !Array.isArray(input.artifactRefs)) return fail('invalid', 'artifactRefs must be an array')
     const artifactRefs = input.artifactRefs ?? []
     const coeditedRefs = new Set(reported.map((report) => `${report.viewType || 'checklist'}:${report.viewId}@v${report.version}`))
-    const refs = [...new Set([...coeditedRefs, ...artifactRefs])]
+    const preExec = task.executionId ? state.executions.get(task.executionId) : null
+    let autoWorktreeRefs = []
+    if (artifactRefs.length === 0 && coeditedRefs.size === 0 && preExec?.worktree?.path) {
+      const inspected = inspectGitWorktreeDelivery(preExec.worktree)
+      if (inspected) {
+        preExec.worktree = inspected
+        autoWorktreeRefs = [...new Set([
+          ...(Array.isArray(inspected.committedFiles) ? inspected.committedFiles : []),
+          ...(Array.isArray(inspected.uncommittedFiles) ? inspected.uncommittedFiles : []),
+        ])].slice(0, 20)
+      }
+    }
+    const refs = [...new Set([...coeditedRefs, ...artifactRefs, ...autoWorktreeRefs])]
     const checked = managedDelivery(state) ? verifyResultDelivery(state, task, refs, actor, coeditedRefs) : null
     if (checked && !checked.ok) return checked
     if (moved.next === 'completed') {
@@ -1976,6 +1978,8 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
       : []
     state.executions.set(executionId, { executionId, taskId, kind: 'worker', memberId: next.memberId, connectorId: binding.connectorId ?? null,
       attempt: next.attempt, writeScope: binding.writeScope ?? null, sandbox: binding.sandbox ?? null,
+      ...(binding.requestedSandbox ? { requestedSandbox: binding.requestedSandbox } : {}),
+      ...((binding.toolProfile || binding.identity?.toolProfile) ? { toolProfile: binding.toolProfile ?? binding.identity?.toolProfile } : {}),
       ...(worktree ? { worktree: structuredClone(worktree) } : {}),
       ...(worktreeFallback ? { worktreeFallback: structuredClone(worktreeFallback) } : {}),
       ...(gate ? { planRef: gate.planRef, planProposalId: gate.proposalId } : {}),
@@ -2553,6 +2557,79 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     })
   }
 
+  const STEER_TEXT_MAX = 4000
+  const MAX_STEERS_PER_TASK = 20
+  const STEER_SNAPSHOT_TEXT_MAX = 200
+  const STEER_DELIVERIES = ['steered_hosted', 'queued_hosted', 'queued_next_turn', 'delivered_next_turn', 'fallback_commander']
+
+  /**
+   * 双通道「随时插话」事实记录。
+   * delivery 记录“这条插话实际走到哪个通道”，status 只在真实送达/入队确认后才变 delivered；
+   * 幂等由 command() 保证：客户端失败重试沿用同一 commandId，不会产生第二条插话。
+   */
+  function recordTaskSteer(scope, { taskId, executionId = null, memberId = null, text, delivery = 'fallback_commander', commandId } = {}, actor = { kind: 'user', id: 'local-owner' }) {
+    const clean = typeof text === 'string' ? text.trim() : ''
+    if (!clean) return fail('invalid', '插话内容不能为空。')
+    if (delivery && !STEER_DELIVERIES.includes(delivery)) return fail('invalid', `unsupported steer delivery: ${delivery}`)
+    const body = clean.slice(0, STEER_TEXT_MAX)
+    const cid = typeof commandId === 'string' && commandId.trim() ? commandId.trim() : `steer-${randomUUID()}`
+    return command(scope, cid, { type: 'task_steer', taskId, executionId, delivery, text: body }, () => {
+      const state = stateOf(scope)
+      const task = state.tasks.get(taskId)
+      if (!task) return fail('not_found', `task ${taskId} not found`)
+      if (isTerminalTask(task.state)) return fail('precondition_failed', '此任务已结束，无法再中途插话。')
+      const at = new Date().toISOString()
+      const execution = executionId ? state.executions.get(executionId) : null
+      const targetMemberId = memberId || execution?.memberId || task.memberId || null
+      const steer = {
+        steerId: cid,
+        executionId: executionId ?? null,
+        memberId: targetMemberId,
+        text: body,
+        delivery,
+        status: 'queued',
+        createdAt: at,
+      }
+      task.steers = [...(task.steers ?? []), steer].slice(-MAX_STEERS_PER_TASK)
+      task.updatedAt = at
+      appendEvent(scope, 'task.steered', {
+        steerId: cid, taskId, executionId: steer.executionId, memberId: targetMemberId,
+        delivery, text: body.slice(0, 400),
+      }, actor, taskId, executionId ?? null)
+      if (targetMemberId) {
+        recordActivity(scope, {
+          memberId: targetMemberId,
+          kind: 'message',
+          taskId,
+          executionId: executionId ?? null,
+          summary: `💬 用户中途插话（${delivery}）：${body.slice(0, 120)}`,
+          text: body,
+          detail: { steerId: cid, delivery },
+        })
+      }
+      return { ok: true, steer }
+    })
+  }
+
+  /** 记录插话的真实送达事实；只有真实入队/注入/转交确认后才会被调用。 */
+  function markSteerDelivered(scope, taskId, steerId, delivery) {
+    if (delivery && !STEER_DELIVERIES.includes(delivery)) return fail('invalid', `unsupported steer delivery: ${delivery}`)
+    const state = stateOf(scope)
+    const task = state.tasks.get(taskId)
+    if (!task) return fail('not_found', `task ${taskId} not found`)
+    const steer = (task.steers ?? []).find((item) => item.steerId === steerId)
+    if (!steer) return fail('not_found', `steer ${steerId} not found`)
+    const at = new Date().toISOString()
+    steer.status = 'delivered'
+    steer.deliveredAt = at
+    if (delivery) steer.delivery = delivery
+    task.updatedAt = at
+    appendEvent(scope, 'task.steer_delivered', {
+      steerId, taskId, executionId: steer.executionId ?? null, memberId: steer.memberId ?? null, delivery: steer.delivery,
+    }, { kind: 'runtime', id: 'concerto' }, taskId, steer.executionId ?? null)
+    return { ok: true, steer }
+  }
+
   function findAutoCascadeCandidates(scope) {
     const state = stateOf(scope)
     if (!state || state.goalCompletion || state.paused) return []
@@ -2561,7 +2638,6 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     const ready = []
     for (const task of state.tasks.values()) {
       if (task.state !== 'pending' || task.needsAdjudication) continue
-      if (task.raceGroup?.role === 'parent') continue
       if (!Array.isArray(task.dependsOn) || task.dependsOn.length === 0) continue
       const allDepsDone = task.dependsOn.every((depId) => state.tasks.get(depId)?.state === 'completed')
       if (!allDepsDone) continue
@@ -2587,137 +2663,6 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
       detail: { taskId, memberId, executionId, dependsOn },
     })
     return { ok: true }
-  }
-
-  function createRacePair(scope, { sourceTaskId, memberA, memberB, commandId }, actor = { kind: 'user', id: 'local-owner' }) {
-    if (!sourceTaskId || !memberA || !memberB) return fail('invalid', 'sourceTaskId, memberA, memberB required')
-    if (memberA === memberB) return fail('invalid', '请选择两位不同的成员进行双解赛马')
-    const cid = typeof commandId === 'string' && commandId.trim() ? commandId.trim() : `race-${randomUUID()}`
-    return command(scope, cid, { type: 'create_race_pair', sourceTaskId, memberA, memberB }, () => {
-      const state = stateOf(scope)
-      if (state.goalCompletion) return fail('precondition_failed', 'goal is already complete')
-      const source = state.tasks.get(sourceTaskId)
-      if (!source) return fail('not_found', `task ${sourceTaskId} not found`)
-      if (source.state !== 'pending') return fail('precondition_failed', `只能对 pending 状态的任务发起赛马（当前：${source.state}）`)
-      if (source.raceGroup) return fail('precondition_failed', '该任务已处于双解赛马中')
-
-      const raceId = `race-${randomUUID().slice(0, 8)}`
-      const now = new Date().toISOString()
-      const makeCandidate = (label, memberId) => {
-        state.counter += 1
-        const taskId = `task-${state.counter}`
-        const t = {
-          taskId,
-          title: `${source.title} [方案 ${label} · ${memberId}]`,
-          objective: source.objective,
-          acceptance: structuredClone(source.acceptance ?? []),
-          constraints: structuredClone(source.constraints ?? []),
-          dependsOn: structuredClone(source.dependsOn ?? []),
-          assigneeRole: 'worker',
-          requiresReview: false,
-          reviewPolicy: structuredClone(source.reviewPolicy ?? { requiresReview: false }),
-          state: 'pending',
-          attempt: 0,
-          memberId,
-          executionId: null,
-          result: null,
-          review: null,
-          events: [],
-          raceGroup: { raceId, sourceTaskId, role: 'candidate', label, memberId, status: 'running' },
-          createdAt: now,
-          updatedAt: now,
-        }
-        state.tasks.set(taskId, t)
-        appendEvent(scope, 'decision.applied', { action: 'create_task', taskId, title: t.title, raceId, label }, actor, taskId)
-        return t
-      }
-      const taskA = makeCandidate('A', memberA)
-      const taskB = makeCandidate('B', memberB)
-      source.raceGroup = {
-        raceId,
-        sourceTaskId,
-        role: 'parent',
-        status: 'active',
-        winnerTaskId: null,
-        candidates: [
-          { label: 'A', taskId: taskA.taskId, memberId: memberA },
-          { label: 'B', taskId: taskB.taskId, memberId: memberB },
-        ],
-      }
-      source.updatedAt = now
-      state.planRevision += 1
-      appendEvent(scope, 'race.started', {
-        raceId,
-        sourceTaskId,
-        candidates: source.raceGroup.candidates,
-      }, actor, sourceTaskId)
-      return {
-        ok: true,
-        raceId,
-        sourceTaskId,
-        taskA: structuredClone(taskA),
-        taskB: structuredClone(taskB),
-        planRevision: state.planRevision,
-      }
-    })
-  }
-
-  function resolveRaceWinner(scope, { raceId, winnerTaskId, commandId }, actor = { kind: 'user', id: 'local-owner' }) {
-    if (!raceId || !winnerTaskId) return fail('invalid', 'raceId and winnerTaskId required')
-    const cid = typeof commandId === 'string' && commandId.trim() ? commandId.trim() : `race-pick-${randomUUID()}`
-    return command(scope, cid, { type: 'resolve_race_winner', raceId, winnerTaskId }, () => {
-      const state = stateOf(scope)
-      const parent = [...state.tasks.values()].find((t) => t.raceGroup?.raceId === raceId && t.raceGroup?.role === 'parent')
-      if (!parent) return fail('not_found', `未找到赛马组 ${raceId}`)
-      const candidates = [...state.tasks.values()].filter((t) => t.raceGroup?.raceId === raceId && t.raceGroup?.role === 'candidate')
-      const winner = candidates.find((t) => t.taskId === winnerTaskId)
-      if (!winner) return fail('not_found', `获胜方案 ${winnerTaskId} 不在赛马组 ${raceId} 中`)
-      const losers = candidates.filter((t) => t.taskId !== winnerTaskId)
-      const now = new Date().toISOString()
-
-      winner.raceGroup = { ...winner.raceGroup, status: 'winner' }
-      if (winner.state === 'review' || winner.state === 'pending') winner.state = 'completed'
-      winner.updatedAt = now
-
-      for (const loser of losers) {
-        loser.raceGroup = { ...loser.raceGroup, status: 'discarded' }
-        if (loser.state !== 'completed' && loser.state !== 'cancelled') {
-          loser.state = 'cancelled'
-          loser.updatedAt = now
-        }
-      }
-
-      const winnerMemberId = winner.memberId || winner.raceGroup?.memberId || null
-      parent.raceGroup = { ...parent.raceGroup, status: 'resolved', winnerTaskId: winner.taskId, resolvedAt: now }
-      parent.state = 'completed'
-      parent.memberId = winnerMemberId
-      parent.worktree = winner.worktree ? structuredClone(winner.worktree) : parent.worktree
-      parent.result = winner.result
-        ? { ...structuredClone(winner.result), raceWinner: { raceId, winnerTaskId: winner.taskId, label: winner.raceGroup.label, memberId: winnerMemberId } }
-        : { resultId: `race-win-${randomUUID().slice(0, 8)}`, summary: `已采纳赛马方案 ${winner.raceGroup.label}（${winnerMemberId}）`, artifactRefs: [], raceWinner: { raceId, winnerTaskId: winner.taskId, label: winner.raceGroup.label, memberId: winnerMemberId } }
-      parent.updatedAt = now
-      state.planRevision += 1
-
-      appendEvent(scope, 'race.winner_selected', {
-        raceId,
-        sourceTaskId: parent.taskId,
-        winnerTaskId: winner.taskId,
-        winnerLabel: winner.raceGroup.label,
-        winnerMemberId,
-        discardedTaskIds: losers.map((l) => l.taskId),
-      }, actor, parent.taskId)
-
-      return {
-        ok: true,
-        raceId,
-        sourceTaskId: parent.taskId,
-        winnerTaskId: winner.taskId,
-        winnerMemberId,
-        winnerWorktree: winner.worktree ? structuredClone(winner.worktree) : null,
-        losers: losers.map((l) => ({ taskId: l.taskId, executionId: l.executionId, worktree: l.worktree ? structuredClone(l.worktree) : null })),
-        planRevision: state.planRevision,
-      }
-    })
   }
 
   function setDispatchLimits(scope, { dispatchLimits, commandId }, actor) {
@@ -3816,6 +3761,14 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     return { ok: true, deliveries }
   }
 
+  function isReadOnlyExecution(entry) {
+    if (!entry || typeof entry !== 'object') return false
+    const sb = entry.sandbox
+    const reqSb = entry.requestedSandbox
+    const profile = entry.identity?.toolProfile ?? entry.toolProfile ?? null
+    return sb === 'read-only' || reqSb === 'read-only' || profile === 'readonly'
+  }
+
   function checkDispatchExecutionPreconditions(state, task, binding, { checkWriteScope = true, scope = null } = {}) {
     if (state.paused) return fail('precondition_failed', dispatchPausedDetail)
     const reserved = [...state.executions.values()].some((e) => e.state === 'unknown' && e.quarantined)
@@ -3826,10 +3779,16 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
         return fail('precondition_failed', 'retry must use its isolated cwd, bounded sandbox and ask approvals')
       }
     }
+    const bindingReadOnly = isReadOnlyExecution(binding)
     if (checkWriteScope && binding?.writeScope) {
       let blocker = null
       for (const [blockerScope, run] of sessions.entries()) {
-        const hit = [...run.executions.values()].find((e) => scopesOverlap(e.writeScope, binding.writeScope) && !['finished', 'stopped'].includes(e.state))
+        const hit = [...run.executions.values()].find((e) => {
+          if (['finished', 'stopped'].includes(e.state)) return false
+          if (!scopesOverlap(e.writeScope, binding.writeScope)) return false
+          if (e.state === 'unknown') return true
+          return !(isReadOnlyExecution(e) && bindingReadOnly)
+        })
         if (hit) {
           blocker = {
             teamSessionId: blockerScope,
@@ -3856,7 +3815,15 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
         }
       }
     }
-    const localBlocker = [...state.executions.values()].find((e) => ['running', 'waiting_input', 'waiting_approval', 'interrupting', 'unknown'].includes(e.state) && !e.quarantined)
+    const localBlocker = [...state.executions.values()].find((e) => {
+      if (e.quarantined) return false
+      if (!['running', 'waiting_input', 'waiting_approval', 'interrupting', 'unknown'].includes(e.state)) return false
+      if (e.state === 'unknown') return true
+      if (binding?.memberId && e.memberId && binding.memberId === e.memberId) return true
+      if (isReadOnlyExecution(e) && bindingReadOnly) return false
+      if (e.writeScope && binding?.writeScope && !scopesOverlap(e.writeScope, binding.writeScope)) return false
+      return true
+    })
     if (localBlocker) {
       return {
         ...fail(
@@ -3966,10 +3933,11 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     }),
     haltTeam: transaction(haltTeam),
     recordUserSuggestion: transaction(recordUserSuggestion),
+    recordTaskSteer: transaction(recordTaskSteer),
+    markSteerDelivered: transaction(markSteerDelivered),
     findAutoCascadeCandidates,
     recordAutoCascade: transaction(recordAutoCascade),
-    createRacePair: transaction(createRacePair),
-    resolveRaceWinner: transaction(resolveRaceWinner),
+    recordCommanderActivity,
     approvePlan: transaction(approvePlan),
     recordPlanWake: transaction(recordPlanWake),
     offerCloseoutSkill: transaction(offerCloseoutSkill),
@@ -4450,6 +4418,9 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
       })
       if (typeof input.addPrefix === 'string' && input.addPrefix.trim()) {
         const p = input.addPrefix.trim().slice(0, 120)
+        if (isUnsafeAutoApprovalCommand(p)) {
+          return fail('invalid', '白名单前缀不允许包含 Shell 串联、重定向或危险命令')
+        }
         if (!next.commandWhitelist.includes(p)) next.commandWhitelist.push(p)
       }
       if (typeof input.removePrefix === 'string' && input.removePrefix.trim()) {

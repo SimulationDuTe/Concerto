@@ -262,41 +262,6 @@ function TeamDeleteDialog({ team, onClose, onConfirm }) {
       h('button', { type: 'button', className: 'concerto-btn concerto-btn--danger', onClick: onConfirm }, '确认删除'))))
 }
 
-const RUNBOOK_STORAGE_KEY = 'concerto:quick-runbooks:v1'
-
-const BUILTIN_RUNBOOKS = [
-  {
-    id: 'rb-fullstack',
-    label: '🚀 全栈功能开发',
-    prompt: '请先拆解后端接口、前端交互与单元测试计划（发布计划清单并申请开工确认）；执行阶段按依赖并行推进，交付前务必跑通自动验证与单测。',
-  },
-  {
-    id: 'rb-bugfix',
-    label: '🐛 Bug 根因排查与修复',
-    prompt: '请先定位最小复现路径并补一条失败回归测试，再修复根因并确认回归测试全绿，严禁只掩盖表象。',
-  },
-  {
-    id: 'rb-review',
-    label: '🔍 PR 深度代码审查',
-    prompt: '请以只读审查模式全面检查近期改动的架构边界、错误处理、并发/状态机安全与测试覆盖，输出结构化问题矩阵表（table:review-findings）。',
-  },
-  {
-    id: 'rb-refactor',
-    label: '🧹 重构与补测试',
-    prompt: '请在不改变外部行为的前提下拆分过长模块、消除重复逻辑，并补齐边界条件单元测试，确保全部现有测试保持通过。',
-  },
-]
-
-function loadCustomRunbooks() {
-  try {
-    if (typeof localStorage === 'undefined') return []
-    const raw = JSON.parse(localStorage.getItem(RUNBOOK_STORAGE_KEY) || '[]')
-    return Array.isArray(raw) ? raw.filter((r) => r && r.id && r.label && r.prompt) : []
-  } catch {
-    return []
-  }
-}
-
 export function ConcertoPanel() {
   useTeamCss()
   const hostTheme = useHostTheme()
@@ -313,18 +278,12 @@ export function ConcertoPanel() {
   const [draftRevision, setDraftRevision] = React.useState(0)
   const [name, setName] = React.useState('My Team')
   const [description, setDescription] = React.useState('')
-  const [commanderSource, setCommanderSource] = React.useState('hosted')
   const [provider, setProvider] = React.useState('x-ds')
   const [model, setModel] = React.useState('deepseek-v4.1-flash')
-  const [commanderBaseUrl, setCommanderBaseUrl] = React.useState('')
-  const [commanderApiKey, setCommanderApiKey] = React.useState('')
-  const [commanderConnector, setCommanderConnector] = React.useState('antigravity')
+  const [commanderPersona, setCommanderPersona] = React.useState('')
   const [requiredViewsInput, setRequiredViewsInput] = React.useState('')
   const [verificationCommand, setVerificationCommand] = React.useState('')
   const [launchCwd, setLaunchCwd] = React.useState('')
-  const [runbookPrompt, setRunbookPrompt] = React.useState('')
-  const [customRunbooks, setCustomRunbooks] = React.useState(() => loadCustomRunbooks())
-  const [newRunbookLabel, setNewRunbookLabel] = React.useState('')
   const [membersDraft, setMembersDraft] = React.useState([])
   const [selectedStageNode, setSelectedStageNode] = React.useState(null)
   const [hash, setHash] = React.useState('')
@@ -380,13 +339,17 @@ export function ConcertoPanel() {
     setEditing(record)
     setName(team?.name ?? 'My Team')
     setDescription(team?.description ?? '')
-    setCommanderSource(cmd?.source || 'hosted')
-    setProvider(cmd ? cmd.provider ?? '' : 'x-ds')
-    setModel(cmd ? cmd.model ?? '' : 'deepseek-v4.1-flash')
-    setCommanderBaseUrl(cmd?.baseUrl ?? '')
-    setCommanderApiKey(cmd?.apiKey ?? '')
-    setCommanderConnector(cmd?.connector || connectors[0]?.id || 'antigravity')
-    setMembersDraft(team?.members ?? [])
+    setProvider(cmd?.source === 'hosted' ? (cmd.provider ?? '') : 'x-ds')
+    setModel(cmd?.source === 'hosted' ? (cmd.model ?? '') : 'deepseek-v4.1-flash')
+    setCommanderPersona(cmd?.persona ?? '')
+    setMembersDraft((team?.members ?? []).map((m) => {
+      if (m?.source === 'api') return { ...m, apiKey: m.apiKeyRef ?? '', clearApiKey: false }
+      if (m?.source === 'web') {
+        const { connector: _drop, ...rest } = m
+        return { ...rest, source: 'hosted', provider: 'x-ds', model: 'deepseek-v4.1-flash', toolProfile: m.roleKind === 'reviewer' ? 'readonly' : 'coding' }
+      }
+      return m
+    }))
     setSelectedStageNode(null)
     setRequiredViewsInput((team?.requiredViews ?? []).map(requiredViewRef).join(', '))
     setVerificationCommand(team?.verificationCommand ?? '')
@@ -447,39 +410,13 @@ export function ConcertoPanel() {
     return () => window.removeEventListener('keydown', onKey)
   }, [selectedStageNode])
 
-  function applyStageTemplate(kind) {
-    const readyExternal = connectors.find((c) => c.protocol !== 'web' && c.probe?.ok)?.id || connectors[0]?.id || 'antigravity'
-    if (kind === 'solo') {
-      setName((cur) => (cur && cur !== 'My Team' ? cur : 'Solo Strike'))
-      setMembersDraft([
-        { id: 'worker-1', source: 'external', connector: readyExternal, roleKind: 'worker', toolProfile: 'coding', provider, model },
-      ])
-      setSelectedStageNode('member:0')
-    } else if (kind === 'duo') {
-      setName((cur) => (cur && cur !== 'My Team' ? cur : 'Dual Core Team'))
-      setMembersDraft([
-        { id: 'worker-1', source: 'hosted', connector: readyExternal, roleKind: 'worker', toolProfile: 'coding', provider, model },
-        { id: 'worker-2', source: 'external', connector: readyExternal, roleKind: 'worker', toolProfile: 'coding', provider, model },
-        { id: 'reviewer-1', source: 'hosted', connector: readyExternal, roleKind: 'reviewer', toolProfile: 'readonly', provider, model },
-      ])
-      setSelectedStageNode('commander')
-    } else if (kind === 'hetero') {
-      setName((cur) => (cur && cur !== 'My Team' ? cur : 'Heterogeneous Orchestra'))
-      setMembersDraft([
-        { id: 'worker-agy', source: 'external', connector: 'antigravity', roleKind: 'worker', toolProfile: 'coding', provider, model },
-        { id: 'worker-claude', source: 'external', connector: 'claude', roleKind: 'worker', toolProfile: 'coding', provider, model },
-        { id: 'reviewer-1', source: 'hosted', connector: readyExternal, roleKind: 'reviewer', toolProfile: 'readonly', provider, model },
-      ])
-      setSelectedStageNode('commander')
-    }
-  }
-
   function addMemberDraft(roleKind = 'worker') {
     const prefix = roleKind === 'reviewer' ? 'reviewer' : 'worker'
     const ids = new Set(membersDraft.map((member) => member.id))
     let idx = membersDraft.filter((m) => m.roleKind === roleKind).length + 1
     while (ids.has(`${prefix}-${idx}`)) idx++
-    const defaultConnector = connectors[0]?.id || 'antigravity'
+    const nonWeb = connectors.filter((c) => c.protocol !== 'web' && !String(c.id).startsWith('web-'))
+    const defaultConnector = nonWeb.find((c) => c.probe?.ok)?.id || nonWeb[0]?.id || connectors[0]?.id || 'antigravity'
     const nextIdx = membersDraft.length
     setMembersDraft([
       ...membersDraft,
@@ -536,33 +473,26 @@ export function ConcertoPanel() {
         .map((ref) => savedViews.get(ref) ?? ref)
       const normalizedMembers = membersDraft
         .filter((m) => typeof m.id === 'string' && m.id.trim() !== '')
-        .map(({ provider: workerProvider, model: workerModel, connector, toolProfile, baseUrl, apiKey, ...member }) => ({
+        .map(({ provider: workerProvider, model: workerModel, connector, toolProfile, baseUrl, apiKey, clearApiKey, hasApiKey, apiKeyHint, apiKeyRef, ...member }) => ({
           ...member, id: member.id.trim(),
           ...(member.source === 'hosted'
             ? { provider: workerProvider?.trim() || undefined, model: workerModel?.trim() || undefined, toolProfile }
             : (member.source === 'api'
-              ? { baseUrl: (baseUrl || '').trim(), apiKey: (apiKey || '').trim() || undefined, model: (workerModel || '').trim() }
+              ? {
+                  baseUrl: (baseUrl || '').trim(),
+                  ...(clearApiKey ? { clearApiKey: true } : { apiKey: (apiKey || '').trim() || undefined }),
+                  model: (workerModel || '').trim(),
+                }
               : { connector: (connector || 'antigravity').trim() })),
         }))
-      const commanderConfig = commanderSource === 'api'
-        ? {
-            id: previous?.commander?.id || 'commander',
-            source: 'api',
-            baseUrl: commanderBaseUrl.trim(),
-            apiKey: commanderApiKey.trim() || undefined,
-            model: model.trim(),
-          }
-        : (commanderSource === 'external'
-          ? {
-              id: previous?.commander?.id || 'commander',
-              source: 'external',
-              connector: (commanderConnector || connectors[0]?.id || 'antigravity').trim(),
-            }
-          : {
-              id: 'commander', ...previous?.commander,
-              source: 'hosted',
-              provider: provider.trim() || undefined, model: model.trim() || undefined,
-            })
+      const trimmedCmdPersona = commanderPersona.trim() || undefined
+      const commanderConfig = {
+        id: previous?.commander?.id || 'commander',
+        source: 'hosted',
+        provider: provider.trim() || undefined,
+        model: model.trim() || undefined,
+        ...(trimmedCmdPersona ? { persona: trimmedCmdPersona } : {}),
+      }
       const team = {
         ...previous, id: teamId, name: name.trim(), description: description.trim() || undefined,
         commander: commanderConfig,
@@ -572,7 +502,12 @@ export function ConcertoPanel() {
         verificationCommand: verificationCommand.trim() || undefined,
       }
       const body = await writeTeam('POST', { team, expectedConfigVersion: editing?.configVersion ?? 0 })
-      loadDraft({ team, configVersion: body.configVersion })
+      try {
+        const refreshed = await request(`/teams?${new URLSearchParams({ teamId: body.teamId || teamId })}`)
+        loadDraft(refreshed)
+      } catch {
+        loadDraft({ team, configVersion: body.configVersion })
+      }
       showWriteResult(body, `已保存 ${team.name} v${body.configVersion}`)
       await refresh()
     } catch (error) {
@@ -630,14 +565,6 @@ export function ConcertoPanel() {
         teamSessionId: launched.teamSessionId,
         openTeamTab: true,
       })
-      if (runbookPrompt.trim()) {
-        try {
-          await request('/runs/suggest', {
-            method: 'POST',
-            body: JSON.stringify({ sessionId: launched.sessionId, text: runbookPrompt.trim() }),
-          })
-        } catch { /* best-effort kickoff brief */ }
-      }
       setStatus(opened.navigated
         ? `已打开团队会话 ${launched.sessionId}（工作目录：${launched.cwd || '默认工作区'}）`
         : `团队会话 ${launched.sessionId}（运行 ${launched.teamSessionId}）可从侧栏工作区打开`)
@@ -713,7 +640,7 @@ export function ConcertoPanel() {
     title: editing ? '编辑团队' : '新建团队',
     hint: editing ? `配置版本 v${editing.configVersion} · ${editing.team.id}` : '点击小精灵展开配置，点击「+」添加执行者或审查者。' },
     (() => {
-      const connectorOptions = connectors.length > 0
+      const rawConnectorOptions = connectors.length > 0
         ? connectors
         : [
             { id: 'antigravity', displayName: 'Antigravity (agy)', protocol: 'acp' },
@@ -722,6 +649,7 @@ export function ConcertoPanel() {
             { id: 'gemini', displayName: 'Gemini CLI', protocol: 'acp' },
             { id: 'opencode', displayName: 'OpenCode', protocol: 'acp' },
           ]
+      const connectorOptions = [...rawConnectorOptions].sort((a, b) => (b.probe?.ok ? 1 : 0) - (a.probe?.ok ? 1 : 0))
       const formatConnOption = (c) => {
         const proto = c.protocol && c.protocol !== 'native' ? ` (${c.protocol.toUpperCase()})` : ''
         const badge = c.probe ? (c.probe.ok ? ' · ✓ 已就绪' : ' · ○ 未安装') : ''
@@ -735,14 +663,10 @@ export function ConcertoPanel() {
       const commanderPreview = {
         id: 'commander',
         roleKind: 'commander',
-        source: commanderSource,
-        connector: commanderSource === 'external' ? (commanderConnector || connectorOptions[0]?.id || 'antigravity') : null,
+        source: 'hosted',
+        connector: null,
       }
-      const commanderSub = commanderSource === 'api'
-        ? `API · ${model || '未填模型'}`
-        : (commanderSource === 'external'
-          ? `${connectorOptions.find((c) => c.id === commanderConnector)?.displayName || commanderConnector || '外部 Agent'}${connStatusMark(commanderConnector)}`
-          : (model || provider || 'DSH 托管'))
+      const commanderSub = model || provider || 'DSH 托管'
       const workerEntries = membersDraft.map((m, idx) => ({ m, idx })).filter(({ m }) => m.roleKind !== 'reviewer')
       const reviewerEntries = membersDraft.map((m, idx) => ({ m, idx })).filter(({ m }) => m.roleKind === 'reviewer')
       const selectedMemberIdx = typeof selectedStageNode === 'string' && selectedStageNode.startsWith('member:')
@@ -758,12 +682,6 @@ export function ConcertoPanel() {
       const toggleNode = (key) => setSelectedStageNode((cur) => (cur === key ? null : key))
 
       return h(React.Fragment, null,
-        // 一键预设编排模板条
-        !editing && h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' }, 'data-concerto-stage-templates': 'true' },
-          h('span', { className: 'concerto-field-hint' }, '一键模板：'),
-          h('button', { type: 'button', className: 'concerto-btn', disabled: busy, onClick: () => applyStageTemplate('solo') }, '⚡ 单兵突击（1+1）'),
-          h('button', { type: 'button', className: 'concerto-btn', disabled: busy, onClick: () => applyStageTemplate('duo') }, '🎸 双核开发（1+2+1审）'),
-          h('button', { type: 'button', className: 'concerto-btn', disabled: busy, onClick: () => applyStageTemplate('hetero') }, '🌐 异构联军（Agy + Claude）')),
         h('div', { className: 'concerto-stage', 'data-concerto-orchestra-stage': 'true' },
           // 最顶部：可替换团队名
           h('div', { className: 'concerto-stage-title-wrap' },
@@ -859,7 +777,7 @@ export function ConcertoPanel() {
                   h('span', { className: 'concerto-stage-add-plus', 'aria-hidden': true }, '+'),
                   h('span', null, '添加审查者')))))),
 
-        // 点击小精灵后平滑展开的配置面板：指挥者
+        // 点击小精灵后平滑展开的配置面板：指挥者（统一使用 DSH 托管，与原生聊天框无缝一体）
         selectedStageNode === 'commander' && h('div', { key: 'insp-commander', className: 'concerto-stage-inspector' },
           h('div', { className: 'concerto-stage-inspector-head' },
             h('div', { className: 'concerto-stage-inspector-title' },
@@ -868,17 +786,7 @@ export function ConcertoPanel() {
             h('button', { type: 'button', className: 'concerto-btn concerto-btn--ghost concerto-btn--icon', 'aria-label': '收起配置', onClick: () => setSelectedStageNode(null) },
               h(UiIcon, { name: 'close' }))),
           h('div', { className: 'concerto-set-grid' },
-            h(SettingsField, { label: '指挥者来源' },
-              h('select', {
-                disabled: busy,
-                className: 'concerto-input',
-                value: commanderSource,
-                onChange: (e) => setCommanderSource(e.target.value),
-              },
-                h('option', { value: 'hosted' }, 'DSH 托管模型'),
-                h('option', { value: 'api' }, '自定义 API（OpenAI 兼容）'),
-                h('option', { value: 'external' }, '外部 Agent（Connector）'))),
-            commanderSource === 'hosted' && h(ProviderModelFields, {
+            h(ProviderModelFields, {
               disabled: busy,
               providers: llmProviders,
               provider,
@@ -887,36 +795,19 @@ export function ConcertoPanel() {
               modelLabel: '指挥者 model',
               onChangeProvider: setProvider,
               onChangeModel: setModel,
-            }),
-            commanderSource === 'api' && h(ApiEndpointFields, {
+            })),
+          h(SettingsField, { label: '系统提示词（可选）' },
+            h('textarea', {
               disabled: busy,
-              baseUrl: commanderBaseUrl,
-              apiKey: commanderApiKey,
-              model,
-              onChangeBaseUrl: setCommanderBaseUrl,
-              onChangeApiKey: setCommanderApiKey,
-              onChangeModel: setModel,
-            }),
-            commanderSource === 'external' && h(SettingsField, { label: '指挥者 Connector' },
-              (() => {
-                const currentVal = commanderConnector || connectorOptions[0]?.id || 'antigravity'
-                const hasCurrent = connectorOptions.some((c) => c.id === currentVal)
-                return h('select', {
-                  disabled: busy,
-                  className: 'concerto-input concerto-id',
-                  value: currentVal,
-                  onChange: (e) => setCommanderConnector(e.target.value),
-                },
-                  connectorOptions.map((c) => h('option', { key: c.id, value: c.id }, formatConnOption(c))),
-                  !hasCurrent && h('option', { value: currentVal }, `${currentVal} (自定义)`))
-              })())),
+              rows: 3,
+              className: 'concerto-input',
+              value: commanderPersona,
+              placeholder: '留空使用默认指挥者职责，或填写你的自定义协作规程…',
+              onChange: (e) => setCommanderPersona(e.target.value),
+            })),
           h(ConnectionCheck, {
             label: '指挥者',
-            member: commanderSource === 'api'
-              ? { source: 'api', baseUrl: commanderBaseUrl, apiKey: commanderApiKey, model }
-              : (commanderSource === 'external'
-                ? { source: 'external', connector: commanderConnector || connectorOptions[0]?.id || 'antigravity' }
-                : { source: 'hosted', provider, model }),
+            member: { source: 'hosted', provider, model },
             disabled: busy,
           })),
 
@@ -947,10 +838,9 @@ export function ConcertoPanel() {
               h('input', { disabled: busy, className: 'concerto-input concerto-id', value: selectedMember.id, placeholder: 'worker-1', onChange: (e) => updateMemberDraft(selectedMemberIdx, { id: e.target.value }) })),
             h(SettingsField, { label: '来源' },
               h('select', { disabled: busy, className: 'concerto-input', value: selectedMember.source, onChange: (e) => updateMemberDraft(selectedMemberIdx, { source: e.target.value }) },
-                h('option', { value: 'hosted' }, 'DSH Hosted'),
-                h('option', { value: 'api' }, '自定义 API（OpenAI 兼容）'),
-                h('option', { value: 'external' }, 'External Connector'),
-                h('option', { value: 'web' }, 'Web Connector（网页版 Agent）'))),
+                h('option', { value: 'hosted' }, 'DSH 托管模型'),
+                h('option', { value: 'external' }, '本地 CLI Agent（Claude / Codex 等）'),
+                h('option', { value: 'api' }, '自定义 API（OpenAI 兼容）'))),
             h(SettingsField, { label: '角色' },
               h('select', { disabled: busy, className: 'concerto-input', value: selectedMember.roleKind, onChange: (e) => updateMemberDraft(selectedMemberIdx, { roleKind: e.target.value }) },
                 h('option', { value: 'worker' }, '执行者 worker'),
@@ -964,29 +854,35 @@ export function ConcertoPanel() {
               : (selectedMember.source === 'api'
                 ? h(ApiEndpointFields, {
                     disabled: busy,
+                    teamId: editing?.team?.id || '',
+                    memberId: selectedMember.id || '',
                     baseUrl: selectedMember.baseUrl ?? '',
                     apiKey: selectedMember.apiKey ?? '',
+                    hasSavedKey: Boolean(selectedMember.hasApiKey),
+                    apiKeyHint: selectedMember.apiKeyHint ?? '',
+                    clearApiKey: Boolean(selectedMember.clearApiKey),
                     model: selectedMember.model ?? '',
                     onChangeBaseUrl: (val) => updateMemberDraft(selectedMemberIdx, { baseUrl: val }),
-                    onChangeApiKey: (val) => updateMemberDraft(selectedMemberIdx, { apiKey: val }),
+                    onChangeApiKey: (val) => updateMemberDraft(selectedMemberIdx, { apiKey: val, ...(val ? { clearApiKey: false } : {}) }),
+                    onToggleClearApiKey: (checked) => updateMemberDraft(selectedMemberIdx, { clearApiKey: checked, ...(checked ? { apiKey: '' } : {}) }),
                     onChangeModel: (val) => updateMemberDraft(selectedMemberIdx, { model: val }),
                   })
                 : h(SettingsField, { label: 'Connector' },
                     (() => {
-                      const filtered = selectedMember.source === 'web'
-                        ? connectorOptions.filter((c) => c.protocol === 'web' || String(c.id).startsWith('web-'))
-                        : connectorOptions.filter((c) => c.protocol !== 'web' && !String(c.id).startsWith('web-'))
-                      const list = filtered.length > 0 ? filtered : connectorOptions
-                      const currentVal = selectedMember.connector || list[0]?.id || (selectedMember.source === 'web' ? 'web-chatgpt' : 'antigravity')
+                      const list = connectorOptions
+                      const currentVal = selectedMember.connector || list[0]?.id || 'claude'
                       const hasCurrent = list.some((c) => c.id === currentVal)
-                      return h('select', {
-                        disabled: busy,
-                        className: 'concerto-input concerto-id',
-                        value: currentVal,
-                        onChange: (e) => updateMemberDraft(selectedMemberIdx, { connector: e.target.value }),
-                      },
-                        list.map((c) => h('option', { key: c.id, value: c.id }, formatConnOption(c))),
-                        !hasCurrent && h('option', { value: currentVal }, `${currentVal} (自定义)`))
+                      const activeConn = list.find((c) => c.id === currentVal)
+                      return h(React.Fragment, null,
+                        h('select', {
+                          disabled: busy,
+                          className: 'concerto-input concerto-id',
+                          value: currentVal,
+                          onChange: (e) => updateMemberDraft(selectedMemberIdx, { connector: e.target.value }),
+                        },
+                          list.map((c) => h('option', { key: c.id, value: c.id }, formatConnOption(c))),
+                          !hasCurrent && h('option', { value: currentVal }, `${currentVal} (自定义)`)),
+                        h(ConnectorInstallAction, { connector: activeConn, disabled: busy }))
                     })())),
             selectedMember.source === 'hosted' && h(ProviderModelFields, {
               disabled: busy,
@@ -1021,7 +917,14 @@ export function ConcertoPanel() {
             member: selectedMember.source === 'hosted'
               ? { source: 'hosted', provider: selectedMember.provider ?? '', model: selectedMember.model ?? '' }
               : (selectedMember.source === 'api'
-                ? { source: 'api', baseUrl: selectedMember.baseUrl ?? '', apiKey: selectedMember.apiKey ?? '', model: selectedMember.model ?? '' }
+                ? {
+                    source: 'api',
+                    id: selectedMember.id || '',
+                    teamId: editing?.team?.id || '',
+                    baseUrl: selectedMember.baseUrl ?? '',
+                    apiKey: selectedMember.clearApiKey ? '' : (selectedMember.apiKey ?? ''),
+                    model: selectedMember.model ?? '',
+                  }
                 : { source: selectedMember.source, connector: selectedMember.connector || connectorOptions[0]?.id || 'antigravity' }),
           })),
 
@@ -1057,42 +960,6 @@ export function ConcertoPanel() {
   h(SettingsSection, { title: '已保存的团队', count: teams.length },
     h(SettingsField, { label: '桌面启动目录', hint: '续开一轮时留空沿用项目最近目录。' },
       h('input', { className: 'concerto-input', value: launchCwd, onChange: (e) => setLaunchCwd(e.target.value), placeholder: '例如 D:\\projects\\my-app' })),
-    h('details', { className: 'concerto-set-fold', 'data-concerto-quick-runbooks': 'true' },
-      h('summary', null, `⚡ 快捷任务指令模板（Runbooks）${runbookPrompt.trim() ? ' · 已选定开场指令' : ''}`),
-      h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 } },
-        h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
-          [...BUILTIN_RUNBOOKS, ...customRunbooks].map((rb) => h('button', {
-            key: rb.id,
-            type: 'button',
-            className: runbookPrompt === rb.prompt ? 'concerto-btn concerto-btn--primary' : 'concerto-btn',
-            onClick: () => setRunbookPrompt(runbookPrompt === rb.prompt ? '' : rb.prompt),
-          }, rb.label))),
-        h('textarea', {
-          className: 'concerto-input',
-          rows: 2,
-          value: runbookPrompt,
-          placeholder: '可选：选择上方模板或手写开场指令，点击「启动新项目」后自动送达指挥者…',
-          onChange: (e) => setRunbookPrompt(e.target.value),
-        }),
-        h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' } },
-          h('input', {
-            className: 'concerto-input',
-            style: { flex: 1, minWidth: 140 },
-            value: newRunbookLabel,
-            placeholder: '保存当前指令为自定义模板名称…',
-            onChange: (e) => setNewRunbookLabel(e.target.value),
-          }),
-          h('button', {
-            type: 'button',
-            className: 'concerto-btn',
-            disabled: !newRunbookLabel.trim() || !runbookPrompt.trim(),
-            onClick: () => {
-              const next = [...customRunbooks, { id: `rb-${Date.now().toString(36)}`, label: `📌 ${newRunbookLabel.trim()}`, prompt: runbookPrompt.trim() }]
-              setCustomRunbooks(next)
-              setNewRunbookLabel('')
-              try { localStorage.setItem(RUNBOOK_STORAGE_KEY, JSON.stringify(next)) } catch { /* ignore */ }
-            },
-          }, '保存模板')))),
     projects.length > 0 && h('div', { className: 'concerto-set-actions' },
       h(SettingsField, { label: '继续已有项目' },
         h('select', {
@@ -1174,13 +1041,60 @@ export function ConcertoPanel() {
       quarantinedUnknowns.map(recoveryRow))))
 }
 
+const API_ENDPOINT_PRESETS = [
+  { label: 'Gemini', baseUrl: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-2.5-pro' },
+  { label: 'DeepSeek', baseUrl: 'https://api.deepseek.com/v1', model: 'deepseek-chat' },
+  { label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', model: 'gpt-4o' },
+  { label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1', model: '' },
+  { label: 'Ollama', baseUrl: 'http://127.0.0.1:11434/v1', model: '' },
+]
+
+function connectorInstallCommand(id) {
+  const isWin = typeof navigator !== 'undefined' && /Win/i.test(navigator.platform || navigator.userAgent || '')
+  const map = {
+    antigravity: isWin ? 'irm https://antigravity.google/cli/install.ps1 | iex' : 'curl -fsSL https://antigravity.google/cli/install.sh | sh',
+    claude: 'npm i -g @anthropic-ai/claude-code',
+    codex: 'npm i -g @openai/codex',
+    gemini: 'npm i -g @google/gemini-cli',
+    opencode: 'npm i -g opencode-ai',
+  }
+  return map[id] || ''
+}
+
+function ConnectorInstallAction({ connector, disabled = false }) {
+  const [copied, setCopied] = React.useState(false)
+  const cmd = connector && connector.probe?.ok === false ? connectorInstallCommand(connector.id) : ''
+  if (!cmd) return null
+  async function copyCmd() {
+    try {
+      await navigator.clipboard?.writeText?.(cmd)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2500)
+    } catch { /* ignore */ }
+  }
+  return h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, marginTop: 4, flexWrap: 'wrap' } },
+    h('button', {
+      type: 'button',
+      className: 'concerto-chip',
+      disabled,
+      title: cmd,
+      onClick: copyCmd,
+    }, copied ? '✓ 已复制，终端安装后重启 DSH' : '📋 复制安装命令'))
+}
+
 function ApiEndpointFields({
   disabled = false,
+  teamId = '',
+  memberId = '',
   baseUrl = '',
   apiKey = '',
+  hasSavedKey = false,
+  apiKeyHint = '',
+  clearApiKey = false,
   model = '',
   onChangeBaseUrl,
   onChangeApiKey,
+  onToggleClearApiKey,
   onChangeModel,
 }) {
   const listId = React.useId()
@@ -1195,7 +1109,11 @@ function ApiEndpointFields({
     try {
       const res = await request('/api/models', {
         method: 'POST',
-        body: JSON.stringify({ baseUrl: baseUrl.trim(), apiKey: apiKey.trim() }),
+        body: JSON.stringify({
+          baseUrl: baseUrl.trim(),
+          apiKey: clearApiKey ? '' : apiKey.trim(),
+          ...(teamId && memberId && !clearApiKey ? { teamId, memberId } : {}),
+        }),
       })
       const list = Array.isArray(res?.models) ? res.models : []
       setModels(list)
@@ -1208,6 +1126,10 @@ function ApiEndpointFields({
     }
   }
 
+  const keyPlaceholder = hasSavedKey && !clearApiKey && !apiKey
+    ? `已保存密钥（${apiKeyHint || '••••'}），留空保持不变，或输入新 Key / env:VAR_NAME`
+    : 'sk-... 或 env:OPENAI_API_KEY（本地 Ollama 可留空）'
+
   return h(React.Fragment, null,
     h(SettingsField, { label: 'API Base URL' },
       h('input', {
@@ -1216,16 +1138,35 @@ function ApiEndpointFields({
         value: baseUrl,
         placeholder: 'https://api.deepseek.com/v1',
         onChange: (e) => onChangeBaseUrl?.(e.target.value),
-      })),
+      }),
+      h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 4 } },
+        API_ENDPOINT_PRESETS.map((preset) => h('button', {
+          key: preset.label,
+          type: 'button',
+          className: 'concerto-chip',
+          disabled,
+          onClick: () => {
+            onChangeBaseUrl?.(preset.baseUrl)
+            if (preset.model && !model.trim()) onChangeModel?.(preset.model)
+          },
+        }, preset.label)))),
     h(SettingsField, { label: 'API Key' },
       h('input', {
-        type: 'password',
+        type: /^env:/i.test(apiKey) ? 'text' : 'password',
         disabled,
         className: 'concerto-input concerto-id',
         value: apiKey,
-        placeholder: 'sk-...（本地 Ollama 可留空）',
+        placeholder: keyPlaceholder,
         onChange: (e) => onChangeApiKey?.(e.target.value),
-      })),
+      }),
+      hasSavedKey && !apiKey && onToggleClearApiKey && h('label', { className: 'concerto-set-check', style: { marginTop: 4 } },
+        h('input', {
+          type: 'checkbox',
+          disabled,
+          checked: clearApiKey,
+          onChange: (e) => onToggleClearApiKey(e.target.checked),
+        }),
+        h('span', null, '保存时清除已保存密钥'))),
     h(SettingsField, { label: 'Model', hint: hint || undefined },
       h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
         h('input', {

@@ -21,6 +21,7 @@ const ROLES = Object.freeze({
   get_team_status: ['commander'],
   submit_decision: ['commander'],
   dispatch_task: ['commander'],
+  dispatch_tasks_batch: ['commander'],
   dispatch_review: ['commander'],
   search_project_context: ['commander', 'worker', 'reviewer'],
   search_experience: ['commander', 'worker', 'reviewer'],
@@ -224,6 +225,69 @@ export function buildToolDefinitions(runtime, deps = {}) {
           callId: exec?.callId ?? null,
           hostSessionId: scope.sessionId,
         })
+      },
+    },
+    {
+      name: 'dispatch_tasks_batch',
+      roles: ROLES.dispatch_tasks_batch,
+      description: 'Commander only: dispatch 1 to 8 independent pending tasks in parallel in a single round. Concurrent write tasks in a Git repo automatically use isolated worktrees; dependent tasks with completed upstream worktrees automatically stack on top of the upstream commit.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['dispatches'],
+        properties: {
+          dispatches: {
+            type: 'array',
+            minItems: 1,
+            maxItems: 8,
+            description: 'Parallel dispatch requests to execute together.',
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['taskId', 'commandId'],
+              properties: {
+                taskId: { type: 'string', description: 'Pending task id.' },
+                commandId: { type: 'string', description: 'Unique idempotency key for this task dispatch.' },
+                memberId: { type: 'string', description: 'Target worker memberId.' },
+                cwd: { type: 'string' },
+                sandbox: { type: 'string' },
+                approvals: { type: 'string' },
+                worktreeMode: { type: 'string', enum: ['auto', 'worktree', 'isolated_clean', 'shared'] },
+                skillRefs: { type: 'array', items: SKILL_REF_ITEM_SCHEMA },
+                taskContext: { type: 'string' },
+              },
+            },
+          },
+        },
+      },
+      run: async (args, exec, scope) => {
+        if (typeof deps.dispatchTask !== 'function') {
+          return { ok: false, code: 'unavailable', detail: 'dispatch_tasks_batch host service unavailable' }
+        }
+        const caller = {
+          kind: 'model',
+          actorId: scope.memberId || 'commander',
+          roleKind: scope.roleKind,
+          callId: exec?.callId ?? null,
+          hostSessionId: scope.sessionId,
+        }
+        if (typeof deps.dispatchTasksBatch === 'function') {
+          return await deps.dispatchTasksBatch({ sessionId: scope.sessionId, dispatches: args.dispatches }, caller)
+        }
+        const results = await Promise.all((args.dispatches ?? []).map(async (item) => {
+          const out = await deps.dispatchTask({
+            sessionId: scope.sessionId,
+            ...item,
+          }, caller)
+          return { taskId: item.taskId, memberId: item.memberId ?? out?.memberId ?? null, ...out }
+        }))
+        const dispatchedCount = results.filter((r) => r?.ok).length
+        return {
+          ok: dispatchedCount > 0,
+          dispatchedCount,
+          failedCount: results.length - dispatchedCount,
+          results,
+        }
       },
     },
     {
@@ -726,7 +790,7 @@ export async function executeMemberToolCall(runtime, scope, toolName, rawArgs = 
   return await def.run(args, null, scope)
 }
 
-export function registerConcertoTools(ctx, runtime, { scopeOf, submitDecision, dispatchTask, dispatchReview, inspectTeamCapabilities, inspectMemberCapability, offerProjectSkill, requestReviewExemption, askQuestion, askMemberQuestionUser } = {}) {
+export function registerConcertoTools(ctx, runtime, { scopeOf, submitDecision, dispatchTask, dispatchTasksBatch, dispatchReview, inspectTeamCapabilities, inspectMemberCapability, offerProjectSkill, requestReviewExemption, askQuestion, askMemberQuestionUser } = {}) {
   const scopeFor = (activation, note = true) => {
     const session = activation?.agent?.session
     const scope = typeof scopeOf === 'function' ? scopeOf(session) : null
@@ -744,6 +808,7 @@ export function registerConcertoTools(ctx, runtime, { scopeOf, submitDecision, d
   const definitions = buildToolDefinitions(runtime, {
     submitDecision,
     dispatchTask,
+    dispatchTasksBatch,
     dispatchReview,
     inspectTeamCapabilities,
     inspectMemberCapability,

@@ -88,12 +88,15 @@ export function registerConcertoRoutes(webServer, base, deps) {
     if (member.source === 'api') {
       const baseUrl = typeof member.baseUrl === 'string' ? member.baseUrl.trim() : ''
       const apiKey = typeof member.apiKey === 'string' ? member.apiKey.trim() : ''
+      const apiKeyRef = typeof member.apiKeyRef === 'string' ? member.apiKeyRef.trim() : ''
       const model = typeof member.model === 'string' ? member.model.trim() : ''
+      const teamId = typeof member.teamId === 'string' ? member.teamId.trim() : (typeof body?.teamId === 'string' ? body.teamId.trim() : '')
+      const memberId = typeof member.id === 'string' ? member.id.trim() : (typeof member.memberId === 'string' ? member.memberId.trim() : '')
       if (!baseUrl || !model) return sendJson(res, 200, { state: 'unreachable', reason: 'api_config_missing', checked: ['config'] })
       if (typeof deps.checkApiConnection !== 'function') {
         return sendJson(res, 200, { state: 'unknown', reason: 'api_check_unavailable', checked: ['config'] })
       }
-      return sendJson(res, 200, await deps.checkApiConnection({ baseUrl, apiKey, model }))
+      return sendJson(res, 200, await deps.checkApiConnection({ baseUrl, apiKey, apiKeyRef, model, teamId, memberId }))
     }
     if (!['external', 'web'].includes(member.source)) return replyError(res, 400, 'invalid', 'unknown member.source')
     const connector = typeof member.connector === 'string' ? member.connector.trim() : ''
@@ -144,17 +147,6 @@ export function registerConcertoRoutes(webServer, base, deps) {
 
     const out = await reload(expectedHash)
     return sendJson(res, out.status, out.body)
-  })
-
-  // 非 Hosted 指挥者（自定义 API / 外部 Agent）指令入口
-  add(`${base}/commander/prompt`, async (req, res) => {
-    if (!sameOrigin(req)) return replyError(res, 401, 'unauthorized')
-    if ((req.method || 'GET').toUpperCase() !== 'POST') return replyError(res, 405, 'invalid', 'method not allowed')
-    if (typeof deps.commanderPrompt !== 'function') return replyError(res, 503, 'host_unavailable', 'commander prompt unavailable')
-    let body
-    try { body = await readJsonBody(req) } catch (err) { return replyError(res, 400, 'invalid', String(err && err.message ? err.message : err)) }
-    const out = await deps.commanderPrompt(body)
-    return out?.ok ? sendJson(res, 200, out) : replyError(res, statusForError(out?.code), out?.code || 'invalid', out?.detail)
   })
 
   // 自定义 OpenAI 兼容 API 模型列表拉取
@@ -268,29 +260,31 @@ export function registerConcertoRoutes(webServer, base, deps) {
     if (req.method !== 'POST') return replyError(res, 405, 'invalid')
     let body
     try { body = await readJsonBody(req) } catch (error) { return replyError(res, 400, 'invalid', error.message) }
-    const out = deps.tasks.unblock(body)
+    // 解除阻塞会触发自动接力/唤醒指挥者，必须等真实结果再回 ack，避免前端回执与事实脱节。
+    const out = await deps.tasks.unblock(body)
     return sendJson(res, out.ok ? 200 : statusForError(out.code), out)
   })
 
-  // 异构双解赛马（A/B Compare）：临时对单个任务发起双成员并行对比，并一键采纳胜者
-  add(`${base}/tasks/race`, async (req, res) => {
+  // 双通道「随时插话」：能直达成员就直达，能续跑就排队，做不到才转交指挥者（响应里 delivery 如实说明）
+  add(`${base}/tasks/steer`, async (req, res) => {
     if (!sameOrigin(req)) return replyError(res, 401, 'unauthorized')
-    if (req.method !== 'POST') return replyError(res, 405, 'invalid')
-    if (typeof deps.tasks?.race !== 'function') return replyError(res, 503, 'host_unavailable', 'task race unavailable')
+    if (req.method !== 'POST') return replyError(res, 405, 'invalid', 'method not allowed')
+    if (typeof deps.tasks?.steer !== 'function') return replyError(res, 503, 'host_unavailable', 'task steer unavailable')
     let body
     try { body = await readJsonBody(req) } catch (error) { return replyError(res, 400, 'invalid', error.message) }
-    const out = await deps.tasks.race(body)
+    const out = await deps.tasks.steer(body)
     return sendJson(res, out?.ok ? 200 : statusForError(out?.code), out)
   })
 
-  add(`${base}/tasks/race/pick`, async (req, res) => {
+  // 异构多 Agent 换人接力（Failover）：自动打包上次报错日志与 Diff 转派给另一位成员
+  add(`${base}/tasks/failover`, async (req, res) => {
     if (!sameOrigin(req)) return replyError(res, 401, 'unauthorized')
     if (req.method !== 'POST') return replyError(res, 405, 'invalid')
-    if (typeof deps.tasks?.pickRaceWinner !== 'function') return replyError(res, 503, 'host_unavailable', 'task race pick unavailable')
+    if (typeof deps.tasks?.failover !== 'function') return replyError(res, 503, 'host_unavailable', 'task failover unavailable')
     let body
     try { body = await readJsonBody(req) } catch (error) { return replyError(res, 400, 'invalid', error.message) }
-    const out = await deps.tasks.pickRaceWinner(body)
-    return sendJson(res, out?.ok ? 200 : statusForError(out?.code), out)
+    const out = await deps.tasks.failover(body)
+    return sendJson(res, out?.ok ? 202 : statusForError(out?.code), out)
   })
 
   add(`${base}/tasks/review`, async (req, res) => {
@@ -307,7 +301,7 @@ export function registerConcertoRoutes(webServer, base, deps) {
     if (req.method !== 'POST') return replyError(res, 405, 'invalid')
     let body
     try { body = await readJsonBody(req) } catch (error) { return replyError(res, 400, 'invalid', error.message) }
-    const out = deps.tasks.reviewFeedback(body)
+    const out = await deps.tasks.reviewFeedback(body)
     return sendJson(res, out.ok ? 200 : statusForError(out.code), out)
   })
 
@@ -355,7 +349,7 @@ export function registerConcertoRoutes(webServer, base, deps) {
     if (req.method !== 'POST') return replyError(res, 405, 'invalid', 'method not allowed')
     let body
     try { body = await readJsonBody(req) } catch (error) { return replyError(res, 400, 'invalid', error.message) }
-    const out = deps.haltRun(body)
+    const out = await deps.haltRun(body)
     return sendJson(res, out.ok ? 200 : statusForError(out.code), out)
   })
 
@@ -497,7 +491,7 @@ export function registerConcertoRoutes(webServer, base, deps) {
       if (typeof deps.worktree?.[fnName] !== 'function') return replyError(res, 503, 'host_unavailable', 'worktree service unavailable')
       let body
       try { body = await readJsonBody(req) } catch (err) { return replyError(res, 400, 'invalid', String(err && err.message ? err.message : err)) }
-      const out = deps.worktree[fnName](body)
+      const out = await deps.worktree[fnName](body)
       return out?.ok ? sendJson(res, 200, out) : replyError(res, statusForError(out?.code), out?.code || 'invalid', out?.detail)
     })
   }
@@ -554,7 +548,18 @@ export function registerConcertoRoutes(webServer, base, deps) {
             executionId: ev.executionId ?? null,
             taskId: ev.taskId ?? null,
             memberId: ev.memberId ?? '',
-            text: ev.text ?? '',
+            ...(ev.text ? { text: ev.text } : {}),
+            ...(ev.command ? { command: ev.command } : {}),
+            ...(Array.isArray(ev.files) && ev.files.length > 0 ? { files: ev.files } : {}),
+            recordedAt: ev.recordedAt ?? null,
+          })}\n\n`)
+          return
+        }
+        if (ev.type === 'commander.activity') {
+          res.write(`event: commander\ndata: ${JSON.stringify({
+            phase: ev.phase ?? 'thinking',
+            summary: ev.summary ?? '',
+            tool: ev.tool ?? '',
             recordedAt: ev.recordedAt ?? null,
           })}\n\n`)
           return
@@ -664,7 +669,7 @@ export function registerConcertoRoutes(webServer, base, deps) {
       if (req.method !== 'POST') return replyError(res, 405, 'invalid')
       let body
       try { body = await readJsonBody(req) } catch (error) { return replyError(res, 400, 'invalid', error.message) }
-      const out = deps.editAcceptanceChecklist(body)
+      const out = await deps.editAcceptanceChecklist(body)
       return sendJson(res, out.ok ? 200 : statusForError(out.code), out)
     })
   }

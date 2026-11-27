@@ -18,16 +18,25 @@ export const TEAM_TOOLS = [
   'get_team_status',
   'submit_decision',
   'dispatch_task',
+  'dispatch_tasks_batch',
   'dispatch_review',
+  'search_project_context',
+  'search_experience',
+  'record_experience',
   'list_skills',
   'read_skill',
   'publish_project_skill',
+  'offer_project_skill',
   'manage_member_duties',
   'read_project_skill',
   'get_task',
+  'ask_task_question',
+  'request_review_exemption',
+  'ask_member_question_user',
   'report_progress',
   'submit_result',
   'submit_review',
+  'manage_review_feedback',
   'publish_view_object',
   'patch_view_object',
   'list_view_objects',
@@ -134,6 +143,8 @@ export const EVENT_LABEL = {
   'task.blocked': '任务阻塞',
   'task.cancelled': '任务取消',
   'task.unblocked': '任务解除阻塞',
+  'task.steered': '💬 中途插话',
+  'task.steer_delivered': '✓ 成员已收到插话',
   'worktree.prepared': '已创建隔离 Worktree',
   'worktree.dirty_detected': '检测到未提交工作区变更',
   'worktree.fallback_shared': '回退共享目录执行',
@@ -147,8 +158,6 @@ export const EVENT_LABEL = {
   'skill.delivered': '派发冻结方法',
   'user.suggestion': '用户中途建议',
   'task.auto_cascaded': '⚡ 自动瀑布接力',
-  'race.started': '🏁 启动双解赛马',
-  'race.winner_selected': '🏆 采纳赛马胜者',
   'verification.passed': '✅ 验证门禁通过',
   'verification.failed': '❌ 验证门禁未通过',
   'memory.updated': '🧠 团队记忆已更新',
@@ -905,6 +914,7 @@ export function readHostChatMessages(sessionId) {
 
 const sessionReaders = new Map()
 export const streamListenersBySession = new Map()
+export const commanderListenersBySession = new Map()
 
 export function subscribeExecutionStream(sessionId, listener) {
   if (!sessionId || typeof listener !== 'function') return () => {}
@@ -917,6 +927,20 @@ export function subscribeExecutionStream(sessionId, listener) {
   return () => {
     set.delete(listener)
     if (set.size === 0) streamListenersBySession.delete(sessionId)
+  }
+}
+
+export function subscribeCommanderActivity(sessionId, listener) {
+  if (!sessionId || typeof listener !== 'function') return () => {}
+  let set = commanderListenersBySession.get(sessionId)
+  if (!set) {
+    set = new Set()
+    commanderListenersBySession.set(sessionId, set)
+  }
+  set.add(listener)
+  return () => {
+    set.delete(listener)
+    if (set.size === 0) commanderListenersBySession.delete(sessionId)
   }
 }
 
@@ -975,6 +999,17 @@ function sessionReader(sessionId) {
         eventSource.addEventListener('stream', (ev) => {
           sseConnected = true
           const set = streamListenersBySession.get(sessionId)
+          if (!set || set.size === 0) return
+          try {
+            const payload = JSON.parse(ev.data || '{}')
+            for (const fn of set) {
+              try { fn(payload) } catch { /* ignore */ }
+            }
+          } catch { /* ignore */ }
+        })
+        eventSource.addEventListener('commander', (ev) => {
+          sseConnected = true
+          const set = commanderListenersBySession.get(sessionId)
           if (!set || set.size === 0) return
           try {
             const payload = JSON.parse(ev.data || '{}')

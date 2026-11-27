@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import os from 'node:os'
 import readline from 'node:readline'
@@ -10,7 +10,6 @@ import { startExecutionMcpBridge, MCP_STDIO_PROXY_PATH } from '../packages/dsh-c
 import { createAcpAdapter } from '../packages/dsh-concerto/lib/connector/acp-adapter.mjs'
 import { createClaudeAdapter } from '../packages/dsh-concerto/lib/connector/claude-adapter.mjs'
 import { createCliAdapter, parseCommandLine } from '../packages/dsh-concerto/lib/connector/cli-adapter.mjs'
-import { createWebAdapter } from '../packages/dsh-concerto/lib/connector/web-adapter.mjs'
 import { checkApiEndpoint, runApiCommanderTurn } from '../packages/dsh-concerto/lib/connector/commander-runner.mjs'
 import { createTeamRuntime } from '../packages/dsh-concerto/lib/team_runtime.mjs'
 import { createTaskRunner } from '../packages/dsh-concerto/lib/runner.mjs'
@@ -21,6 +20,7 @@ import { buildCloseoutReport } from '../packages/dsh-concerto/lib/domain/closeou
 import { execFileSync } from 'node:child_process'
 import http from 'node:http'
 import { apply } from '../packages/dsh-concerto/lib/index.js'
+import { executeMemberToolCall } from '../packages/dsh-concerto/lib/tools.mjs'
 
 test('MCP bridge + stdio proxy exposes execution-scoped Concerto tools and enforces bearer auth', async (t) => {
   const calls = []
@@ -356,7 +356,7 @@ test('Host registers Antigravity, Claude, Codex, Gemini, and OpenCode connectors
   await routes.get('/concerto/connectors')(reqStream, { writeHead(s) { status = s }, end(txt) { body = JSON.parse(txt) } })
   assert.equal(status, 200)
   const ids = body.connectors.map((c) => c.id)
-  assert.deepEqual(ids, ['antigravity', 'claude', 'codex', 'gemini', 'opencode', 'web-chatgpt', 'web-claude', 'web-gemini'])
+  assert.deepEqual(ids, ['antigravity', 'claude', 'codex', 'gemini', 'opencode'])
   const agy = body.connectors.find((c) => c.id === 'antigravity')
   assert.equal(agy.protocol, 'acp')
   assert.equal(agy.capabilities.dynamicTools, true)
@@ -604,30 +604,11 @@ test('Commander supports DSH LLM catalog dropdown, Custom API (OpenAI-compatible
   assert.equal(cat.providers[0].models[0].id, 'deepseek-v4.1-flash')
 })
 
-test('Live user suggestion, real /concerto/snapshot, API Worker execution, and Web Connector handoff', async (t) => {
+test('Live user suggestion, real /concerto/snapshot, and API Worker execution', async (t) => {
   const root = mkdtempSync(join(os.tmpdir(), 'concerto-sec1-all-'))
   t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
 
-  // 1. Web Connector handoff (without opening real browser)
-  const web = createWebAdapter({ id: 'web-chatgpt', displayName: 'ChatGPT 网页端', url: 'https://chatgpt.com', openBrowser: false })
-  assert.equal((await web.probe()).ok, true)
-  const webEvents = []
-  let webHandle
-  webHandle = web.start({
-    prompt: 'Summarize README',
-    onEvent: (ev) => {
-      webEvents.push(ev)
-      if (ev.type === 'question.requested') {
-        webHandle.respond(ev.requestId, { answers: { web_reply: { answers: ['Web agent reply summary'] } } })
-      }
-    },
-  })
-  const webOut = await webHandle.completion
-  assert.equal(webOut.ok, true)
-  assert.equal(webOut.text, 'Web agent reply summary')
-  assert.ok(webEvents.some((e) => e.type === 'output.message' && e.text === 'Web agent reply summary'))
-
-  // 2. API Worker execution via runner.dispatch
+  // 1. API Worker execution via runner.dispatch
   let workerTurn = 0
   const apiServer = http.createServer((req, res) => {
     let body = ''
@@ -850,12 +831,21 @@ test('Custom API model auto-fetch, workspace file preview with traversal guard, 
   const okPrev = await req('POST', '/concerto/files/preview', { sessionId: 's-spec', path: 'deliverable.txt' })
   assert.equal(okPrev.status, 200, JSON.stringify(okPrev.value))
   assert.match(okPrev.value.content, /hello preview world/)
+  assert.equal(okPrev.value.truncated, false)
+
+  // Large file (>48 KiB) uses bounded read and reports exact sizeBytes + truncated: true
+  writeFileSync(join(workDir, 'large.log'), 'A'.repeat(80 * 1024))
+  const largePrev = await req('POST', '/concerto/files/preview', { sessionId: 's-spec', path: 'large.log' })
+  assert.equal(largePrev.status, 200, JSON.stringify(largePrev.value))
+  assert.equal(largePrev.value.sizeBytes, 80 * 1024)
+  assert.equal(largePrev.value.truncated, true)
+  assert.equal(Buffer.byteLength(largePrev.value.content, 'utf8'), 48 * 1024)
 
   const badPrev = await req('POST', '/concerto/files/preview', { sessionId: 's-spec', path: '../secret.txt' })
   assert.equal(badPrev.status, 404)
 })
 
-test('Auto-Cascade DAG finds ready downstream tasks and A/B Compare Race creates pair, picks winner, and cancels loser', async () => {
+test('Auto-Cascade DAG finds ready downstream tasks when dependencies complete', async () => {
   const rt = createTeamRuntime()
   rt.bindSession('cmd-dag', 'run-dag', {
     teamId: 't-dag',
@@ -888,37 +878,6 @@ test('Auto-Cascade DAG finds ready downstream tasks and A/B Compare Race creates
   assert.equal(ready.length, 1)
   assert.equal(ready[0].taskId, 'task-2')
   assert.deepEqual(ready[0].dependsOn, ['task-1'])
-
-  // Launch A/B Compare Race on task-2 between w-agy and w-claude
-  const race = rt.createRacePair('run-dag', {
-    sourceTaskId: 'task-2',
-    memberA: 'w-agy',
-    memberB: 'w-claude',
-    commandId: 'race-cmd-1',
-  })
-  assert.equal(race.ok, true, JSON.stringify(race))
-  assert.equal(race.taskA.memberId, 'w-agy')
-  assert.equal(race.taskB.memberId, 'w-claude')
-  assert.equal(race.taskA.raceGroup.label, 'A')
-  assert.equal(race.taskB.raceGroup.label, 'B')
-
-  // Both candidates submit results
-  rt.submitResult({ taskId: race.taskA.taskId, summary: 'Antigravity solution A', checksPassed: true }, 'run-dag')
-  rt.submitResult({ taskId: race.taskB.taskId, summary: 'Claude solution B', checksPassed: true }, 'run-dag')
-
-  // Pick Scheme B as winner -> parent task-2 completes with B's result, Scheme A is discarded/cancelled
-  const picked = rt.resolveRaceWinner('run-dag', {
-    raceId: race.raceId,
-    winnerTaskId: race.taskB.taskId,
-    commandId: 'race-pick-1',
-  })
-  assert.equal(picked.ok, true, JSON.stringify(picked))
-  assert.equal(picked.winnerMemberId, 'w-claude')
-  const parentAfter = rt.getTask({ taskId: 'task-2' }, 'run-dag').task
-  assert.equal(parentAfter.state, 'completed')
-  assert.equal(parentAfter.result.summary, 'Claude solution B')
-  assert.equal(parentAfter.raceGroup.status, 'resolved')
-  assert.equal(rt.getTask({ taskId: race.taskA.taskId }, 'run-dag').task.raceGroup.status, 'discarded')
 })
 
 test('Verification Gate executes real command, records pass/fail events, and Closeout Report builds Markdown summary', async (t) => {
@@ -935,6 +894,15 @@ test('Verification Gate executes real command, records pass/fail events, and Clo
   assert.equal(failRes.ok, false)
   assert.equal(failRes.exitCode, 2)
   assert.match(failRes.output, /TS2322 type mismatch/)
+
+  const timeoutRes = await runVerificationCommand({
+    command: 'node -e "setTimeout(() => {}, 10000)"',
+    cwd: dir,
+    timeoutMs: 1000,
+  })
+  assert.equal(timeoutRes.ok, false)
+  assert.equal(timeoutRes.timedOut, true)
+  assert.match(timeoutRes.output, /超时/)
 
   // 2. Team preset validation for verificationCommand
   const validTeam = presetRowFromTeam({
@@ -1064,8 +1032,10 @@ test('Live stream buffer, RunMetrics radar, Approval Rules whitelist, and Batch 
   await new Promise((r) => setTimeout(r, 15))
   unsub()
 
-  assert.equal(streamEvents.length, 1)
+  assert.equal(streamEvents.length, 3)
   assert.equal(streamEvents[0].executionId, started.executionId)
+  assert.equal(streamEvents[1].command?.command, 'npm test')
+  assert.deepEqual(streamEvents[2].files, ['src/app.js'])
   const streamRes = rt.getExecutionStream('run-deep', started.executionId)
   assert.equal(streamRes.ok, true)
   assert.match(streamRes.stream.text, /Compiling module/)
@@ -1084,6 +1054,20 @@ test('Live stream buffer, RunMetrics radar, Approval Rules whitelist, and Batch 
   assert.equal(rt.matchAutoApproval('run-deep', { payload: { command: 'cargo check --all' } }).matched, true)
   assert.equal(rt.matchAutoApproval('run-deep', { payload: { command: 'rm -rf ./dist' } }).matched, false)
   assert.equal(rt.matchAutoApproval('run-deep', { payload: { command: 'git status && rm -rf /' } }).matched, false)
+  // Whitelist & readonly bypass hardening: shell chaining, redirection, subshell, newlines, mutating flags
+  assert.equal(rt.matchAutoApproval('run-deep', { payload: { command: 'cargo check && rm -rf /' } }).matched, false)
+  assert.equal(rt.matchAutoApproval('run-deep', { payload: { command: 'cargo check; echo pwn' } }).matched, false)
+  assert.equal(rt.matchAutoApproval('run-deep', { payload: { command: 'cargo check | sh' } }).matched, false)
+  assert.equal(rt.matchAutoApproval('run-deep', { payload: { command: 'cargo check $(whoami)' } }).matched, false)
+  assert.equal(rt.matchAutoApproval('run-deep', { payload: { command: 'cargo check > /tmp/out' } }).matched, false)
+  assert.equal(rt.matchAutoApproval('run-deep', { payload: { command: 'cargo check\nrm -rf /' } }).matched, false)
+  assert.equal(rt.matchAutoApproval('run-deep', { payload: { command: 'git status\nrm -rf /' } }).matched, false)
+  assert.equal(rt.matchAutoApproval('run-deep', { payload: { command: 'git branch -D main' } }).matched, false)
+  assert.equal(rt.matchAutoApproval('run-deep', { payload: { command: 'find . -delete' } }).matched, false)
+  assert.equal(rt.matchAutoApproval('run-deep', { payload: { command: 'find . -exec rm {} +' } }).matched, false)
+  assert.equal(rt.matchAutoApproval('run-deep', { payload: { command: 'git diff --output=pwn.txt' } }).matched, false)
+  assert.equal(rt.matchAutoApproval('run-deep', { payload: { kind: 'read', command: 'cat a && rm -rf /' } }).matched, false)
+  assert.equal(rt.setApprovalRules('run-deep', { addPrefix: 'npm test && rm -rf /' }).ok, false)
 
   // 3. Batch Worktree inspect & merge across 2 real Git worktrees
   const repoDir = mkdtempSync(join(os.tmpdir(), 'concerto-batch-wt-'))
@@ -1118,8 +1102,368 @@ test('Live stream buffer, RunMetrics radar, Approval Rules whitelist, and Batch 
   assert.equal(merged.results.every((r) => r.ok && r.cleaned), true)
 })
 
+test('Host integration: /concerto/teams redacts member apiKey and resolves stored key server-side for /connection/check & /api/models', async (t) => {
+  const dir = mkdtempSync(join(os.tmpdir(), 'concerto-host-apikey-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const authHeaders = []
+  const apiServer = http.createServer((req, res) => {
+    authHeaders.push({ url: req.url, auth: req.headers.authorization || '' })
+    res.writeHead(200, { 'content-type': 'application/json' })
+    res.end(JSON.stringify({ data: [{ id: 'gpt-4o' }] }))
+  })
+  await new Promise((r) => apiServer.listen(0, '127.0.0.1', r))
+  t.after(() => { apiServer.closeAllConnections?.(); apiServer.close() })
+  const baseUrl = `http://127.0.0.1:${apiServer.address().port}/v1`
 
+  const routes = new Map()
+  const cleanups = []
+  const ctx = {
+    logger: { info() {}, warn() {}, error() {} },
+    sessions: { get: () => null, list: async () => [] },
+    agents: { get: () => null, list: async () => [] },
+    agentPresets: { presetForSession: () => null },
+    sessionController: { async create() { return { sessionId: 'unused' } }, async prompt() {} },
+    get(name) { return this[name] },
+    effect(fn) { cleanups.push(fn()) },
+    webServer: { register({ path, handler }) { routes.set(path, handler); return () => {} } },
+    tools: { register() { return () => {} }, get: () => null },
+  }
+  apply(ctx, { statePath: join(dir, 'teams.json'), runtimePath: join(dir, 'runtime.json'), teamsBundleDir: join(dir, 'teams') })
+  t.after(() => { for (const c of cleanups) if (typeof c === 'function') c() })
 
+  async function req(method, path, body) {
+    const stream = Readable.from(body !== undefined ? [JSON.stringify(body)] : [])
+    Object.assign(stream, { method, url: path, socket: { remoteAddress: '127.0.0.1' }, headers: { host: 'localhost', origin: 'http://localhost', 'content-type': 'application/json' } })
+    let status, value
+    await routes.get(path.split('?')[0])(stream, { writeHead(s) { status = s }, end(txt) { value = txt ? JSON.parse(txt) : null } })
+    return { status, value }
+  }
 
+  const saved = await req('POST', '/concerto/teams', {
+    team: {
+      id: 'secure-api',
+      name: 'Secure API',
+      commander: { id: 'commander', source: 'hosted', provider: 'deepseek', model: 'deepseek-chat' },
+      members: [{ id: 'w-api', roleKind: 'worker', source: 'api', baseUrl, apiKey: 'sk-top-secret-9999', model: 'gpt-4o' }],
+    },
+  })
+  assert.equal(saved.status, 200)
 
+  const fetched = await req('GET', '/concerto/teams?teamId=secure-api')
+  assert.equal(fetched.status, 200)
+  const wApi = fetched.value.team.members.find((m) => m.id === 'w-api')
+  assert.equal(wApi.apiKey, undefined)
+  assert.equal(wApi.hasApiKey, true)
+  assert.equal(wApi.apiKeyHint, 'sk-…9999')
+
+  // Connection check & model list with teamId+memberId (no apiKey in payload) resolve stored key server-side
+  const chk = await req('POST', '/concerto/connection/check', {
+    member: { source: 'api', id: 'w-api', teamId: 'secure-api', baseUrl, model: 'gpt-4o' },
+  })
+  assert.equal(chk.status, 200)
+  assert.equal(chk.value.state, 'reachable')
+  const mdl = await req('POST', '/concerto/api/models', { baseUrl, teamId: 'secure-api', memberId: 'w-api' })
+  assert.equal(mdl.status, 200)
+  assert.deepEqual(mdl.value.models, ['gpt-4o'])
+  assert.equal(authHeaders.length, 2)
+  assert.ok(authHeaders.every((h) => h.auth === 'Bearer sk-top-secret-9999'))
+})
+
+test('Stacked Worktrees carry upstream commits forward and batchMergeWorktrees merges topologically', (t) => {
+  const repo = mkdtempSync(join(os.tmpdir(), 'concerto-stacked-wt-'))
+  t.after(() => rmSync(repo, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+  const git = (cwd, args) => execFileSync('git', args, { cwd, encoding: 'utf8' }).trim()
+  git(repo, ['init'])
+  git(repo, ['config', 'user.email', 'test@local'])
+  git(repo, ['config', 'user.name', 'Test'])
+  writeFileSync(join(repo, 'README.md'), 'init\n')
+  git(repo, ['add', '.'])
+  git(repo, ['commit', '-m', 'init'])
+  const baseCommit = git(repo, ['rev-parse', 'HEAD'])
+
+  // Task 1 creates a.txt on worktree A and commits it
+  const wtA = createGitWorktree({ repositoryRoot: repo, baseCommit, taskId: 'task-1', executionId: 'exec-a' })
+  assert.equal(wtA.ok, true, JSON.stringify(wtA))
+  t.after(() => removeGitWorktree(wtA.worktree))
+  writeFileSync(join(wtA.worktree.path, 'a.txt'), 'from task-1\n')
+  git(wtA.worktree.path, ['add', 'a.txt'])
+  git(wtA.worktree.path, ['commit', '-m', 'add a'])
+  const headA = git(wtA.worktree.path, ['rev-parse', 'HEAD'])
+
+  // Task 2 stacks on top of Task 1's headCommit without merging Task 1 to main first
+  const wtB = createGitWorktree({
+    repositoryRoot: repo,
+    baseCommit,
+    baseRef: headA,
+    stackedFromTaskId: 'task-1',
+    stackedFromBranch: wtA.worktree.branch,
+    taskId: 'task-2',
+    executionId: 'exec-b',
+  })
+  assert.equal(wtB.ok, true, JSON.stringify(wtB))
+  t.after(() => removeGitWorktree(wtB.worktree))
+  assert.equal(wtB.worktree.baseCommit, headA)
+  assert.equal(wtB.worktree.stackedFromTaskId, 'task-1')
+  assert.equal(existsSync(join(wtB.worktree.path, 'a.txt')), true, 'stacked worktree must already contain upstream task-1 file')
+  writeFileSync(join(wtB.worktree.path, 'b.txt'), 'from task-2\n')
+  git(wtB.worktree.path, ['add', 'b.txt'])
+  git(wtB.worktree.path, ['commit', '-m', 'add b'])
+
+  // Intentionally pass child BEFORE parent to verify topological ordering
+  const merged = batchMergeWorktrees([
+    { taskId: 'task-2', worktree: wtB.worktree },
+    { taskId: 'task-1', worktree: wtA.worktree },
+  ], { cleanupAfterMerge: true })
+  assert.equal(merged.ok, true, JSON.stringify(merged))
+  assert.equal(merged.results[0].taskId, 'task-1', 'parent branch must merge before stacked child')
+  assert.equal(merged.results[1].taskId, 'task-2')
+  assert.equal(readFileSync(join(repo, 'a.txt'), 'utf8').trim(), 'from task-1')
+  assert.equal(readFileSync(join(repo, 'b.txt'), 'utf8').trim(), 'from task-2')
+})
+
+test('Live SSE broadcasts command/file deltas and commanderStatus, while dispatch_tasks_batch fans out in parallel', async () => {
+  const rt = createTeamRuntime()
+  rt.bindSession('cmd-live', 'run-live', {
+    teamId: 't-live',
+    commanderId: 'commander',
+    requirePlanApproval: false,
+    members: [
+      { id: 'w1', roleKind: 'worker', source: 'external', connector: 'codex' },
+      { id: 'w2', roleKind: 'worker', source: 'external', connector: 'claude' },
+    ],
+  })
+  const seen = []
+  const unsub = rt.subscribe((ev) => seen.push(ev))
+  try {
+    const t1 = rt.submit({
+      decisionId: 'd-live-1', expectedPlanRevision: 1, action: 'create_task',
+      payload: { title: 'T1', objective: 'One', acceptance: ['ok'], constraints: [], dependsOn: [], assigneeRole: 'worker' },
+    }, 'run-live')
+    const t2 = rt.submit({
+      decisionId: 'd-live-2', expectedPlanRevision: t1.planRevision, action: 'create_task',
+      payload: { title: 'T2', objective: 'Two', acceptance: ['ok'], constraints: [], dependsOn: [], assigneeRole: 'worker' },
+    }, 'run-live')
+    assert.equal(t2.ok, true)
+
+    // Test dispatch_tasks_batch tool fans out both tasks in one call
+    const dispatched = []
+    const batchOut = await executeMemberToolCall(
+      rt,
+      { sessionId: 'cmd-live', teamSessionId: 'run-live', memberId: 'commander', roleKind: 'commander' },
+      'dispatch_tasks_batch',
+      {
+        dispatches: [
+          { taskId: 'task-1', memberId: 'w1', commandId: 'batch-1' },
+          { taskId: 'task-2', memberId: 'w2', commandId: 'batch-2' },
+        ],
+      },
+      {
+        dispatchTask: async (input) => {
+          dispatched.push({ taskId: input.taskId, memberId: input.memberId })
+          return { ok: true, executionId: `exec-${input.taskId}` }
+        },
+      },
+    )
+    assert.equal(batchOut.ok, true)
+    assert.equal(batchOut.dispatchedCount, 2)
+    assert.equal(dispatched.length, 2)
+
+    // Real-time stream.delta carries command & files + commander.activity updates getStatus().commanderStatus
+    const ex = rt.startExecution('run-live', 'task-1', { memberId: 'w1', connectorId: 'codex', writeScope: '/tmp/wt-live-1', commandId: 'ex-live-1' })
+    assert.equal(ex.ok, true)
+    rt.recordExecutionEvent('run-live', 'task-1', { type: 'command.completed', command: 'npm test', exitCode: 0 }, ex.executionId)
+    rt.recordExecutionEvent('run-live', 'task-1', { type: 'file.changed', changes: [{ path: 'src/app.js' }] }, ex.executionId)
+    rt.recordCommanderActivity('run-live', { phase: 'tool', tool: 'dispatch_tasks_batch', summary: '并行派发 2 个任务' })
+    await new Promise((r) => setTimeout(r, 20))
+
+    assert.ok(seen.some((e) => e.type === 'stream.delta' && e.command?.command === 'npm test'))
+    assert.ok(seen.some((e) => e.type === 'stream.delta' && Array.isArray(e.files) && e.files.includes('src/app.js')))
+    assert.ok(seen.some((e) => e.type === 'commander.activity' && e.tool === 'dispatch_tasks_batch'))
+    const st = rt.getStatus('run-live')
+    assert.equal(st.commanderStatus?.tool, 'dispatch_tasks_batch')
+  } finally {
+    unsub()
+  }
+})
+
+test('POST /concerto/tasks/failover auto-unblocks blocked task and hands off verification error context to another worker', async (t) => {
+  const dir = mkdtempSync(join(os.tmpdir(), 'concerto-failover-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
+
+  const apiPayloads = []
+  let apiTurn = 0
+  const srv = http.createServer((req, res) => {
+    let raw = ''
+    req.setEncoding('utf8')
+    req.on('data', (c) => { raw += c })
+    req.on('end', () => {
+      const parsed = JSON.parse(raw || '{}')
+      apiPayloads.push(parsed)
+      apiTurn += 1
+      res.writeHead(200, { 'content-type': 'application/json' })
+      if (apiTurn === 1) {
+        // First worker w1 hits a blocker and submits checksPassed=false
+        res.end(JSON.stringify({
+          choices: [{
+            message: {
+              role: 'assistant',
+              content: null,
+              tool_calls: [{
+                id: 'tc_blk',
+                type: 'function',
+                function: {
+                  name: 'submit_result',
+                  arguments: JSON.stringify({
+                    taskId: 'task-1',
+                    summary: 'Hit error in auth.js',
+                    checksPassed: false,
+                    blockReason: 'TypeError: token undefined in auth.js:42',
+                  }),
+                },
+              }],
+            },
+          }],
+        }))
+      } else {
+        res.end(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'Done' } }] }))
+      }
+    })
+  })
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r))
+  t.after(() => { srv.closeAllConnections?.(); srv.close() })
+  const baseUrl = `http://127.0.0.1:${srv.address().port}/v1`
+
+  const routes = new Map()
+  const registeredTools = new Map()
+  const sessions = new Map([['cmd-fo-1', { id: 'cmd-fo-1', preset: 'preset-fo', header: { cwd: dir } }]])
+  const cleanups = []
+  const ctx = {
+    logger: { info() {}, warn() {}, error() {} },
+    sessions: { get: (id) => sessions.get(id) ?? null, list: async () => [...sessions.values()] },
+    agents: { get: () => null, list: async () => [] },
+    agentPresets: { presetForSession: (s) => s?.preset ?? null },
+    sessionController: { async create() { return { sessionId: 'unused' } }, async prompt() { return { accepted: true } } },
+    get(name) { return this[name] },
+    effect(fn) { cleanups.push(fn()) },
+    webServer: { register({ path, handler }) { routes.set(path, handler); return () => {} } },
+    tools: { register(def) { registeredTools.set(def.name, def); return () => {} }, get: (name) => registeredTools.get(name) ?? null },
+  }
+  apply(ctx, { statePath: join(dir, 'teams.json'), runtimePath: join(dir, 'runtime.json'), teamsBundleDir: join(dir, 'teams') })
+  t.after(() => { for (const c of cleanups) if (typeof c === 'function') c() })
+
+  async function req(method, path, body) {
+    const stream = Readable.from(body !== undefined ? [JSON.stringify(body)] : [])
+    Object.assign(stream, { method, url: path, socket: { remoteAddress: '127.0.0.1' }, headers: { host: 'localhost', origin: 'http://localhost', 'content-type': 'application/json' } })
+    let status, value
+    await routes.get(path.split('?')[0])(stream, { writeHead(s) { status = s }, end(txt) { value = txt ? JSON.parse(txt) : null } })
+    return { status, value }
+  }
+
+  const saved = await req('POST', '/concerto/teams', {
+    team: {
+      id: 'fo',
+      name: 'Failover Team',
+      commander: { id: 'commander', source: 'hosted', provider: 'deepseek', model: 'deepseek-chat' },
+      members: [
+        { id: 'w1', roleKind: 'worker', source: 'api', baseUrl, apiKey: 'sk-1', model: 'm1' },
+        { id: 'w2', roleKind: 'worker', source: 'api', baseUrl, apiKey: 'sk-2', model: 'm2' },
+      ],
+    },
+  })
+  assert.equal(saved.status, 200)
+
+  const opened = await req('GET', '/concerto/session?sessionId=cmd-fo-1')
+  assert.equal(opened.status, 200)
+
+  const cmdExec = { agent: { id: 'cmd-fo-agent', session: sessions.get('cmd-fo-1') }, callId: 'call-1' }
+  const pubPlan = await registeredTools.get('publish_view_object').execute({
+    id: 'plan',
+    type: 'checklist',
+    title: 'Failover Plan',
+    semanticKind: 'blueprint',
+    data: { items: [{ id: 'i1', label: 'Fix auth bug' }] },
+  }, cmdExec)
+  assert.equal(pubPlan.ok, true, JSON.stringify(pubPlan))
+  const prop = await registeredTools.get('submit_decision').execute({
+    decisionId: 'd-fo-prop',
+    expectedPlanRevision: 1,
+    action: 'propose_plan',
+    payload: { planId: 'plan', planVersion: 1 },
+  }, cmdExec)
+  assert.equal(prop.ok, true, JSON.stringify(prop))
+  const snapBefore = await req('GET', '/concerto/session?sessionId=cmd-fo-1')
+  const appr = await req('POST', '/concerto/runs/approve-plan', {
+    sessionId: 'cmd-fo-1',
+    commandId: 'cmd-fo-appr',
+    proposalId: snapBefore.value.snapshot.planGate.proposalId,
+  })
+  assert.equal(appr.status, 200, JSON.stringify(appr))
+  const created = await registeredTools.get('submit_decision').execute({
+    decisionId: 'd-fo-1',
+    expectedPlanRevision: prop.planRevision,
+    action: 'create_task',
+    payload: { title: 'Fix bug', objective: 'Fix auth bug', acceptance: ['tests pass'], constraints: [], dependsOn: [], assigneeRole: 'worker' },
+  }, cmdExec)
+  assert.equal(created.ok, true, JSON.stringify(created))
+
+  // Dispatch w1 first; mock API submits checksPassed=false so task-1 settles into blocked state
+  const disp1 = await req('POST', '/concerto/tasks/dispatch', {
+    sessionId: 'cmd-fo-1',
+    taskId: 'task-1',
+    memberId: 'w1',
+    commandId: 'fo-disp-w1',
+  })
+  assert.equal(disp1.status, 202, JSON.stringify(disp1))
+
+  let taskState = ''
+  let taskResultId = ''
+  let taskExecId = ''
+  for (let i = 0; i < 40; i += 1) {
+    const s = await req('GET', '/concerto/session?sessionId=cmd-fo-1')
+    const tk = s.value.snapshot.tasks.find((x) => x.taskId === 'task-1')
+    taskState = tk?.state || ''
+    taskResultId = tk?.result?.resultId || ''
+    taskExecId = tk?.executionId || ''
+    const execDone = s.value.snapshot.executions.every((e) => !['running', 'waiting_input', 'waiting_approval'].includes(e.state))
+    if ((taskState === 'blocked' || taskState === 'review') && execDone) break
+    await new Promise((r) => setTimeout(r, 25))
+  }
+  if (taskState === 'review') {
+    const rev = await req('POST', '/concerto/tasks/review', {
+      sessionId: 'cmd-fo-1',
+      taskId: 'task-1',
+      executionId: taskExecId,
+      resultId: taskResultId,
+      verdict: 'fail',
+      reason: 'TypeError: token undefined in auth.js:42',
+      commandId: 'fo-rev-fail-1',
+    })
+    assert.equal(rev.status, 200, JSON.stringify(rev))
+    taskState = rev.value.state
+  }
+  assert.ok(['blocked', 'pending'].includes(taskState), `expected blocked or pending, got ${taskState}`)
+
+  // Trigger 1-click failover to w2 -> auto-unblocks and passes handoff context to w2
+  const beforeCount = apiPayloads.length
+  const fo = await req('POST', '/concerto/tasks/failover', {
+    sessionId: 'cmd-fo-1',
+    taskId: 'task-1',
+    memberId: 'w2',
+    commandId: 'fo-cmd-1',
+    note: 'Try checking middleware order',
+  })
+  assert.equal(fo.status, 202, JSON.stringify(fo))
+  assert.equal(fo.value.ok, true)
+  assert.equal(fo.value.memberId, 'w2')
+
+  for (let i = 0; i < 40 && apiPayloads.length <= beforeCount; i += 1) {
+    await new Promise((r) => setTimeout(r, 25))
+  }
+  assert.ok(apiPayloads.length > beforeCount, 'failover target worker w2 must receive API call')
+  const w2Payload = apiPayloads[beforeCount]
+  const userMsg = w2Payload.messages.find((m) => m.role === 'user')?.content || ''
+  assert.ok(userMsg.includes('[跨成员交接上下文 / Failover Handoff]'), 'must include failover handoff header')
+  assert.ok(userMsg.includes('TypeError: token undefined in auth.js:42'), 'must include previous blocker reason')
+  assert.ok(userMsg.includes('Try checking middleware order'), 'must include user failover note')
+})
 

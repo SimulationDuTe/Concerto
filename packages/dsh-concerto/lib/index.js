@@ -8,13 +8,12 @@ import os from 'node:os'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomUUID } from 'node:crypto'
 import { dirname, join, resolve } from 'node:path'
-import { existsSync, mkdtempSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs'
 import { createTeamStore } from './team_store.mjs'
 import { createTeamRuntime } from './team_runtime.mjs'
-import { registerConcertoTools, COMMANDER_TOOL_SCHEMAS, executeMemberToolCall } from './tools.mjs'
-import { buildMemberSystemPrompt } from './domain/runtime_skills.mjs'
+import { registerConcertoTools } from './tools.mjs'
 import { buildCloseoutReport } from './domain/closeout_report.mjs'
-import { checkApiEndpoint, listApiModels, runApiCommanderTurn, runExternalCommanderTurn } from './connector/commander-runner.mjs'
+import { checkApiEndpoint, listApiModels } from './connector/commander-runner.mjs'
 import { DEFAULT_RUNTIME_PATH } from './runtime_storage.mjs'
 import { buildTeamBundleFiles, hashFiles, readTeamBundleFiles, writeTeamBundle } from './team_bundle.mjs'
 import { registerConcertoRoutes } from './routes.mjs'
@@ -22,15 +21,16 @@ import { createConnectorRegistry } from './connector/registry.mjs'
 import { createCodexAdapter } from './connector/codex-adapter.mjs'
 import { createAcpAdapter } from './connector/acp-adapter.mjs'
 import { createClaudeAdapter } from './connector/claude-adapter.mjs'
-import { createWebAdapter } from './connector/web-adapter.mjs'
 import { createCustomConnectorStore, validateCustomConnectorInput, buildCustomConnectorAdapter } from './connector/custom-store.mjs'
 import { createTaskRunner } from './runner.mjs'
+import { createUiActionBridge, formatUiActionWakePrompt, resolveUiWakeTarget } from './domain/ui_action_bridge.mjs'
 import {
   batchMergeWorktrees,
   createGitWorktree,
   createGitWorktreeWithHost,
   inspectBatchWorktrees,
   inspectGitWorkspace,
+  inspectGitWorktreeDelivery,
   inspectGitWorktreeDiff,
   mergeGitWorktree,
   removeGitWorktree,
@@ -40,6 +40,7 @@ import {
 import { expectedCapabilitiesForMember } from './projection/team_preset.mjs'
 import {
   createHostedSessionEventLog,
+  normalizeHostedSessionEvent,
   projectHostedSessionActivities,
   mergeAndPaginateActivities,
 } from './hosted_history.mjs'
@@ -78,6 +79,8 @@ export const Config = z.object({
   // 外部执行的默认工作目录；留空则要求调用方显式传入
   codexCwd: z.string().default(''),
   hostedTimeoutMs: z.number().min(1000).default(180000),
+  // 界面动作（勾清单 / 留审查意见）合并唤醒的防抖窗口：避免连续点击刷屏打断 Agent
+  uiActionDebounceMs: z.number().step(1).min(0).max(60000).default(1500),
 })
 
 export function apply(ctx, config) {
@@ -133,21 +136,6 @@ export function apply(ctx, config) {
     args: ['acp'],
     defaultCwd,
     description: 'OpenCode（ACP 协议 + Concerto MCP 工具桥接）',
-  }))
-  connectorRegistry.register(createWebAdapter({
-    id: 'web-chatgpt',
-    displayName: 'ChatGPT 网页端',
-    url: 'https://chatgpt.com',
-  }))
-  connectorRegistry.register(createWebAdapter({
-    id: 'web-claude',
-    displayName: 'Claude 网页端',
-    url: 'https://claude.ai',
-  }))
-  connectorRegistry.register(createWebAdapter({
-    id: 'web-gemini',
-    displayName: 'Gemini 网页端',
-    url: 'https://gemini.google.com',
   }))
 
   const builtinConnectorIds = new Set(connectorRegistry.list().map((c) => c.id))
@@ -303,8 +291,14 @@ export function apply(ctx, config) {
       return { ok: true, available: false, providers: [], detail: String(error?.message || error) }
     }
   }
-  const checkApiConnection = (input) => checkApiEndpoint(input)
-  const apiCommanderHistoryByRun = new Map()
+  const checkApiConnection = (input = {}) => checkApiEndpoint({
+    ...input,
+    apiKey: store.resolveApiKey(input.teamId, { id: input.memberId, apiKey: input.apiKey, apiKeyRef: input.apiKeyRef }),
+  })
+  const listApiModelsWithSecrets = (input = {}) => listApiModels({
+    ...input,
+    apiKey: store.resolveApiKey(input.teamId, { id: input.memberId, apiKey: input.apiKey, apiKeyRef: input.apiKeyRef }),
+  })
   const canonicalPath = (value) => {
     if (typeof value !== 'string' || !value.trim()) return ''
     try {
@@ -335,11 +329,15 @@ export function apply(ctx, config) {
     }
   }
 
+  // executionId -> 该执行真实驻留的宿主 Worker 会话 id（仅执行存活期间有效）。
+  const executionHostSessionById = new Map()
+
   /** 启动 hosted 成员会话：独立 preset + 一次任务 prompt，等成员结束。 */
   const startHosted = async ({ cwd, agentPreset, prompt, scope, taskId, executionId, memberId, roleKind = 'worker', signal, onPhase, afterTurn }) => {
     const controller = ctx.get('sessionController')
     const agents = ctx.get('agents')
     if (!controller || !agents) return { ok: false, code: 'host_unavailable', detail: 'sessionController/agents service missing' }
+    const hostExecKey = String(executionId ?? '')
     try {
       signal.throwIfAborted()
       onPhase('hosted.create')
@@ -354,6 +352,8 @@ export function apply(ctx, config) {
       if (!sessionId) return { ok: false, code: 'create_failed', detail: JSON.stringify(created ?? null) }
       const binding = runtime.bindSession(String(sessionId), scope, runtime.getStatus(scope).metadata, { memberId, roleKind, executionId, taskId })
       if (!binding.ok) return binding
+      // 直达成员插话需要 execution → 宿主 Worker 会话 id 的真实映射，执行结束即失效。
+      if (hostExecKey) executionHostSessionById.set(hostExecKey, String(sessionId))
       let next = { prompt }
       while (next) {
         signal.throwIfAborted()
@@ -377,6 +377,8 @@ export function apply(ctx, config) {
       return { ok: true, sessionId: String(sessionId) }
     } catch (error) {
       return { ok: false, code: 'hosted_failed', detail: String(error && error.message ? error.message : error) }
+    } finally {
+      if (hostExecKey) executionHostSessionById.delete(hostExecKey)
     }
   }
 
@@ -391,18 +393,35 @@ export function apply(ctx, config) {
     const candidates = runtime.findAutoCascadeCandidates(teamSessionId)
     if (!Array.isArray(candidates) || candidates.length === 0) return []
     const snapshot = runtime.getStatus(teamSessionId)
+    const teamId = snapshot?.metadata?.teamId || ''
     const workers = (snapshot?.metadata?.members ?? []).filter((m) => m?.roleKind === 'worker')
     if (workers.length === 0) return []
+    const busyMembers = new Set(
+      (snapshot?.executions ?? [])
+        .filter((e) => e?.memberId && ['running', 'waiting_input', 'waiting_approval', 'interrupting'].includes(e.state))
+        .map((e) => e.memberId),
+    )
     const dispatched = []
     for (const cand of candidates) {
-      const target = (cand.preferredMemberId && workers.find((w) => w.id === cand.preferredMemberId))
-        || (workers.length === 1 ? workers[0] : workers.find((w) => {
-          if (w.source === 'hosted' || w.source === 'api') return true
+      const fullTask = runtime.getTask({ taskId: cand.taskId }, teamSessionId)?.task
+      if (!fullTask) continue
+      const isCapableWorker = (w) => {
+        if (!w || busyMembers.has(w.id)) return false
+        if (w.source === 'external') {
           const cached = connectorProbeCache.get(w.connector)?.probe
-          return !cached || cached.ok
-        }))
-        || workers[0]
-      if (!target) continue
+          if (cached && !cached.ok) return false
+        }
+        const cap = inspectMemberCapabilitySync(teamId, w, snapshot)
+        return !dispatchBlockReason(w, cap, fullTask, {})
+      }
+      const preferred = cand.preferredMemberId ? workers.find((w) => w.id === cand.preferredMemberId) : null
+      const target = (preferred && isCapableWorker(preferred))
+        ? preferred
+        : workers.find((w) => isCapableWorker(w))
+      if (!target) {
+        ctx.logger?.warn?.(`Auto-cascade skipped for ${cand.taskId}: no idle capable worker available`)
+        continue
+      }
       try {
         const out = await tasks.dispatch({
           sessionId,
@@ -411,6 +430,7 @@ export function apply(ctx, config) {
           commandId: `auto-cascade-${cand.taskId}-${Date.now()}`,
         }, { kind: 'auto_cascade', actorId: 'concerto-dag' })
         if (out?.ok && out.executionId) {
+          busyMembers.add(target.id)
           runtime.recordAutoCascade(teamSessionId, {
             taskId: cand.taskId,
             memberId: target.id,
@@ -431,11 +451,8 @@ export function apply(ctx, config) {
     const sessionId = commanderHostSessionByRun.get(teamSessionId)
     let snapshot = runtime.getStatus(teamSessionId)
     if (!snapshot || snapshot.goalCompletion || snapshot.paused) return
-    const commanderSource = snapshot.metadata?.commander?.source || 'hosted'
     const controller = safeGet('sessionController')
-    if (commanderSource === 'hosted') {
-      if (!sessionId || !ctx.sessions?.get?.(sessionId) || typeof controller?.prompt !== 'function') return
-    }
+    if (!sessionId || !ctx.sessions?.get?.(sessionId) || typeof controller?.prompt !== 'function') return
     let task = snapshot.tasks.find((t) => t.taskId === settled.taskId)
     const exec = snapshot.executions.find((e) => e.executionId === settled.executionId)
     if (!task || task.state === 'cancelled') return
@@ -471,13 +488,9 @@ export function apply(ctx, config) {
     }
 
     // 依赖任务自动瀑布接力（零 Token 延迟）：若本任务已完成，自动派发已就绪的下游任务并暂不唤醒指挥者
-    if (task.state === 'completed' && !task.raceGroup?.role) {
+    if (task.state === 'completed') {
       const cascaded = await triggerAutoCascade(teamSessionId, sessionId || snapshot.metadata?.commanderSessionId)
       if (cascaded.length > 0) return
-    }
-    // 赛马候选任务完成后等待用户在团队页对比选优，不急于让指挥者结项
-    if (task.raceGroup?.role === 'candidate') {
-      return
     }
 
     const who = settled.memberId || exec?.memberId || '成员'
@@ -526,16 +539,6 @@ export function apply(ctx, config) {
     ].join('\n')
 
     try {
-      if (commanderSource === 'api' || commanderSource === 'external') {
-        await promptNonHostedCommander({
-          sessionId: sessionId || snapshot.metadata?.commanderSessionId || teamSessionId,
-          teamSessionId,
-          teamId: snapshot.metadata?.teamId,
-          roleKind: 'commander',
-          memberId: snapshot.metadata?.commanderId || 'commander',
-        }, text)
-        return
-      }
       await controller.prompt({
         requestId: `req-exec-settled-${settled.executionId}`,
         sessionId,
@@ -635,14 +638,97 @@ export function apply(ctx, config) {
       }
     })
   }
+  /** 界面动作唤醒：顶栏 CommanderLiveBar 立刻亮起，提示“正在响应界面操作”。 */
+  function recordUiWakeHint(teamSessionId, summary = '收到界面操作，正在响应…') {
+    try {
+      if (teamSessionId) runtime.recordCommanderActivity(teamSessionId, { phase: 'thinking', summary })
+    } catch { /* 仅提示用途，失败不影响真实唤醒 */ }
+  }
+
+  /** 任务当前是否有活跃 Hosted 执行，并返回其真实宿主会话 id。 */
+  function activeHostedExecution(snapshot, taskId) {
+    const ACTIVE = ['running', 'waiting_input', 'waiting_approval']
+    const exec = [...(snapshot?.executions ?? [])].reverse()
+      .find((item) => item?.taskId === taskId && ACTIVE.includes(item.state))
+    if (!exec) return null
+    const hostSessionId = executionHostSessionById.get(exec.executionId) || ''
+    return hostSessionId ? { ...exec, hostSessionId } : null
+  }
+
+  async function promptMemberSession(hostSessionId, text) {
+    const controller = safeGet('sessionController')
+    if (!hostSessionId || typeof controller?.prompt !== 'function' || !ctx.sessions?.get?.(hostSessionId)) return false
+    try {
+      await controller.prompt({
+        requestId: `req-ui-member-${randomUUID()}`,
+        sessionId: hostSessionId,
+        mode: 'queue',
+        content: [{ type: 'text', text }],
+      }, new AbortController().signal)
+      return true
+    } catch (error) {
+      ctx.logger?.warn?.(error)
+      return false
+    }
+  }
+
+  async function wakeCommanderWithActions(teamSessionId, actions, { sessionId = null, reason = 'ui_action' } = {}) {
+    if (disposing) return false
+    const snapshot = runtime.getStatus(teamSessionId)
+    if (!snapshot || snapshot.goalCompletion || snapshot.paused) return false
+    const sid = sessionId || commanderHostSessionByRun.get(teamSessionId)
+    const controller = safeGet('sessionController')
+    if (!sid || !ctx.sessions?.get?.(sid) || typeof controller?.prompt !== 'function') return false
+    const text = formatUiActionWakePrompt(actions)
+    if (!text) return false
+    recordUiWakeHint(teamSessionId)
+    try {
+      await controller.prompt({
+        requestId: `req-ui-${reason}-${randomUUID()}`,
+        sessionId: sid,
+        mode: 'queue',
+        content: [{ type: 'text', text }],
+      }, new AbortController().signal)
+      return true
+    } catch (error) {
+      ctx.logger?.warn?.(error)
+      return false
+    }
+  }
+
+  // 防抖合并：连续勾选/连续留评只唤醒一次，绝不刷屏打断 Agent 当前回合。
+  const uiActionBridge = createUiActionBridge({
+    debounceMs: config.uiActionDebounceMs,
+    onFlush: async (key, actions) => {
+      const teamSessionId = actions[0]?.teamSessionId || key.split(':')[0] || ''
+      if (!teamSessionId) return
+      const memberActions = actions.filter((action) => action.target === 'member' && action.hostSessionId)
+      const commanderActions = actions.filter((action) => action.target !== 'member')
+      for (const action of memberActions) {
+        const text = [
+          `[Concerto 用户界面操作] ${action.summary || '用户更新了共编成果'}`,
+          `任务 ${action.taskId || ''}${action.taskTitle ? `「${action.taskTitle}」` : ''}${action.detail ? `：${action.detail}` : ''}`,
+          '请调用 get_task 核对变更，并在当前回合内按新口径调整；不要重复用户已经完成的修改。',
+        ].join('\n')
+        recordUiWakeHint(teamSessionId)
+        await promptMemberSession(action.hostSessionId, text)
+      }
+      if (commanderActions.length > 0) {
+        await wakeCommanderWithActions(teamSessionId, commanderActions, { reason: 'debounced_ui' })
+      }
+    },
+    onError: (error) => ctx.logger?.warn?.(error),
+  })
+
   const runner = createTaskRunner({
     runtime, registry: connectorRegistry, defaultCwd, hostedStart: startHosted, hostedTimeoutMs: config.hostedTimeoutMs ?? 180000,
     async notifyCommander(scope, requestId) {
       const sessionId = commanderHostSessionByRun.get(scope)
       if (!sessionId || !ctx.sessions.get(sessionId)) return
+      const text = `[Concerto 成员提问] 请调用 get_team_status 查看待回答问题 ${requestId}。需要用户确认时，调用 ask_member_question_user 交给用户。回答会走原成员的受管通道。`
       await ctx.sessionController.prompt({
         requestId: `req-member-question-${requestId}`, sessionId, mode: 'queue',
-        content: [{ type: 'text', text: `[Concerto 成员提问] 请调用 get_team_status 查看待回答问题 ${requestId}。需要用户确认时，调用 ask_member_question_user 交给用户。回答会走原成员的受管通道。` }],
+        content: [{ type: 'text', text }],
       }, new AbortController().signal)
     },
     onExecutionSettled: wakeAutomaticReview,
@@ -653,7 +739,49 @@ export function apply(ctx, config) {
   const hostedEventLog = createHostedSessionEventLog({ maxEventsPerSession: 2000 })
   const disposeHostedSessionObserver = typeof ctx.on === 'function'
     ? ctx.on('session/event', (session, event) => {
-        if (session?.id !== undefined) hostedEventLog.record(String(session.id), event)
+        if (session?.id === undefined) return
+        const sid = String(session.id)
+        hostedEventLog.record(sid, event)
+        try {
+          const bound = runtime.getBinding(sid)
+          if (!bound?.teamSessionId) return
+          const { items } = normalizeHostedSessionEvent(event, {
+            memberId: bound.memberId || (bound.roleKind === 'commander' ? 'commander' : 'hosted'),
+            taskId: bound.taskId ?? null,
+            executionId: bound.executionId ?? null,
+            hostSessionId: sid,
+            maxTextLength: 400,
+          })
+          if (bound.taskId && bound.executionId) {
+            for (const item of items) {
+              const line = item.kind === 'tool'
+                ? `\n[工具] ${item.summary || item.detail?.tool || 'tool'}\n`
+                : (typeof item.text === 'string' && item.text.trim() ? `\n${item.text.trim()}\n` : '')
+              if (line) {
+                runtime.recordExecutionEvent(bound.teamSessionId, bound.taskId, {
+                  type: 'output.delta',
+                  text: line,
+                }, bound.executionId)
+              }
+            }
+          } else if (bound.roleKind === 'commander') {
+            for (const item of items) {
+              if (item.kind === 'tool') {
+                const toolName = String(item.detail?.tool || item.detail?.name || '').trim()
+                runtime.recordCommanderActivity(bound.teamSessionId, {
+                  phase: 'tool',
+                  tool: toolName,
+                  summary: item.summary || (toolName ? `正在调用 ${toolName}` : '正在执行协调工具'),
+                })
+              } else if (typeof item.text === 'string' && item.text.trim()) {
+                runtime.recordCommanderActivity(bound.teamSessionId, {
+                  phase: 'responding',
+                  summary: item.text.trim().replace(/\s+/g, ' ').slice(0, 140),
+                })
+              }
+            }
+          }
+        } catch { /* non-fatal live telemetry */ }
       })
     : null
 
@@ -1321,12 +1449,32 @@ export function apply(ctx, config) {
     return { ok: true, scope, metadata: runtime.getStatus(scope.teamSessionId).metadata }
   }
 
-  const haltRun = (input) => {
+  const haltRun = async (input) => {
     const owned = ownedRun(input)
     if (!owned.ok) return owned
-    const out = runtime.haltTeam(owned.scope.teamSessionId, input, { kind: 'user', id: 'local-owner' })
-    if (out.ok && !out.paused) wakeAutomaticReview(owned.scope.teamSessionId)
-    return out
+    const { teamSessionId, sessionId } = owned.scope
+    const wasPaused = runtime.getStatus(teamSessionId)?.paused === true
+    const out = runtime.haltTeam(teamSessionId, input, { kind: 'user', id: 'local-owner' })
+    if (out.ok && !out.paused) wakeAutomaticReview(teamSessionId)
+    if (!out.ok || out.replayed) return out
+    // 只有“用户把团队从暂停恢复”这一种明确意图才自动接力/唤醒；继续暂停不打扰 Agent。
+    if (!(wasPaused && out.paused === false)) return out
+    if (disposing) return { ...out, agentWake: 'none' }
+    const cascaded = await triggerAutoCascade(teamSessionId, sessionId)
+    const snapshot = runtime.getStatus(teamSessionId)
+    if (!snapshot || snapshot.goalCompletion) return { ...out, agentWake: cascaded.length > 0 ? 'cascaded' : 'none' }
+    const pendingTasks = (snapshot.tasks ?? []).filter((task) => task.state === 'pending')
+    if (cascaded.length > 0 && pendingTasks.length === 0) return { ...out, agentWake: 'cascaded', cascaded }
+    const woke = await wakeCommanderWithActions(teamSessionId, [{
+      teamSessionId,
+      type: 'resume',
+      taskId: pendingTasks[0]?.taskId || '',
+      taskTitle: pendingTasks[0]?.title || '',
+      summary: cascaded.length > 0
+        ? `团队已恢复运行，已自动接力派发 ${cascaded.map((item) => item.taskId).join('、')}；仍有 ${pendingTasks.length} 个待派任务`
+        : `团队已恢复运行，当前有 ${pendingTasks.length} 个待派任务`,
+    }], { sessionId, reason: 'resume' })
+    return { ...out, agentWake: woke ? 'woke_commander' : (cascaded.length > 0 ? 'cascaded' : 'none'), cascaded }
   }
 
   const approveRunPlan = async (input) => {
@@ -1338,6 +1486,7 @@ export function apply(ctx, config) {
 
     const { proposalId, planRef } = approved.planGate
     const ref = `${planRef.type}:${planRef.id}@v${planRef.version}`
+    const kickoffText = `[Concerto 开工确认] 用户在团队页确认了计划 ${ref}（提案 ${proposalId}）。请先调用 get_team_status。只有 planGate.status 为 approved、proposalId 与本通知一致且目标尚未结项时，才按该计划继续创建和派发尚未安排的任务。请检查暂停状态。`
     let commanderWake = 'manual'
     const controller = safeGet('sessionController')
     if (typeof controller?.prompt === 'function') {
@@ -1346,7 +1495,7 @@ export function apply(ctx, config) {
           requestId: `req-kickoff-${proposalId}`,
           sessionId,
           mode: 'queue',
-          content: [{ type: 'text', text: `[Concerto 开工确认] 用户在团队页确认了计划 ${ref}（提案 ${proposalId}）。请先调用 get_team_status。只有 planGate.status 为 approved、proposalId 与本通知一致且目标尚未结项时，才按该计划继续创建和派发尚未安排的任务。请检查暂停状态。` }],
+          content: [{ type: 'text', text: kickoffText }],
         }, new AbortController().signal)
         if (ack?.accepted === true) commanderWake = 'accepted'
       } catch (error) {
@@ -1363,10 +1512,50 @@ export function apply(ctx, config) {
     return runtime.setDispatchLimits(owned.scope.teamSessionId, input, { kind: 'user', id: 'local-owner' })
   }
 
-  const editAcceptanceChecklist = (input) => {
+  const editAcceptanceChecklist = async (input) => {
     const owned = ownedRun(input)
     if (!owned.ok) return owned
-    return runtime.editAcceptanceChecklist(owned.scope.teamSessionId, input, { kind: 'user', id: 'local-owner' })
+    const { teamSessionId } = owned.scope
+    const out = runtime.editAcceptanceChecklist(teamSessionId, input, { kind: 'user', id: 'local-owner' })
+    if (!out.ok || out.replayed) return out
+    const snapshot = runtime.getStatus(teamSessionId)
+    const taskId = typeof input?.taskId === 'string' ? input.taskId : ''
+    const task = (snapshot?.tasks ?? []).find((item) => item.taskId === taskId)
+    const hosted = activeHostedExecution(snapshot, taskId)
+    const decision = resolveUiWakeTarget({
+      action: 'checklist_edited',
+      paused: snapshot?.paused === true,
+      goalCompletion: Boolean(snapshot?.goalCompletion),
+      disposing,
+      hostedMemberSessionId: hosted?.hostSessionId || '',
+    })
+    // 结项 / 暂停 / 卸载时不越权唤醒：用户明确表达“先别动”时必须尊重。
+    if (decision === 'none') return { ...out, agentWake: 'none' }
+    if (decision === 'skipped_paused') return { ...out, agentWake: 'skipped_paused' }
+    const change = out.change ?? {}
+    const summary = String(change.label || change.viewType || '用户更新了共编验收成果').slice(0, 600)
+    const queueKey = `${teamSessionId}:${taskId || 'run'}:checklist`
+    if (decision === 'member') {
+      // 成员正在跑：防抖后把变更轻推给该 Worker，避免打断它当前正在写的回合。
+      uiActionBridge.schedule(queueKey, {
+        teamSessionId,
+        target: 'member',
+        hostSessionId: hosted.hostSessionId,
+        type: 'checklist_edited',
+        taskId,
+        taskTitle: task?.title || '',
+        summary,
+      })
+      return { ...out, agentWake: 'scheduled_member' }
+    }
+    uiActionBridge.schedule(queueKey, {
+      teamSessionId,
+      type: 'checklist_edited',
+      taskId,
+      taskTitle: task?.title || '',
+      summary,
+    })
+    return { ...out, agentWake: 'scheduled_commander' }
   }
 
   let askUserQuestions
@@ -1627,6 +1816,11 @@ export function apply(ctx, config) {
   }
 
   function dispatchBlockReason(target, cap, task, input) {
+    if (target.source === 'api') {
+      return (typeof target.baseUrl === 'string' && target.baseUrl.trim() && typeof target.model === 'string' && target.model.trim())
+        ? null
+        : `自定义 API 成员 "${target.id}" 缺少 baseUrl 或 model 配置`
+    }
     if (target.source !== 'hosted') {
       return connectorRegistry.get(target.connector) ? null : `外部成员 "${target.id}" 所需连接器 "${target.connector}" 未注册`
     }
@@ -1772,11 +1966,31 @@ export function apply(ctx, config) {
               }
             } else {
               preboundExecutionId = `exec-${randomUUID()}`
+              // 依赖链叠分支（Stacked Worktree）：若上游依赖任务在同一仓库的 Worktree 有已提交改动，则直接基于上游 headCommit 拉出新 Worktree
+              let stackedParent = null
+              const depIds = Array.isArray(foundTask.task.dependsOn) ? foundTask.task.dependsOn : []
+              for (let i = depIds.length - 1; i >= 0; i -= 1) {
+                const depTask = (snapshot.tasks ?? []).find((t) => t.taskId === depIds[i])
+                const depWt = depTask?.worktree
+                if (depTask?.state === 'completed' && depWt?.repositoryRoot) {
+                  const sameRepo = (process.platform === 'win32'
+                    ? depWt.repositoryRoot.toLowerCase() === gitInfo.repositoryRoot.toLowerCase()
+                    : depWt.repositoryRoot === gitInfo.repositoryRoot)
+                  if (!sameRepo) continue
+                  const liveDepWt = depWt.path && existsSync(depWt.path) ? inspectGitWorktreeDelivery(depWt) : depWt
+                  const depHead = liveDepWt?.headCommit || depWt.headCommit || ''
+                  if (depHead && depHead !== depWt.baseCommit && depHead !== gitInfo.baseCommit) {
+                    stackedParent = { taskId: depTask.taskId, branch: liveDepWt?.branch || depWt.branch || null, headCommit: depHead }
+                    break
+                  }
+                }
+              }
               const hostWorktrees = safeGet('worktrees')
               const wt = hostWorktrees?.concertoVerified === true
                 ? await createGitWorktreeWithHost({
                     repositoryRoot: gitInfo.repositoryRoot,
                     baseCommit: gitInfo.baseCommit,
+                    ...(stackedParent ? { baseRef: stackedParent.headCommit, stackedFromTaskId: stackedParent.taskId, stackedFromBranch: stackedParent.branch } : {}),
                     taskId: input.taskId,
                     executionId: preboundExecutionId,
                     hostWorktrees,
@@ -1784,6 +1998,7 @@ export function apply(ctx, config) {
                 : createGitWorktree({
                     repositoryRoot: gitInfo.repositoryRoot,
                     baseCommit: gitInfo.baseCommit,
+                    ...(stackedParent ? { baseRef: stackedParent.headCommit, stackedFromTaskId: stackedParent.taskId, stackedFromBranch: stackedParent.branch } : {}),
                     taskId: input.taskId,
                     executionId: preboundExecutionId,
                   })
@@ -1843,7 +2058,7 @@ export function apply(ctx, config) {
         ...(target.source === 'hosted'
           ? { hosted: { agentPreset: `${scope.teamId}--${target.id}`, memberId: target.id } }
           : (target.source === 'api'
-            ? { apiMember: { baseUrl: target.baseUrl, apiKey: target.apiKey, model: target.model } }
+            ? { apiMember: { baseUrl: target.baseUrl, apiKey: store.resolveApiKey(scope.teamId, target), model: target.model } }
             : { connector: target.connector })),
       })
       if (worktree && (!out?.ok || !out?.executionId)) {
@@ -1941,7 +2156,7 @@ export function apply(ctx, config) {
         ...(target.source === 'hosted'
           ? { hosted: { agentPreset: `${scope.teamId}--${target.id}`, memberId: target.id } }
           : (target.source === 'api'
-            ? { apiMember: { baseUrl: target.baseUrl, apiKey: target.apiKey, model: target.model } }
+            ? { apiMember: { baseUrl: target.baseUrl, apiKey: store.resolveApiKey(scope.teamId, target), model: target.model } }
             : { connector: target.connector })),
       })
     },
@@ -1951,76 +2166,266 @@ export function apply(ctx, config) {
       if (input.executionId !== undefined && (typeof input.executionId !== 'string' || !input.executionId.trim())) return { ok: false, code: 'invalid', detail: 'executionId must be a non-empty string' }
       return runner.cancel(owned.scope.teamSessionId, input.taskId, { kind: 'user', id: 'local-owner' }, input)
     },
-    unblock(input) {
+    async unblock(input) {
       const owned = ownedRun(input)
       if (!owned.ok) return owned
-      return runtime.unblockTask(owned.scope.teamSessionId, input, { kind: 'user', id: 'local-owner' })
-    },
-    async race(input) {
-      const owned = ownedRun({ ...input, commandId: input?.commandId || `race-${randomUUID()}` })
-      if (!owned.ok) return owned
       const { teamSessionId, sessionId } = owned.scope
-      const created = runtime.createRacePair(teamSessionId, {
-        sourceTaskId: input?.taskId,
-        memberA: input?.memberA,
-        memberB: input?.memberB,
-        commandId: input?.commandId,
-      }, { kind: 'user', id: 'local-owner' })
-      if (!created.ok || created.replayed) return created
-
-      const dispatchCandidate = async (candTask, memberId, label) => {
-        // 优先使用 isolated_clean 独立 Git Worktree 实现双写并行不锁冲突；非 Git 或失败时回退 auto
-        const firstTry = await tasks.dispatch({
-          sessionId,
-          taskId: candTask.taskId,
-          memberId,
-          worktreeMode: 'isolated_clean',
-          commandId: `race-disp-${created.raceId}-${label}`,
-        }, { kind: 'user', actorId: 'local-owner' })
-        if (firstTry?.ok) return firstTry
-        return await tasks.dispatch({
-          sessionId,
-          taskId: candTask.taskId,
-          memberId,
-          worktreeMode: 'shared',
-          commandId: `race-disp-fb-${created.raceId}-${label}`,
-        }, { kind: 'user', actorId: 'local-owner' })
-      }
-
-      const [dispatchA, dispatchB] = await Promise.all([
-        dispatchCandidate(created.taskA, input.memberA, 'A'),
-        dispatchCandidate(created.taskB, input.memberB, 'B'),
-      ])
-      return { ...created, dispatchA, dispatchB }
-    },
-    async pickRaceWinner(input) {
-      const owned = ownedRun({ ...input, commandId: input?.commandId || `race-pick-${randomUUID()}` })
-      if (!owned.ok) return owned
-      const { teamSessionId, sessionId } = owned.scope
-      const resolved = runtime.resolveRaceWinner(teamSessionId, {
-        raceId: input?.raceId,
-        winnerTaskId: input?.winnerTaskId,
-        commandId: input?.commandId,
-      }, { kind: 'user', id: 'local-owner' })
-      if (!resolved.ok || resolved.replayed) return resolved
-
-      for (const loser of resolved.losers ?? []) {
-        if (loser.executionId) {
-          try { runner.cancel(teamSessionId, loser.taskId, { kind: 'user', id: 'local-owner' }, { commandId: `race-cancel-${loser.taskId}`, reason: '赛马已选定获胜方案' }) } catch { /* ignore */ }
-        }
-        if (loser.worktree) {
-          try { removeGitWorktree(loser.worktree) } catch { /* ignore */ }
-        }
-      }
-
-      let mergeResult = null
-      if (input?.mergeWinner === true && resolved.winnerWorktree) {
-        mergeResult = mergeGitWorktree(resolved.winnerWorktree)
-      }
-
-      // 赛马母任务完成后，若有下游依赖任务就绪，自动瀑布接力！
+      const out = runtime.unblockTask(teamSessionId, input, { kind: 'user', id: 'local-owner' })
+      if (!out.ok || out.replayed) return out
+      // 解除阻塞是单次明确意图：不排队、立刻接力或唤醒指挥者，否则用户会以为点了没反应。
+      const snapshot = runtime.getStatus(teamSessionId)
+      const decision = resolveUiWakeTarget({
+        action: 'unblock',
+        paused: snapshot?.paused === true,
+        goalCompletion: Boolean(snapshot?.goalCompletion),
+        disposing,
+      })
+      if (decision === 'none') return { ...out, agentWake: 'none' }
+      if (decision === 'skipped_paused') return { ...out, agentWake: 'skipped_paused' }
       const cascaded = await triggerAutoCascade(teamSessionId, sessionId)
-      return { ...resolved, ...(mergeResult ? { mergeResult } : {}), cascaded }
+      if (cascaded.length > 0) return { ...out, agentWake: 'cascaded', cascaded }
+      const task = (snapshot.tasks ?? []).find((item) => item.taskId === input?.taskId)
+      const woke = await wakeCommanderWithActions(teamSessionId, [{
+        teamSessionId,
+        type: 'unblock',
+        taskId: task?.taskId || input?.taskId || '',
+        taskTitle: task?.title || '',
+        summary: `任务 ${task?.taskId || input?.taskId || ''} 已由用户解除阻塞${input?.reason ? `（${input.reason}）` : ''}`,
+        detail: task?.blockedReason ? `原阻塞原因：${task.blockedReason}` : '',
+      }], { sessionId, reason: 'unblock' })
+      return { ...out, agentWake: woke ? 'woke_commander' : 'none' }
+    },
+    /**
+     * 双通道「随时插话」：能直达就直达，能续跑就续跑，做不到就诚实转交指挥者。
+     * 所有送达结论都来自真实 controller.prompt 接受或 afterTurn 的 accepted()，
+     * 绝不在没有通道时伪造 delivered。
+     */
+    async steer(input) {
+      const owned = ownedRun({ ...input, commandId: input?.commandId || `steer-${randomUUID()}` })
+      if (!owned.ok) return owned
+      const { teamSessionId, sessionId } = owned.scope
+      const text = typeof input?.text === 'string' ? input.text.trim() : ''
+      if (!text) return { ok: false, code: 'invalid', detail: '插话内容不能为空。' }
+      const requestedTaskId = typeof input?.taskId === 'string' ? input.taskId.trim() : ''
+      const requestedExecutionId = typeof input?.executionId === 'string' ? input.executionId.trim() : ''
+      const snapshot = runtime.getStatus(teamSessionId)
+      const ACTIVE = ['running', 'waiting_input', 'waiting_approval']
+      const requestedExec = requestedExecutionId
+        ? (snapshot.executions ?? []).find((item) => item.executionId === requestedExecutionId) || null
+        : null
+      const taskId = requestedTaskId || requestedExec?.taskId || ''
+      if (!taskId) return { ok: false, code: 'invalid', detail: 'taskId 或 executionId 必填。' }
+      const task = (snapshot.tasks ?? []).find((item) => item.taskId === taskId)
+      if (!task) return { ok: false, code: 'not_found', detail: `task ${taskId} not found` }
+      if (['completed', 'cancelled'].includes(task.state)) {
+        return { ok: false, code: 'precondition_failed', detail: '此任务已结束，无法再中途插话。' }
+      }
+      const exec = requestedExec && ACTIVE.includes(requestedExec.state) && requestedExec.taskId === taskId
+        ? requestedExec
+        : [...(snapshot.executions ?? [])].reverse().find((item) => item.taskId === taskId && ACTIVE.includes(item.state)) || null
+      const hostSessionId = exec ? executionHostSessionById.get(exec.executionId) || '' : ''
+      // Hosted 执行只走宿主通道：宿主拒绝 steer 与 queue 时必须诚实转交指挥者，
+      // 不能落到 runner 的 next-turn 队列（hosted wrapper 无 afterTurn，会假造送达）。
+      const canQueue = Boolean(exec && !hostSessionId && runner.canQueueSteer(exec.executionId))
+      const intended = hostSessionId ? 'steered_hosted' : (canQueue ? 'queued_next_turn' : 'fallback_commander')
+      const memberId = exec?.memberId || task.memberId || (typeof input?.memberId === 'string' ? input.memberId.trim() : '') || null
+      // 先落事实（受 commandId 幂等保护）：重试同一 commandId 不会二次注入成员会话。
+      const recorded = runtime.recordTaskSteer(teamSessionId, {
+        taskId,
+        executionId: exec?.executionId ?? null,
+        memberId,
+        text,
+        delivery: intended,
+        commandId: input?.commandId,
+      }, { kind: 'user', id: 'local-owner' })
+      if (!recorded.ok || recorded.replayed) return recorded
+      const steer = recorded.steer
+      const controller = safeGet('sessionController')
+      const steerPrompt = [
+        `[Concerto 用户中途插话] 用户在任务 ${taskId}${task.title ? `「${task.title}」` : ''} 执行过程中补充了以下纠偏，请结合它继续当前任务，不要重头重做：`,
+        text,
+      ].join('\n')
+
+      // 路径 1：Hosted 活跃成员 → 直注该 Worker 会话，注入被拒则降级投递队列。
+      if (hostSessionId && typeof controller?.prompt === 'function' && ctx.sessions?.get?.(hostSessionId)) {
+        let usedMode = ''
+        try {
+          const ack = await controller.prompt({
+            requestId: `req-steer-${steer.steerId}`,
+            sessionId: hostSessionId,
+            mode: 'steer',
+            content: [{ type: 'text', text: steerPrompt }],
+          }, new AbortController().signal)
+          if (ack?.accepted !== false) usedMode = 'steer'
+        } catch (error) {
+          ctx.logger?.warn?.(error)
+        }
+        if (!usedMode) {
+          try {
+            const ack = await controller.prompt({
+              requestId: `req-steer-queue-${steer.steerId}`,
+              sessionId: hostSessionId,
+              mode: 'queue',
+              content: [{ type: 'text', text: steerPrompt }],
+            }, new AbortController().signal)
+            if (ack?.accepted !== false) usedMode = 'queue'
+          } catch (error) {
+            ctx.logger?.warn?.(error)
+          }
+        }
+        if (usedMode) {
+          const delivery = usedMode === 'steer' ? 'steered_hosted' : 'queued_hosted'
+          const marked = runtime.markSteerDelivered(teamSessionId, taskId, steer.steerId, delivery)
+          return {
+            ok: true,
+            steer: marked.ok ? marked.steer : steer,
+            delivery,
+            mode: usedMode,
+            executionId: exec?.executionId ?? null,
+            memberId,
+          }
+        }
+      }
+
+      // 路径 2：支持 next-turn 续跑的外部成员 → 排队，由真实 afterTurn 接受后才标记送达。
+      if (canQueue && exec) {
+        const queued = runner.queueSteer(teamSessionId, {
+          taskId,
+          executionId: exec.executionId,
+          steerId: steer.steerId,
+          text,
+        })
+        if (queued.ok) {
+          return { ok: true, steer, delivery: 'queued_next_turn', mode: 'queued_next_turn', executionId: exec.executionId, memberId }
+        }
+      }
+
+      // 路径 3：无活跃执行 / API 成员 / 不支持中途注入 → 如实转交指挥者跟进，不静默丢弃。
+      const notice = [
+        `[Concerto 成员插话转交] 用户在任务 ${taskId}${task.title ? `「${task.title}」` : ''} 执行期间插话，`,
+        exec ? '但该成员当前后端不支持中途注入（无下一步续跑通道）。' : '但当前没有活跃执行记录。',
+        '请调用 get_team_status 核对状态后，把以下纠偏通过合适通道（下一轮续跑、重新派发或等待成员结束）传达给成员：',
+        text,
+      ].join('\n')
+      let commanderQueued = false
+      if (!disposing && typeof controller?.prompt === 'function' && sessionId && ctx.sessions?.get?.(sessionId)) {
+        recordUiWakeHint(teamSessionId, '收到成员插话，已转交指挥者跟进')
+        try {
+          await controller.prompt({
+            requestId: `req-steer-fallback-${steer.steerId}`,
+            sessionId,
+            mode: 'queue',
+            content: [{ type: 'text', text: notice }],
+          }, new AbortController().signal)
+          commanderQueued = true
+        } catch (error) {
+          ctx.logger?.warn?.(error)
+        }
+      }
+      if (commanderQueued) {
+        const marked = runtime.markSteerDelivered(teamSessionId, taskId, steer.steerId, 'fallback_commander')
+        return {
+          ok: true,
+          steer: marked.ok ? marked.steer : steer,
+          delivery: 'fallback_commander',
+          commanderQueued: true,
+          executionId: exec?.executionId ?? null,
+          memberId,
+        }
+      }
+      return {
+        ok: true,
+        steer,
+        delivery: 'fallback_commander',
+        commanderQueued: false,
+        executionId: exec?.executionId ?? null,
+        memberId,
+        detail: '指挥者会话当前不可用；插话已记录在任务事实上，待指挥者恢复后跟进。',
+      }
+    },
+    async dispatchBatch(input, caller = { kind: 'http_api', actorId: 'local-owner' }) {
+      const owned = ownedRun({ ...input, commandId: input?.commandId || `batch-disp-${randomUUID()}` })
+      if (!owned.ok) return owned
+      const list = Array.isArray(input?.dispatches) ? input.dispatches : []
+      if (list.length === 0 || list.length > 8) {
+        return { ok: false, code: 'invalid', detail: 'dispatches must contain 1 to 8 items' }
+      }
+      const results = await Promise.all(list.map(async (item) => {
+        const out = await tasks.dispatch({
+          sessionId: owned.scope.sessionId,
+          ...item,
+        }, caller)
+        return { taskId: item?.taskId ?? null, memberId: item?.memberId ?? out?.memberId ?? null, ...out }
+      }))
+      const dispatchedCount = results.filter((r) => r?.ok).length
+      return {
+        ok: dispatchedCount > 0,
+        dispatchedCount,
+        failedCount: results.length - dispatchedCount,
+        results,
+      }
+    },
+    async failover(input) {
+      const owned = ownedRun({ ...input, commandId: input?.commandId || `failover-${randomUUID()}` })
+      if (!owned.ok) return owned
+      const { scope } = owned
+      const taskId = typeof input?.taskId === 'string' ? input.taskId.trim() : ''
+      const targetMemberId = typeof input?.memberId === 'string' ? input.memberId.trim() : ''
+      if (!taskId || !targetMemberId) {
+        return { ok: false, code: 'invalid', detail: 'taskId and memberId are required' }
+      }
+      const found = runtime.getTask({ taskId }, scope.teamSessionId)
+      if (!found.ok) return found
+      let task = found.task
+      if (task.state === 'blocked') {
+        const unblocked = runtime.unblockTask(scope.teamSessionId, {
+          taskId,
+          expectedUpdatedAt: task.updatedAt,
+          reason: `跨成员换人接力修复 → ${targetMemberId}`,
+          commandId: `failover-unblock-${input?.commandId || Date.now()}`,
+        }, { kind: 'user', id: 'local-owner' })
+        if (!unblocked.ok) return unblocked
+        task = runtime.getTask({ taskId }, scope.teamSessionId).task ?? task
+      }
+      if (task.state !== 'pending') {
+        return { ok: false, code: 'precondition_failed', detail: `仅可对 pending 或 blocked 任务发起换人接力（当前：${task.state}）` }
+      }
+
+      const handoffLines = [
+        '[跨成员交接上下文 / Failover Handoff]',
+        `你正在接手上一位成员（${task.memberId || '前任成员'}，已尝试 ${task.attempt || 0} 次）未通过验收或受阻的任务，请避免重复犯错并直接修复交付。`,
+      ]
+      if (task.blockedReason) handoffLines.push(`- 阻塞原因：${task.blockedReason}`)
+      if (task.review?.verdict === 'fail' && task.review.reason) {
+        handoffLines.push(`- 上次审查未通过原因：${task.review.reason}`)
+      }
+      if (task.lastVerification && task.lastVerification.ok === false) {
+        handoffLines.push(`- 验证门禁失败：\`${task.lastVerification.command}\` (exit ${task.lastVerification.exitCode})`)
+        if (task.lastVerification.output) {
+          handoffLines.push(`- 验证报错日志片段：\n\`\`\`\n${String(task.lastVerification.output).slice(-1500)}\n\`\`\``)
+        }
+      }
+      if (task.worktree?.path) {
+        const diffInfo = inspectGitWorktreeDiff(task.worktree, { maxChars: 3500 })
+        if (diffInfo?.ok) {
+          handoffLines.push(`- 上次尝试 Worktree 分支：${task.worktree.branch || '(detached)'}`)
+          if (diffInfo.stat) handoffLines.push(`- 上次改动概览：\n${diffInfo.stat}`)
+          if (diffInfo.diff) handoffLines.push(`- 上次改动 Diff 摘录：\n\`\`\`diff\n${diffInfo.diff}\n\`\`\``)
+        }
+      }
+      if (typeof input?.note === 'string' && input.note.trim()) {
+        handoffLines.push(`- 用户补充说明：${input.note.trim().slice(0, 600)}`)
+      }
+      const handoffContext = handoffLines.join('\n').slice(0, 14000)
+
+      return await tasks.dispatch({
+        sessionId: scope.sessionId,
+        taskId,
+        memberId: targetMemberId,
+        commandId: input?.commandId || `failover-disp-${taskId}-${Date.now()}`,
+        taskContext: handoffContext,
+        ...(input?.worktreeMode ? { worktreeMode: input.worktreeMode } : {}),
+      }, { kind: 'ui_failover', actorId: 'local-owner' })
     },
     review(input) {
       const owned = ownedRun(input)
@@ -2039,10 +2444,13 @@ export function apply(ctx, config) {
         const snapshot = runtime.getStatus(scope)
         const sessionId = owned.scope.sessionId
         const controller = safeGet('sessionController')
-        if (!disposing && snapshot && !snapshot.goalCompletion && !snapshot.paused && sessionId && ctx.sessions?.get?.(sessionId) && typeof controller?.prompt === 'function') {
+        const canWake = !disposing && snapshot && !snapshot.goalCompletion && !snapshot.paused
+          && sessionId && ctx.sessions?.get?.(sessionId) && typeof controller?.prompt === 'function'
+        if (canWake) {
           const wakeKey = `${scope}:user-review:${input.commandId || out.reviewId || input.taskId}`
           if (!settledCommanderWakes.has(wakeKey)) {
             settledCommanderWakes.add(wakeKey)
+            const reviewText = `[Concerto 用户验收结论] 任务 ${input.taskId} 已由用户提交验收结论（verdict=${input.verdict}，taskState=${out.state}）。请调用 get_team_status，同步勾选计划清单并刷新 update_team_view，然后继续派发后续任务或调用 submit_decision(finish_goal) 结项。`
             queueMicrotask(async () => {
               try {
                 if (disposing) return
@@ -2050,7 +2458,7 @@ export function apply(ctx, config) {
                   requestId: `req-user-review-${input.commandId || out.reviewId || input.taskId}`,
                   sessionId,
                   mode: 'queue',
-                  content: [{ type: 'text', text: `[Concerto 用户验收结论] 任务 ${input.taskId} 已由用户提交验收结论（verdict=${input.verdict}，taskState=${out.state}）。请调用 get_team_status，同步勾选计划清单并刷新 update_team_view，然后继续派发后续任务或调用 submit_decision(finish_goal) 结项。` }],
+                  content: [{ type: 'text', text: reviewText }],
                 }, new AbortController().signal)
               } catch (error) {
                 ctx.logger?.warn?.(error)
@@ -2061,10 +2469,46 @@ export function apply(ctx, config) {
       }
       return out
     },
-    reviewFeedback(input) {
+    async reviewFeedback(input) {
       const owned = ownedRun(input)
       if (!owned.ok) return owned
-      return runtime.reviewFeedback(owned.scope.teamSessionId, input, { kind: 'user', id: 'local-owner' })
+      const { teamSessionId, sessionId } = owned.scope
+      const out = runtime.reviewFeedback(teamSessionId, input, { kind: 'user', id: 'local-owner' })
+      if (!out.ok || out.replayed) return out
+      if (!['create', 'reply'].includes(input?.action)) return out
+      const snapshot = runtime.getStatus(teamSessionId)
+      const taskId = typeof input?.taskId === 'string' ? input.taskId : ''
+      const task = (snapshot?.tasks ?? []).find((item) => item.taskId === taskId)
+      const hosted = activeHostedExecution(snapshot, taskId)
+      const decision = resolveUiWakeTarget({
+        action: 'review_feedback',
+        paused: snapshot?.paused === true,
+        goalCompletion: Boolean(snapshot?.goalCompletion),
+        disposing,
+        hostedMemberSessionId: hosted?.hostSessionId || '',
+      })
+      if (decision === 'none') return { ...out, agentWake: 'none' }
+      // 尊重用户的暂停意图：暂停期间静默记录意见，不越权唤醒 Agent。
+      if (decision === 'skipped_paused') return { ...out, agentWake: 'skipped_paused' }
+      const actionSummary = input.action === 'create' ? '用户新增了一条审查意见' : '用户补交了修订证据/回复'
+      if (decision === 'member') {
+        recordUiWakeHint(teamSessionId)
+        const notified = await promptMemberSession(hosted.hostSessionId, [
+          `[Concerto 用户审查意见] ${actionSummary}（${taskId}${task?.title ? `「${task.title}」` : ''}）。`,
+          String(out.feedback?.text || input?.text || '').slice(0, 1200),
+          '请调用 get_task 查看该意见，并在当前回合内按意见修订或说明为何不采纳。',
+        ].join('\n'))
+        return { ...out, agentWake: notified ? 'notified_member' : 'none' }
+      }
+      uiActionBridge.schedule(`${teamSessionId}:${taskId || 'run'}:review`, {
+        teamSessionId,
+        type: 'review_feedback',
+        taskId,
+        taskTitle: task?.title || '',
+        summary: actionSummary,
+        detail: String(out.feedback?.text || input?.text || '').slice(0, 600),
+      })
+      return { ...out, agentWake: 'scheduled_commander' }
     },
     answer(input) {
       const owned = ownedRun(input)
@@ -2487,101 +2931,6 @@ export function apply(ctx, config) {
     return report
   }
 
-  async function promptNonHostedCommander(scope, promptText) {
-    const text = typeof promptText === 'string' ? promptText.trim() : ''
-    if (!text) return { ok: false, code: 'invalid', detail: 'prompt required' }
-    const snapshot = runtime.getStatus(scope.teamSessionId)
-    const commander = snapshot?.metadata?.commander
-    if (!commander || !['api', 'external'].includes(commander.source)) {
-      return { ok: false, code: 'precondition_failed', detail: '当前团队指挥者为 DSH Hosted 模式，请在聊天输入框直接对话' }
-    }
-    const commanderId = commander.id || snapshot.metadata?.commanderId || 'commander'
-    const systemPrompt = buildMemberSystemPrompt({
-      memberId: commanderId,
-      roleKind: 'commander',
-      roleId: commander.roleId || 'commander',
-      source: commander.source,
-      toolProfile: 'none',
-      persona: commander.persona || '',
-      capabilities: { profile: 'none', coordinatorOnly: true },
-    })
-    const onToolCall = (name, args) => executeMemberToolCall(
-      runtime,
-      {
-        sessionId: scope.sessionId,
-        teamSessionId: scope.teamSessionId,
-        teamId: scope.teamId || snapshot.metadata?.teamId,
-        memberId: commanderId,
-        roleKind: 'commander',
-      },
-      name,
-      args,
-      {
-        submitDecision,
-        dispatchTask: (input, caller) => tasks.dispatch(input, caller),
-        dispatchReview: (input, caller) => tasks.dispatchReview(input, caller),
-        inspectTeamCapabilities,
-        inspectMemberCapability: inspectMemberCapabilityForScope,
-        offerProjectSkill,
-        requestReviewExemption,
-        askQuestion: runner.askQuestion,
-      },
-    )
-    const onActivity = (act) => {
-      runtime.recordActivity(scope.teamSessionId, {
-        memberId: commanderId,
-        kind: act.kind || 'output',
-        summary: act.summary || '',
-        ...(act.text ? { text: act.text } : {}),
-        ...(act.detail ? { detail: act.detail } : {}),
-      })
-    }
-    runtime.recordActivity(scope.teamSessionId, {
-      memberId: commanderId,
-      kind: 'message',
-      summary: `收到用户指令：${text.slice(0, 120)}`,
-      text,
-    })
-
-    if (commander.source === 'api') {
-      const history = apiCommanderHistoryByRun.get(scope.teamSessionId) ?? []
-      const res = await runApiCommanderTurn({
-        commander,
-        prompt: text,
-        history,
-        systemPrompt,
-        tools: COMMANDER_TOOL_SCHEMAS,
-        onToolCall,
-        onActivity,
-      })
-      if (res.ok && Array.isArray(res.history)) {
-        apiCommanderHistoryByRun.set(scope.teamSessionId, res.history.slice(-24))
-      }
-      return res
-    }
-
-    const adapter = connectorRegistry.get(commander.connector)
-    if (!adapter) {
-      return { ok: false, code: 'unsupported_connector', detail: `外部指挥者连接器 "${commander.connector}" 未注册` }
-    }
-    const cwd = snapshot.metadata?.cwd || defaultCwd || os.tmpdir()
-    return await runExternalCommanderTurn({
-      adapter,
-      cwd,
-      prompt: text,
-      systemPrompt,
-      tools: COMMANDER_TOOL_SCHEMAS,
-      onToolCall,
-      onActivity,
-    })
-  }
-
-  const commanderPromptRequest = async (input) => {
-    const owned = ownedRun({ ...input, commandId: input?.commandId || `cmd-prompt-${randomUUID()}` })
-    if (!owned.ok) return owned
-    return await promptNonHostedCommander(owned.scope, input?.prompt)
-  }
-
   const getRunSnapshot = (teamSessionId) => {
     const key = typeof teamSessionId === 'string' ? teamSessionId.trim() : ''
     if (!key || !runtime.listRuns().some((r) => r.teamSessionId === key)) {
@@ -2648,28 +2997,21 @@ export function apply(ctx, config) {
     }, { kind: 'user', id: 'local-owner' })
     if (!saved.ok || saved.replayed) return saved
 
-    const snapshot = runtime.getStatus(teamSessionId)
-    const commanderSource = snapshot?.metadata?.commander?.source || 'hosted'
     const promptMsg = `[Concerto 用户团队页实时建议]${saved.suggestion.taskId ? `（关联任务 ${saved.suggestion.taskId}）` : ''} 用户在团队运行期间补充了以下建议，请在当前或下一步调度中采纳并在团队视图/回复中反馈：\n${saved.suggestion.text}`
     let delivery = 'recorded'
-    if (commanderSource === 'api' || commanderSource === 'external') {
-      promptNonHostedCommander(owned.scope, promptMsg).catch((err) => ctx.logger?.warn?.(err))
-      delivery = 'dispatched_nonhosted'
-    } else {
-      const controller = safeGet('sessionController')
-      if (sessionId && typeof controller?.prompt === 'function') {
-        try {
-          await controller.prompt({
-            requestId: `req-suggest-${saved.suggestion.suggestionId}`,
-            sessionId,
-            mode: 'queue',
-            content: [{ type: 'text', text: promptMsg }],
-          }, new AbortController().signal)
-          delivery = 'queued_commander'
-        } catch (err) {
-          ctx.logger?.warn?.(err)
-          delivery = 'recorded'
-        }
+    const controller = safeGet('sessionController')
+    if (sessionId && typeof controller?.prompt === 'function') {
+      try {
+        await controller.prompt({
+          requestId: `req-suggest-${saved.suggestion.suggestionId}`,
+          sessionId,
+          mode: 'queue',
+          content: [{ type: 'text', text: promptMsg }],
+        }, new AbortController().signal)
+        delivery = 'queued_commander'
+      } catch (err) {
+        ctx.logger?.warn?.(err)
+        delivery = 'recorded'
       }
     }
     return { ...saved, delivery }
@@ -2713,9 +3055,23 @@ export function apply(ctx, config) {
       const st = statSync(resolvedTarget)
       if (!st.isFile()) return { ok: false, code: 'invalid', detail: '目标路径不是普通文件' }
       const MAX_BYTES = 48 * 1024
-      const buf = readFileSync(resolvedTarget)
-      const slice = buf.length > MAX_BYTES ? buf.subarray(0, MAX_BYTES) : buf
-      if (slice.subarray(0, 1024).includes(0)) {
+      const toRead = Math.min(st.size, MAX_BYTES)
+      const slice = Buffer.allocUnsafe(toRead)
+      let bytesRead = 0
+      if (toRead > 0) {
+        const fd = openSync(resolvedTarget, 'r')
+        try {
+          while (bytesRead < toRead) {
+            const n = readSync(fd, slice, bytesRead, toRead - bytesRead, bytesRead)
+            if (n <= 0) break
+            bytesRead += n
+          }
+        } finally {
+          closeSync(fd)
+        }
+      }
+      const actual = bytesRead === toRead ? slice : slice.subarray(0, bytesRead)
+      if (actual.subarray(0, 1024).includes(0)) {
         return { ok: false, code: 'invalid', detail: '二进制文件暂不支持文本预览' }
       }
       return {
@@ -2723,9 +3079,9 @@ export function apply(ctx, config) {
         path: resolvedTarget,
         relativePath: rawPath,
         root: matchedRoot,
-        sizeBytes: buf.length,
-        truncated: buf.length > MAX_BYTES,
-        content: slice.toString('utf8'),
+        sizeBytes: st.size,
+        truncated: st.size > MAX_BYTES,
+        content: actual.toString('utf8'),
       }
     } catch (error) {
       return { ok: false, code: 'invalid', detail: `读取文件失败：${error?.message || error}` }
@@ -2774,14 +3130,46 @@ export function apply(ctx, config) {
       const owned = ownedRun({ ...input, commandId: input?.commandId || 'wt-batch-inspect' })
       if (!owned.ok) return owned
       const entries = worktreeActions.collectWorktreeEntries(owned.scope.teamSessionId)
-      return inspectBatchWorktrees(entries)
+      const inspected = inspectBatchWorktrees(entries)
+      const teamId = owned.metadata?.teamId
+      const team = teamId ? store.getTeam(teamId)?.team : null
+      const verificationCommand = typeof team?.verificationCommand === 'string' ? team.verificationCommand.trim() : ''
+      return {
+        ...inspected,
+        ...(verificationCommand ? { verificationCommand } : {}),
+      }
     },
-    batchMerge(input) {
+    async batchMerge(input) {
       const owned = ownedRun({ ...input, commandId: input?.commandId || `wt-batch-merge-${Date.now()}` })
       if (!owned.ok) return owned
       const entries = worktreeActions.collectWorktreeEntries(owned.scope.teamSessionId, input?.taskIds)
       if (entries.length === 0) return { ok: false, code: 'not_found', detail: '当前运行没有可合并的 Git Worktree' }
-      return batchMergeWorktrees(entries, { cleanupAfterMerge: input?.cleanupAfterMerge !== false })
+      const wantCleanup = input?.cleanupAfterMerge !== false
+      const wantVerify = input?.verifyAfterMerge === true
+      const teamId = owned.metadata?.teamId
+      const team = teamId ? store.getTeam(teamId)?.team : null
+      const verificationCommand = typeof team?.verificationCommand === 'string' ? team.verificationCommand.trim() : ''
+      if (wantVerify && verificationCommand) {
+        const merged = batchMergeWorktrees(entries, { cleanupAfterMerge: false })
+        if (!merged.ok) return merged
+        const repoRoot = entries.find((e) => e.worktree?.repositoryRoot)?.worktree?.repositoryRoot || owned.metadata?.cwd || defaultCwd
+        const verification = await runVerificationCommand({
+          command: verificationCommand,
+          cwd: repoRoot,
+          timeoutMs: team?.verificationTimeoutMs ?? 60000,
+        })
+        if (verification.ok && wantCleanup) {
+          for (const resItem of merged.results) {
+            if (!resItem.ok) continue
+            const matched = entries.find((e) => e.taskId === resItem.taskId)
+            if (matched?.worktree) {
+              resItem.cleaned = removeGitWorktree(matched.worktree)
+            }
+          }
+        }
+        return { ...merged, ok: merged.ok && verification.ok, verification }
+      }
+      return batchMergeWorktrees(entries, { cleanupAfterMerge: wantCleanup })
     },
   }
 
@@ -2814,9 +3202,8 @@ export function apply(ctx, config) {
       store,
       checkHostedConnection,
       checkApiConnection,
-      listApiModels,
+      listApiModels: listApiModelsWithSecrets,
       listLlmCatalog,
-      commanderPrompt: commanderPromptRequest,
       getSnapshot: getRunSnapshot,
       exportRunReport,
       teamMemory,
@@ -2865,6 +3252,7 @@ export function apply(ctx, config) {
       scopeOf,
       submitDecision,
       dispatchTask: (input, caller) => tasks.dispatch(input, caller),
+      dispatchTasksBatch: (input, caller) => tasks.dispatchBatch(input, caller),
       dispatchReview: (input, caller) => tasks.dispatchReview(input, caller),
       inspectTeamCapabilities,
       inspectMemberCapability: inspectMemberCapabilityForScope,
@@ -2876,6 +3264,8 @@ export function apply(ctx, config) {
     for (const teamSessionId of runtime.runsWithPendingAutomaticReview()) wakeAutomaticReview(teamSessionId)
     return () => {
       disposing = true
+      // 卸载时必须清掉未触发的防抖定时器，否则测试与热重载都会留下悬挂句柄。
+      try { uiActionBridge.dispose() } catch { /* ignore */ }
       runner.dispose()
       try { if (typeof disposeHostedSessionObserver === 'function') disposeHostedSessionObserver() } catch { /* ignore */ }
       hostedEventLog.clear()

@@ -491,16 +491,25 @@ var TEAM_TOOLS = [
   "get_team_status",
   "submit_decision",
   "dispatch_task",
+  "dispatch_tasks_batch",
   "dispatch_review",
+  "search_project_context",
+  "search_experience",
+  "record_experience",
   "list_skills",
   "read_skill",
   "publish_project_skill",
+  "offer_project_skill",
   "manage_member_duties",
   "read_project_skill",
   "get_task",
+  "ask_task_question",
+  "request_review_exemption",
+  "ask_member_question_user",
   "report_progress",
   "submit_result",
   "submit_review",
+  "manage_review_feedback",
   "publish_view_object",
   "patch_view_object",
   "list_view_objects",
@@ -599,6 +608,8 @@ var EVENT_LABEL = {
   "task.blocked": "\u4EFB\u52A1\u963B\u585E",
   "task.cancelled": "\u4EFB\u52A1\u53D6\u6D88",
   "task.unblocked": "\u4EFB\u52A1\u89E3\u9664\u963B\u585E",
+  "task.steered": "\u{1F4AC} \u4E2D\u9014\u63D2\u8BDD",
+  "task.steer_delivered": "\u2713 \u6210\u5458\u5DF2\u6536\u5230\u63D2\u8BDD",
   "worktree.prepared": "\u5DF2\u521B\u5EFA\u9694\u79BB Worktree",
   "worktree.dirty_detected": "\u68C0\u6D4B\u5230\u672A\u63D0\u4EA4\u5DE5\u4F5C\u533A\u53D8\u66F4",
   "worktree.fallback_shared": "\u56DE\u9000\u5171\u4EAB\u76EE\u5F55\u6267\u884C",
@@ -612,8 +623,6 @@ var EVENT_LABEL = {
   "skill.delivered": "\u6D3E\u53D1\u51BB\u7ED3\u65B9\u6CD5",
   "user.suggestion": "\u7528\u6237\u4E2D\u9014\u5EFA\u8BAE",
   "task.auto_cascaded": "\u26A1 \u81EA\u52A8\u7011\u5E03\u63A5\u529B",
-  "race.started": "\u{1F3C1} \u542F\u52A8\u53CC\u89E3\u8D5B\u9A6C",
-  "race.winner_selected": "\u{1F3C6} \u91C7\u7EB3\u8D5B\u9A6C\u80DC\u8005",
   "verification.passed": "\u2705 \u9A8C\u8BC1\u95E8\u7981\u901A\u8FC7",
   "verification.failed": "\u274C \u9A8C\u8BC1\u95E8\u7981\u672A\u901A\u8FC7",
   "memory.updated": "\u{1F9E0} \u56E2\u961F\u8BB0\u5FC6\u5DF2\u66F4\u65B0",
@@ -1319,6 +1328,7 @@ function readHostChatMessages(sessionId) {
 }
 var sessionReaders = /* @__PURE__ */ new Map();
 var streamListenersBySession = /* @__PURE__ */ new Map();
+var commanderListenersBySession = /* @__PURE__ */ new Map();
 function subscribeExecutionStream(sessionId, listener) {
   if (!sessionId || typeof listener !== "function") return () => {
   };
@@ -1331,6 +1341,20 @@ function subscribeExecutionStream(sessionId, listener) {
   return () => {
     set.delete(listener);
     if (set.size === 0) streamListenersBySession.delete(sessionId);
+  };
+}
+function subscribeCommanderActivity(sessionId, listener) {
+  if (!sessionId || typeof listener !== "function") return () => {
+  };
+  let set = commanderListenersBySession.get(sessionId);
+  if (!set) {
+    set = /* @__PURE__ */ new Set();
+    commanderListenersBySession.set(sessionId, set);
+  }
+  set.add(listener);
+  return () => {
+    set.delete(listener);
+    if (set.size === 0) commanderListenersBySession.delete(sessionId);
   };
 }
 function sessionReader(sessionId) {
@@ -1389,6 +1413,21 @@ function sessionReader(sessionId) {
         eventSource.addEventListener("stream", (ev) => {
           sseConnected = true;
           const set = streamListenersBySession.get(sessionId);
+          if (!set || set.size === 0) return;
+          try {
+            const payload = JSON.parse(ev.data || "{}");
+            for (const fn2 of set) {
+              try {
+                fn2(payload);
+              } catch {
+              }
+            }
+          } catch {
+          }
+        });
+        eventSource.addEventListener("commander", (ev) => {
+          sseConnected = true;
+          const set = commanderListenersBySession.get(sessionId);
           if (!set || set.size === 0) return;
           try {
             const payload = JSON.parse(ev.data || "{}");
@@ -1906,14 +1945,50 @@ var TEAM_CSS = `
     overflow-anchor: none;
     height: 100%;
     overflow: auto;
-    padding: 0 clamp(12px, 2%, 24px) 160px;
+    padding: 0 clamp(12px, 2%, 24px) 36px;
     border-radius: var(--cc-radius-card);
     background: var(--dsw-alias-bg-base, var(--cc-fb-bg-base));
     display: flex;
     flex-direction: column;
     gap: var(--cc-space-6);
   }
-  .concerto-team-view > :is(.concerto-hero, .concerto-tab-content) { width: 100%; max-width: 1440px; margin-inline: auto; flex: none; min-width: 0; }
+  .concerto-team-view > :is(.concerto-hero, .concerto-flow-top, .concerto-tab-content) { width: 100%; max-width: 1440px; margin-inline: auto; flex: none; min-width: 0; }
+  /* \u56E2\u961F\u9875\u5F7B\u5E95\u6E05\u573A\uFF1ADSH \u628A conversation.view \u4E0E\u5E95\u90E8\u8F93\u5165\u533A [data-composer-seat] \u6E32\u67D3\u5728\u540C\u4E00\u4E2A
+     [data-conversation-scroll] \u5BB9\u5668\u4E0B\uFF0C\u8FD9\u91CC\u53EA\u5728\u56E2\u961F\u89C6\u56FE\u5904\u4E8E\u8BE5\u6EDA\u52A8\u5BB9\u5668\u5185\u65F6\u9690\u85CF\u540C\u7EA7\u8F93\u5165\u533A\u3002
+     :has() \u8BA9\u89C4\u5219\u968F\u89C6\u56FE\u5378\u8F7D\u81EA\u52A8\u5931\u6548\u2014\u2014\u5207\u56DE\u300C\u5BF9\u8BDD\u300D\u9875\u7B7E\u540E\u5BBF\u4E3B\u8F93\u5165\u533A\u65E0\u635F\u6062\u590D\uFF0C\u65E0\u9700\u4EFB\u4F55 JS \u56DE\u6EDA\u3002
+     \u6CE8\u610F\uFF1ATeamHome \u6839\u5BB9\u5668\u7684 data-conversation-composer-overlay \u5FC5\u987B\u4FDD\u7559\uFF0CDSH \u4F9D\u8D56\u5B83\u9690\u85CF\u7A84\u804A\u5929
+     \u5BBD\u5EA6\u62D6\u62FD\u624B\u67C4 .an3WzG_widthHandle \u5E76\u7ED9\u81EA\u5B9A\u4E49\u89C6\u56FE\u5168\u5BBD\u5185\u90E8\u6EDA\u52A8\u3002 */
+  [data-conversation-scroll]:has([data-concerto-team-view]) > [data-composer-seat] {
+    display: none !important;
+  }
+  .concerto-flow-top { display: flex; flex-direction: column; gap: var(--cc-space-3); }
+  .concerto-flow-top:empty { display: none; }
+  .concerto-overview-stage-card { display: flex; flex-direction: column; gap: var(--cc-space-3); padding: var(--cc-space-4) var(--cc-space-5); border: 1px solid var(--cc-border); border-radius: var(--cc-radius-lg); background: var(--cc-card-bg); backdrop-filter: var(--cc-backdrop-blur); -webkit-backdrop-filter: var(--cc-backdrop-blur); }
+  .concerto-live-now { display: flex; flex-direction: column; gap: var(--cc-space-2); padding: var(--cc-space-3) var(--cc-space-4); border: 1px solid var(--cc-accent-border); border-radius: var(--cc-radius-lg); background: var(--cc-card-bg); box-shadow: var(--cc-shadow-soft); }
+  .concerto-live-now-bar { display: flex; align-items: center; justify-content: space-between; gap: var(--cc-space-2); flex-wrap: wrap; }
+  .concerto-live-now-list { display: flex; flex-direction: column; gap: var(--cc-space-2); }
+  .concerto-live-now-card { display: flex; flex-direction: column; gap: var(--cc-space-2); padding: var(--cc-space-3); border: 1px solid var(--cc-border-subtle); border-radius: var(--cc-radius-ctrl); background: var(--cc-card-nested-bg); }
+  .concerto-live-now-card[data-state="waiting_approval"], .concerto-live-now-card[data-state="waiting_input"] { border-color: var(--cc-state-attention); }
+  .concerto-live-now-head { display: flex; align-items: center; justify-content: space-between; gap: var(--cc-space-2); flex-wrap: wrap; }
+  .concerto-live-now-who, .concerto-live-now-actions { display: flex; align-items: center; gap: var(--cc-space-2); min-width: 0; flex-wrap: wrap; }
+  .concerto-live-now-task { font-size: var(--cc-fs-meta); color: var(--cc-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 360px; }
+  .concerto-live-now-cmd { font-size: var(--cc-fs-code); font-family: var(--cc-font-mono); color: var(--cc-state-attention); padding: 4px 8px; border-radius: var(--cc-radius-ctrl); background: var(--cc-card-bg); overflow-wrap: anywhere; }
+  .concerto-live-now-tags { display: flex; flex-wrap: wrap; gap: 4px; }
+  .concerto-live-now-log { margin: 0; padding: 6px 8px; border-radius: var(--cc-radius-ctrl); background: var(--cc-card-bg); font-family: var(--cc-font-mono); font-size: var(--cc-fs-code); color: var(--cc-text-secondary); white-space: pre-wrap; word-break: break-word; max-height: 92px; overflow: hidden; }
+  .concerto-live-now-log--expanded { max-height: 240px; overflow: auto; }
+  .concerto-live-now-qform { display: flex; flex-direction: column; gap: 6px; padding: 8px 10px; border: 1px solid var(--cc-state-attention); border-radius: var(--cc-radius-ctrl); background: var(--cc-card-bg); }
+  .concerto-live-now-qtext { font-size: var(--cc-fs-meta); color: var(--cc-text-primary); }
+  .concerto-live-now-qrow { display: flex; align-items: center; gap: 6px; }
+  .concerto-live-now-qrow > .concerto-input { flex: 1 1 auto; min-width: 0; }
+  .concerto-commander-live { display: flex; align-items: center; gap: var(--cc-space-2); padding: 6px var(--cc-space-3); border: 1px solid var(--cc-border-subtle); border-radius: var(--cc-radius-ctrl); background: var(--cc-card-bg); font-size: var(--cc-fs-caption); min-width: 0; }
+  .concerto-commander-live-text { flex: 1 1 auto; min-width: 0; color: var(--cc-text-secondary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .concerto-failover-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; width: 100%; padding: 6px 10px; border: 1px solid var(--cc-accent-border); border-radius: var(--cc-radius-ctrl); background: var(--cc-card-nested-bg); }
+  .concerto-pulse-feed { padding: var(--cc-space-2) var(--cc-space-3); border: 1px solid var(--cc-border-subtle); border-radius: var(--cc-radius-ctrl); background: var(--cc-card-bg); }
+  .concerto-pulse-list { list-style: none; margin: var(--cc-space-2) 0 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+  .concerto-pulse-item { display: flex; align-items: center; gap: var(--cc-space-2); font-size: var(--cc-fs-caption); color: var(--cc-text-secondary); min-width: 0; flex-wrap: wrap; }
+  .concerto-pulse-time { color: var(--cc-text-muted); font-family: var(--cc-font-mono); flex: none; }
+  .concerto-pulse-who { color: var(--cc-text); flex: none; }
+  .concerto-pulse-detail { color: var(--cc-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 420px; }
   .concerto-tab-content { display: flex; flex-direction: column; gap: var(--cc-space-6); }
   .concerto-tab-content[data-concerto-tabpanel="tasks"], .concerto-tab-content[data-concerto-tabpanel="artifacts"] { gap: var(--cc-space-4); }
   .concerto-tab-content, .concerto-tab-content [data-concerto-section], .concerto-task-module, .concerto-card { scroll-margin-block: 16px; }
@@ -2063,6 +2138,114 @@ var TEAM_CSS = `
   .concerto-key-task-main > strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .concerto-key-task-member { font-size: var(--cc-fs-caption); color: var(--cc-text-muted); white-space: nowrap; }
   .concerto-key-task-side .concerto-id { color: var(--cc-text-muted); min-width: 52px; text-align: end; }
+
+  /* \u6309\u9700\u547C\u51FA\u4E0A\u4E0B\u6587\u5C0F\u5BF9\u8BDD\u6846\uFF08QuickAskPopover\uFF09\u4E0E\u5212\u9009\u8FFD\u95EE\u6D6E\u6807 */
+  .concerto-quick-ask {
+    position: fixed;
+    z-index: 40;
+    right: var(--cc-space-5);
+    bottom: calc(var(--cc-space-6) + 44px);
+    width: min(420px, calc(100vw - 24px));
+    max-width: calc(100vw - 24px);
+    max-height: min(70dvh, 560px);
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    gap: var(--cc-space-2);
+    padding: var(--cc-space-3);
+    border: 1px solid var(--cc-border);
+    border-radius: var(--cc-radius-lg);
+    corner-shape: var(--cc-corner-shape);
+    background: var(--cc-card-bg);
+    backdrop-filter: var(--cc-backdrop-blur);
+    -webkit-backdrop-filter: var(--cc-backdrop-blur);
+    box-shadow: var(--cc-shadow-pop);
+    color: var(--cc-text-primary);
+    animation: concerto-rise var(--cc-dur-fast) var(--cc-ease);
+  }
+  .concerto-quick-ask-head {
+    display: flex; align-items: center; justify-content: space-between; gap: var(--cc-space-2);
+    min-width: 0; padding-bottom: var(--cc-space-1);
+    border-bottom: 1px solid var(--cc-border-subtle);
+    cursor: grab; touch-action: none; user-select: none;
+  }
+  .concerto-quick-ask-head:active { cursor: grabbing; }
+  .concerto-quick-ask-head-title { min-width: 0; font-size: var(--cc-fs-meta); font-weight: var(--cc-fw-heading); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .concerto-quick-ask-head-actions { display: flex; align-items: center; gap: var(--cc-space-1); cursor: default; }
+  .concerto-quick-ask-pin { min-height: 24px; padding-inline: var(--cc-space-2); font-size: var(--cc-fs-caption); }
+  .concerto-quick-ask-pin[aria-pressed="true"] { border-color: var(--cc-accent-border); background: var(--cc-accent-soft); color: var(--cc-accent-text); }
+  .concerto-quick-ask-anchor { display: flex; align-items: center; gap: var(--cc-space-2); min-width: 0; flex-wrap: wrap; }
+  .concerto-quick-ask-anchor-chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  /* \u53CC\u901A\u9053\u5206\u6BB5\u5F00\u5173\uFF1A\u76F4\u8FBE\u6210\u5458 vs \u53D1\u7ED9\u6307\u6325\u8005 */
+  .concerto-quick-ask-targets {
+    display: flex; align-items: center; gap: var(--cc-space-1); flex-wrap: wrap;
+    padding: var(--cc-space-1) 0;
+  }
+  .concerto-quick-ask-target {
+    min-height: 24px; padding: 2px var(--cc-space-2);
+    font-size: var(--cc-fs-caption); white-space: nowrap;
+    border: 1px solid var(--cc-border-subtle); border-radius: var(--cc-radius-pill);
+    background: transparent; color: var(--cc-text-secondary); cursor: pointer;
+  }
+  .concerto-quick-ask-target[aria-pressed="true"] {
+    border-color: var(--cc-accent-border); background: var(--cc-accent-soft); color: var(--cc-accent-text);
+  }
+  .concerto-quick-ask-target:disabled { cursor: not-allowed; opacity: 0.55; }
+  /* \u4EFB\u52A1\u5361\u7247\u4E0A\u7684\u63D2\u8BDD\u72B6\u6001\u5FAE\u82AF\u7247\uFF08\u5DF2\u9001\u8FBE / \u5F85\u7EED\u8DD1 / \u5DF2\u8F6C\u4EA4\u6307\u6325\u8005\uFF09 */
+  .concerto-steer-chip {
+    display: inline-flex; align-items: center; gap: var(--cc-space-1);
+    padding: 1px var(--cc-space-2); max-width: 100%;
+    border: 1px solid var(--cc-border-subtle); border-radius: var(--cc-radius-pill);
+    background: var(--cc-card-nested-bg); color: var(--cc-text-secondary);
+    font-size: var(--cc-fs-caption); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .concerto-steer-chip[data-state="delivered"] { border-color: var(--cc-accent-soft-border); color: var(--cc-state-done); }
+  .concerto-steer-chip[data-state="fallback"] { border-color: var(--cc-border); color: var(--cc-text-muted); }
+  /* \u754C\u9762\u52A8\u4F5C\u8F7B\u56DE\u6267\uFF1A3 \u79D2\u81EA\u52A8\u6DE1\u51FA\uFF08\u670D\u52A1\u7AEF agentWake \u7684\u771F\u5B9E\u7ED3\u679C\uFF09 */
+  .concerto-ui-notice {
+    margin: 0; padding: var(--cc-space-1) var(--cc-space-2);
+    border: 1px solid var(--cc-accent-soft-border); border-radius: var(--cc-radius-ctrl);
+    background: var(--cc-accent-soft); color: var(--cc-accent-text);
+    font-size: var(--cc-fs-caption);
+    animation: concerto-rise var(--cc-dur-fast) var(--cc-ease), concerto-notice-fade var(--cc-dur-slow) var(--cc-ease) 2.4s forwards;
+  }
+  .concerto-quick-ask-quote { display: flex; align-items: flex-start; gap: var(--cc-space-1); padding: var(--cc-space-1) var(--cc-space-2); border-inline-start: 2px solid var(--cc-accent-border); border-radius: var(--cc-radius-xs); background: var(--cc-card-nested-bg); }
+  .concerto-quick-ask-quote-text { flex: 1 1 auto; min-width: 0; color: var(--cc-text-secondary); font-size: var(--cc-fs-caption); line-height: 1.5; overflow-wrap: anywhere; }
+  .concerto-quick-ask-phrases { display: flex; align-items: center; flex-wrap: wrap; gap: var(--cc-space-1); }
+  .concerto-quick-ask-phrase { min-height: 24px; font-size: var(--cc-fs-caption); text-align: start; }
+  .concerto-quick-ask-manage { display: flex; flex-direction: column; gap: var(--cc-space-1); padding: var(--cc-space-2); border: 1px solid var(--cc-border-subtle); border-radius: var(--cc-radius-ctrl); background: var(--cc-card-nested-bg); }
+  .concerto-quick-ask-manage-row { display: flex; align-items: center; gap: var(--cc-space-1); }
+  .concerto-quick-ask-manage-row > .concerto-input { flex: 1 1 auto; min-width: 0; }
+  .concerto-quick-ask-manage-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; max-height: 132px; overflow: auto; }
+  .concerto-quick-ask-manage-list > li { display: flex; align-items: center; justify-content: space-between; gap: var(--cc-space-2); padding: 2px 0; font-size: var(--cc-fs-caption); color: var(--cc-text-secondary); overflow-wrap: anywhere; }
+  .concerto-quick-ask-input { min-height: 64px; }
+  .concerto-quick-ask-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--cc-space-2); }
+  .concerto-quick-ask-receipt { margin: 0; font-size: var(--cc-fs-caption); color: var(--cc-state-done); }
+  .concerto-selection-ask {
+    position: fixed;
+    z-index: 50;
+    transform: translate(-50%, -100%);
+    display: inline-flex; align-items: center; gap: var(--cc-space-1);
+    min-height: 28px; padding: var(--cc-space-1) var(--cc-space-3);
+    border: 1px solid var(--cc-accent-border); border-radius: var(--cc-radius-pill);
+    background: var(--cc-card-bg); color: var(--cc-accent-text);
+    box-shadow: var(--cc-shadow-pop);
+    font-size: var(--cc-fs-caption); font-weight: var(--cc-fw-strong);
+    white-space: nowrap; cursor: pointer;
+    animation: concerto-rise var(--cc-dur-fast) var(--cc-ease);
+  }
+  .concerto-quick-ask-mini { min-height: 24px; padding: 2px var(--cc-space-1); font-size: var(--cc-fs-caption); flex: none; }
+  @media (max-width: 640px) {
+    .concerto-quick-ask {
+      left: 50%;
+      right: auto;
+      top: auto;
+      bottom: var(--cc-space-4);
+      transform: translateX(-50%);
+      max-height: min(72dvh, 480px);
+    }
+    .concerto-quick-ask-head { cursor: default; }
+  }
 
   .concerto-filter-bar {
     display: flex; align-items: center; gap: var(--cc-space-3); flex-wrap: wrap;
@@ -2526,10 +2709,6 @@ var TEAM_CSS = `
   .concerto-palette-list { display: flex; flex-direction: column; gap: 4px; max-height: 52vh; overflow: auto; }
   .concerto-palette-item { display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%; text-align: left; padding: 7px 10px; border: 1px solid transparent; border-radius: var(--cc-radius-ctrl); background: transparent; color: var(--cc-text-primary); font: inherit; font-size: var(--cc-fs-meta); cursor: pointer; }
   .concerto-palette-item:hover, .concerto-palette-item[data-active="true"] { border-color: var(--cc-accent-border); background: var(--cc-accent-soft); }
-  /* A/B Compare Race Board */
-  .concerto-race-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--cc-space-3); width: 100%; }
-  .concerto-race-col { display: flex; flex-direction: column; gap: var(--cc-space-2); padding: var(--cc-space-3); border: 1px solid var(--cc-border-subtle); border-radius: var(--cc-radius-card); background: var(--cc-card-bg); min-width: 0; }
-  .concerto-race-col[data-winner="true"] { border-color: var(--cc-state-done); box-shadow: 0 0 0 2px var(--cc-state-done-bg); }
   /* Live Battle Map node pulse & point-on-diagram command bar */
   .concerto-battle-node--running > rect:first-of-type { stroke: var(--cc-state-running); stroke-width: 2; animation: concerto-battle-pulse 1.8s ease-in-out infinite; }
   .concerto-battle-node--done > rect:first-of-type { stroke: var(--cc-state-done); stroke-width: 1.5; }
@@ -2559,12 +2738,14 @@ var TEAM_CSS = `
   @keyframes concerto-tab-in { from { transform: scaleX(.4); opacity: 0; } to { transform: none; opacity: 1; } }
   @keyframes concerto-drawer-in { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }
   @keyframes concerto-pop-in { from { transform: scale(.98); opacity: 0; } to { transform: none; opacity: 1; } }
+  /* \u754C\u9762\u52A8\u4F5C\u8F7B\u56DE\u6267\uFF1A2.4s \u540E\u5F00\u59CB\u6DE1\u51FA\uFF0C3s \u65F6\u7EC4\u4EF6\u5378\u8F7D\uFF0C\u4E24\u5C42\u90FD\u4E0D\u7A81\u5140 */
+  @keyframes concerto-notice-fade { to { opacity: 0; } }
   .concerto-tab-content { animation: concerto-fade-in var(--cc-dur) var(--cc-ease); }
   .concerto-attention-popover, .concerto-hero-menu-list { animation: concerto-rise var(--cc-dur-fast) var(--cc-ease); }
   @media (prefers-reduced-motion: reduce) {
     .concerto-surface *, .concerto-surface *::before, .concerto-surface *::after { transition: none !important; }
     .concerto-sprite svg, .concerto-message-avatar svg, .concerto-sprite .concerto-halo-pulse, .concerto-semantic-pill::before, .concerto-stage-arc, .concerto-stage-arc--dispatch, .concerto-stage-arc--handoff, .concerto-live-node--celebrate, .concerto-speech-bubble, .concerto-stage-node--commander .concerto-pixel, .concerto-stage-inspector, .concerto-battle-node--running > rect:first-of-type, .concerto-point-cmd-bar { animation: none !important; }
-    .concerto-live-dot::before, .concerto-tab-btn::after, .concerto-tab-content, .concerto-board-card-list > li, .concerto-jump-banner, .concerto-attention-popover, .concerto-hero-menu-list, .concerto-drawer[open], .concerto-canvas-modal[open], .concerto-drawer::backdrop, .concerto-canvas-modal::backdrop { animation: none !important; }
+    .concerto-live-dot::before, .concerto-tab-btn::after, .concerto-tab-content, .concerto-board-card-list > li, .concerto-jump-banner, .concerto-attention-popover, .concerto-hero-menu-list, .concerto-quick-ask, .concerto-selection-ask, .concerto-drawer[open], .concerto-canvas-modal[open], .concerto-drawer::backdrop, .concerto-canvas-modal::backdrop { animation: none !important; }
     .concerto-kcard:hover, .concerto-btn:active:not(:disabled) { transform: none; }
     .concerto-task-highlight, .concerto-card-highlight { animation: none !important; outline: 2px solid var(--cc-accent); }
   }
@@ -2632,6 +2813,259 @@ var TEAM_CSS = `
     .concerto-canvas-modal { width: 100%; max-width: 100%; height: 100dvh; max-height: 100dvh; border: 0; border-radius: 0; }
   }
   @media (max-width: 600px) { .concerto-panel { top: 56px; right: 16px; max-height: calc(100dvh - 280px); } }
+
+  /* ---------------- \u5B9E\u65F6\u4EFB\u52A1\u6267\u884C\u5730\u56FE ---------------- */
+  .concerto-map-workspace {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--cc-space-3);
+    align-items: start;
+    margin-top: var(--cc-space-3);
+    min-width: 0;
+  }
+  .concerto-map-workspace[data-has-inspector="true"] {
+    grid-template-columns: minmax(0, 1fr) minmax(280px, 380px);
+  }
+  @media (max-width: 960px) {
+    .concerto-map-workspace[data-has-inspector="true"] { grid-template-columns: minmax(0, 1fr); }
+  }
+  .concerto-exec-map {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    gap: var(--cc-space-2);
+    min-width: 0;
+    padding: var(--cc-space-2);
+    border: 1px solid var(--cc-border);
+    border-radius: var(--cc-radius-card);
+    background: var(--cc-card-nested-bg);
+  }
+  .concerto-exec-map-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--cc-space-2);
+    min-width: 0;
+  }
+  .concerto-map-seg {
+    display: inline-flex;
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--cc-border-subtle);
+    border-radius: var(--cc-radius-pill);
+    background: var(--cc-card-bg);
+  }
+  .concerto-map-tool-btn {
+    padding: 3px 9px;
+    border: 0;
+    border-radius: var(--cc-radius-pill);
+    background: transparent;
+    color: var(--cc-text-secondary);
+    font-family: inherit;
+    font-size: var(--cc-fs-caption);
+    line-height: 1.5;
+    cursor: pointer;
+  }
+  .concerto-map-tool-btn:hover { color: var(--cc-text-primary); }
+  .concerto-map-tool-btn[aria-pressed="true"] {
+    background: var(--cc-accent-soft);
+    color: var(--cc-accent-text);
+    font-weight: var(--cc-fw-strong);
+  }
+  .concerto-map-tool-btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .concerto-map-tool-btn:focus-visible { outline: 2px solid var(--cc-accent); outline-offset: 1px; }
+  .concerto-map-zoom-value { min-width: 3.2em; font-variant-numeric: tabular-nums; }
+  .concerto-map-legend {
+    display: inline-flex;
+    gap: var(--cc-space-2);
+    margin-inline-start: auto;
+    color: var(--cc-text-muted);
+    font-size: var(--cc-fs-micro);
+  }
+  .concerto-map-legend-item { display: inline-flex; align-items: center; gap: 4px; }
+  .concerto-map-legend-line { display: inline-block; width: 18px; height: 0; border-top: 1px solid var(--cc-border); }
+  .concerto-map-legend-line[data-kind="stacked"] { border-top-style: dashed; border-top-color: var(--cc-accent); }
+
+  .concerto-exec-map-viewport {
+    position: relative;
+    overflow: hidden;
+    height: clamp(360px, 50vh, 540px);
+    border: 1px solid var(--cc-border-subtle);
+    border-radius: var(--cc-radius-card);
+    background: var(--cc-card-bg);
+    cursor: grab;
+    touch-action: none;
+  }
+  .concerto-exec-map[data-expanded="true"] .concerto-exec-map-viewport { height: min(78vh, 820px); }
+  .concerto-exec-map-viewport[data-panning="true"] { cursor: grabbing; }
+  .concerto-exec-map-stage { position: absolute; inset: 0; transform-origin: 0 0; will-change: transform; }
+
+  .concerto-map-edge-layer { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
+  .concerto-map-edge {
+    fill: none;
+    stroke: var(--cc-border);
+    stroke-width: 1.2;
+    stroke-linecap: round;
+    transition: opacity var(--ds-transition-duration, 0.2s) var(--ds-ease-in-out, ease), stroke var(--ds-transition-duration, 0.2s) var(--ds-ease-in-out, ease);
+  }
+  .concerto-map-edge[data-kind="dispatch"] { stroke-dasharray: 3 5; opacity: 0.65; }
+  .concerto-map-edge[data-kind="stacked"] { stroke: var(--cc-accent); stroke-dasharray: 7 5; }
+  .concerto-map-edge[data-active="true"] { stroke: var(--cc-accent); stroke-width: 1.8; opacity: 1; }
+  .concerto-map-edge[data-highlighted="true"] { stroke: var(--cc-accent); stroke-width: 2; opacity: 1; }
+  .concerto-map-edge[data-dimmed="true"] { opacity: 0.2; }
+  .concerto-map-edge[data-kind="stacked"][data-highlighted="true"] { stroke-dasharray: 7 5; }
+
+  .concerto-map-pulse {
+    position: absolute;
+    left: 0;
+    top: 0;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--cc-accent-fill);
+    opacity: 0.85;
+    pointer-events: none;
+    offset-rotate: 0deg;
+    animation: concerto-map-pulse 3.2s linear infinite;
+  }
+  @keyframes concerto-map-pulse {
+    from { offset-distance: 0%; }
+    to { offset-distance: 100%; }
+  }
+
+  .concerto-map-node {
+    position: absolute;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    box-sizing: border-box;
+    padding: var(--cc-space-2);
+    overflow: hidden;
+    border: 1px solid var(--cc-border);
+    border-left: 3px solid var(--cc-border);
+    border-radius: var(--cc-radius-card);
+    background: var(--cc-card-bg);
+    color: var(--cc-text-primary);
+    font-family: var(--cc-font-sans);
+    cursor: pointer;
+    user-select: text;
+    transition: border-color 0.18s var(--ds-ease-in-out, ease), box-shadow 0.18s var(--ds-ease-in-out, ease), opacity 0.18s var(--ds-ease-in-out, ease);
+  }
+  .concerto-map-node:hover { border-color: var(--cc-accent); }
+  .concerto-map-node[data-selected="true"] { box-shadow: 0 0 0 2px var(--cc-accent); }
+  .concerto-map-node[data-dimmed="true"] { opacity: 0.5; }
+  .concerto-map-node[data-tone="running"] { border-left-color: var(--cc-state-running); }
+  .concerto-map-node[data-tone="attention"] { border-left-color: var(--cc-state-attention); }
+  .concerto-map-node[data-tone="review"] { border-left-color: var(--cc-state-review); }
+  .concerto-map-node[data-tone="blocked"] { border-left-color: var(--cc-state-blocked); }
+  .concerto-map-node[data-tone="completed"] { border-left-color: var(--cc-state-done); }
+  .concerto-map-node[data-tone="unknown"] { border-left-color: var(--cc-state-unknown); }
+  .concerto-map-node--commander { border-left-color: var(--cc-accent); background: var(--cc-accent-soft); }
+
+  .concerto-map-node-head { display: flex; flex-shrink: 0; align-items: center; gap: 6px; min-width: 0; }
+  .concerto-map-node-glyph { display: inline-flex; color: var(--cc-accent-text); }
+  .concerto-map-node-title {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--cc-fs-body);
+    font-weight: var(--cc-fw-heading);
+  }
+  .concerto-map-node-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: 0 0 auto;
+    padding: 1px 7px;
+    border: 1px solid var(--cc-border-subtle);
+    border-radius: var(--cc-radius-pill);
+    color: var(--cc-text-secondary);
+    font-size: var(--cc-fs-micro);
+    white-space: nowrap;
+  }
+  .concerto-map-node-status-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--cc-text-muted); }
+  .concerto-map-node-status-dot[data-tone="running"] { background: var(--cc-state-running); }
+  .concerto-map-node-status-dot[data-tone="attention"] { background: var(--cc-state-attention); }
+  .concerto-map-node-status-dot[data-tone="review"] { background: var(--cc-state-review); }
+  .concerto-map-node-status-dot[data-tone="blocked"] { background: var(--cc-state-blocked); }
+  .concerto-map-node-status-dot[data-tone="completed"] { background: var(--cc-state-done); }
+  .concerto-map-node-status-dot[data-tone="unknown"] { background: var(--cc-state-unknown); }
+
+  .concerto-map-node-body { flex: 1 1 auto; min-height: 0; overflow: hidden; display: flex; flex-direction: column; gap: 4px; }
+  .concerto-map-node-summary {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    margin: 0;
+    overflow: hidden;
+    color: var(--cc-text-secondary);
+    font-size: var(--cc-fs-caption);
+    line-height: 1.45;
+    word-break: break-word;
+  }
+  .concerto-map-node-meta { display: flex; flex-wrap: wrap; gap: 6px; color: var(--cc-text-muted); font-size: var(--cc-fs-micro); }
+  .concerto-map-progress { color: var(--cc-accent-text); font-weight: var(--cc-fw-strong); }
+  .concerto-map-warn { color: var(--cc-state-attention); font-weight: var(--cc-fw-strong); }
+
+  .concerto-map-live { display: flex; flex-direction: column; gap: 3px; min-height: 0; }
+  .concerto-map-live-capsule {
+    display: inline-block;
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 1px 7px;
+    border: 1px solid var(--cc-border-subtle);
+    border-radius: var(--cc-radius-pill);
+    background: var(--cc-card-nested-bg);
+    color: var(--cc-text-secondary);
+    font-family: var(--ds-font-family-code, monospace);
+    font-size: var(--cc-fs-micro);
+  }
+  .concerto-map-live-tail { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+  .concerto-map-live-line {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: var(--cc-text-muted);
+    font-family: var(--ds-font-family-code, monospace);
+    font-size: var(--cc-fs-micro);
+    line-height: 1.4;
+  }
+
+  .concerto-map-node-foot { display: flex; flex-shrink: 0; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
+  .concerto-map-node-actions { display: inline-flex; flex-wrap: wrap; gap: 4px; margin-inline-start: auto; }
+  .concerto-map-action { padding: 2px 8px; font-size: var(--cc-fs-micro); line-height: 1.6; }
+  .concerto-map-badge {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 1px 6px;
+    border: 1px dashed var(--cc-border);
+    border-radius: var(--cc-radius-pill);
+    color: var(--cc-text-secondary);
+    font-size: var(--cc-fs-micro);
+  }
+  .concerto-map-badge--warn { border-color: var(--cc-state-attention); color: var(--cc-state-attention); }
+
+  .concerto-map-empty { margin: 0; padding: var(--cc-space-4); text-align: center; color: var(--cc-text-muted); font-size: var(--cc-fs-caption); }
+  .concerto-map-hint { margin: 0; color: var(--cc-text-muted); font-size: var(--cc-fs-micro); }
+
+  @media (max-width: 640px) {
+    .concerto-exec-map-toolbar { gap: var(--cc-space-1); }
+    .concerto-map-legend { display: none; }
+    .concerto-map-seg { flex-wrap: wrap; }
+    .concerto-exec-map-viewport { height: clamp(300px, 60vh, 460px); }
+    .concerto-map-zoom-value { min-width: 0; }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .concerto-map-pulse { display: none; animation: none; }
+    .concerto-map-node, .concerto-map-edge { transition: none; }
+  }
 `;
 var teamCssRefs = 0;
 function useTeamCss() {
@@ -3257,38 +3691,6 @@ function TeamDeleteDialog({ team, onClose, onConfirm }) {
     )
   ));
 }
-var RUNBOOK_STORAGE_KEY = "concerto:quick-runbooks:v1";
-var BUILTIN_RUNBOOKS = [
-  {
-    id: "rb-fullstack",
-    label: "\u{1F680} \u5168\u6808\u529F\u80FD\u5F00\u53D1",
-    prompt: "\u8BF7\u5148\u62C6\u89E3\u540E\u7AEF\u63A5\u53E3\u3001\u524D\u7AEF\u4EA4\u4E92\u4E0E\u5355\u5143\u6D4B\u8BD5\u8BA1\u5212\uFF08\u53D1\u5E03\u8BA1\u5212\u6E05\u5355\u5E76\u7533\u8BF7\u5F00\u5DE5\u786E\u8BA4\uFF09\uFF1B\u6267\u884C\u9636\u6BB5\u6309\u4F9D\u8D56\u5E76\u884C\u63A8\u8FDB\uFF0C\u4EA4\u4ED8\u524D\u52A1\u5FC5\u8DD1\u901A\u81EA\u52A8\u9A8C\u8BC1\u4E0E\u5355\u6D4B\u3002"
-  },
-  {
-    id: "rb-bugfix",
-    label: "\u{1F41B} Bug \u6839\u56E0\u6392\u67E5\u4E0E\u4FEE\u590D",
-    prompt: "\u8BF7\u5148\u5B9A\u4F4D\u6700\u5C0F\u590D\u73B0\u8DEF\u5F84\u5E76\u8865\u4E00\u6761\u5931\u8D25\u56DE\u5F52\u6D4B\u8BD5\uFF0C\u518D\u4FEE\u590D\u6839\u56E0\u5E76\u786E\u8BA4\u56DE\u5F52\u6D4B\u8BD5\u5168\u7EFF\uFF0C\u4E25\u7981\u53EA\u63A9\u76D6\u8868\u8C61\u3002"
-  },
-  {
-    id: "rb-review",
-    label: "\u{1F50D} PR \u6DF1\u5EA6\u4EE3\u7801\u5BA1\u67E5",
-    prompt: "\u8BF7\u4EE5\u53EA\u8BFB\u5BA1\u67E5\u6A21\u5F0F\u5168\u9762\u68C0\u67E5\u8FD1\u671F\u6539\u52A8\u7684\u67B6\u6784\u8FB9\u754C\u3001\u9519\u8BEF\u5904\u7406\u3001\u5E76\u53D1/\u72B6\u6001\u673A\u5B89\u5168\u4E0E\u6D4B\u8BD5\u8986\u76D6\uFF0C\u8F93\u51FA\u7ED3\u6784\u5316\u95EE\u9898\u77E9\u9635\u8868\uFF08table:review-findings\uFF09\u3002"
-  },
-  {
-    id: "rb-refactor",
-    label: "\u{1F9F9} \u91CD\u6784\u4E0E\u8865\u6D4B\u8BD5",
-    prompt: "\u8BF7\u5728\u4E0D\u6539\u53D8\u5916\u90E8\u884C\u4E3A\u7684\u524D\u63D0\u4E0B\u62C6\u5206\u8FC7\u957F\u6A21\u5757\u3001\u6D88\u9664\u91CD\u590D\u903B\u8F91\uFF0C\u5E76\u8865\u9F50\u8FB9\u754C\u6761\u4EF6\u5355\u5143\u6D4B\u8BD5\uFF0C\u786E\u4FDD\u5168\u90E8\u73B0\u6709\u6D4B\u8BD5\u4FDD\u6301\u901A\u8FC7\u3002"
-  }
-];
-function loadCustomRunbooks() {
-  try {
-    if (typeof localStorage === "undefined") return [];
-    const raw = JSON.parse(localStorage.getItem(RUNBOOK_STORAGE_KEY) || "[]");
-    return Array.isArray(raw) ? raw.filter((r) => r && r.id && r.label && r.prompt) : [];
-  } catch {
-    return [];
-  }
-}
 function ConcertoPanel() {
   useTeamCss();
   const hostTheme = useHostTheme();
@@ -3305,18 +3707,12 @@ function ConcertoPanel() {
   const [draftRevision, setDraftRevision] = import_react5.default.useState(0);
   const [name, setName] = import_react5.default.useState("My Team");
   const [description, setDescription] = import_react5.default.useState("");
-  const [commanderSource, setCommanderSource] = import_react5.default.useState("hosted");
   const [provider, setProvider] = import_react5.default.useState("x-ds");
   const [model, setModel] = import_react5.default.useState("deepseek-v4.1-flash");
-  const [commanderBaseUrl, setCommanderBaseUrl] = import_react5.default.useState("");
-  const [commanderApiKey, setCommanderApiKey] = import_react5.default.useState("");
-  const [commanderConnector, setCommanderConnector] = import_react5.default.useState("antigravity");
+  const [commanderPersona, setCommanderPersona] = import_react5.default.useState("");
   const [requiredViewsInput, setRequiredViewsInput] = import_react5.default.useState("");
   const [verificationCommand, setVerificationCommand] = import_react5.default.useState("");
   const [launchCwd, setLaunchCwd] = import_react5.default.useState("");
-  const [runbookPrompt, setRunbookPrompt] = import_react5.default.useState("");
-  const [customRunbooks, setCustomRunbooks] = import_react5.default.useState(() => loadCustomRunbooks());
-  const [newRunbookLabel, setNewRunbookLabel] = import_react5.default.useState("");
   const [membersDraft, setMembersDraft] = import_react5.default.useState([]);
   const [selectedStageNode, setSelectedStageNode] = import_react5.default.useState(null);
   const [hash, setHash] = import_react5.default.useState("");
@@ -3371,13 +3767,17 @@ function ConcertoPanel() {
     setEditing(record);
     setName(team?.name ?? "My Team");
     setDescription(team?.description ?? "");
-    setCommanderSource(cmd?.source || "hosted");
-    setProvider(cmd ? cmd.provider ?? "" : "x-ds");
-    setModel(cmd ? cmd.model ?? "" : "deepseek-v4.1-flash");
-    setCommanderBaseUrl(cmd?.baseUrl ?? "");
-    setCommanderApiKey(cmd?.apiKey ?? "");
-    setCommanderConnector(cmd?.connector || connectors[0]?.id || "antigravity");
-    setMembersDraft(team?.members ?? []);
+    setProvider(cmd?.source === "hosted" ? cmd.provider ?? "" : "x-ds");
+    setModel(cmd?.source === "hosted" ? cmd.model ?? "" : "deepseek-v4.1-flash");
+    setCommanderPersona(cmd?.persona ?? "");
+    setMembersDraft((team?.members ?? []).map((m) => {
+      if (m?.source === "api") return { ...m, apiKey: m.apiKeyRef ?? "", clearApiKey: false };
+      if (m?.source === "web") {
+        const { connector: _drop, ...rest } = m;
+        return { ...rest, source: "hosted", provider: "x-ds", model: "deepseek-v4.1-flash", toolProfile: m.roleKind === "reviewer" ? "readonly" : "coding" };
+      }
+      return m;
+    }));
     setSelectedStageNode(null);
     setRequiredViewsInput((team?.requiredViews ?? []).map(requiredViewRef).join(", "));
     setVerificationCommand(team?.verificationCommand ?? "");
@@ -3435,38 +3835,13 @@ function ConcertoPanel() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [selectedStageNode]);
-  function applyStageTemplate(kind) {
-    const readyExternal = connectors.find((c) => c.protocol !== "web" && c.probe?.ok)?.id || connectors[0]?.id || "antigravity";
-    if (kind === "solo") {
-      setName((cur) => cur && cur !== "My Team" ? cur : "Solo Strike");
-      setMembersDraft([
-        { id: "worker-1", source: "external", connector: readyExternal, roleKind: "worker", toolProfile: "coding", provider, model }
-      ]);
-      setSelectedStageNode("member:0");
-    } else if (kind === "duo") {
-      setName((cur) => cur && cur !== "My Team" ? cur : "Dual Core Team");
-      setMembersDraft([
-        { id: "worker-1", source: "hosted", connector: readyExternal, roleKind: "worker", toolProfile: "coding", provider, model },
-        { id: "worker-2", source: "external", connector: readyExternal, roleKind: "worker", toolProfile: "coding", provider, model },
-        { id: "reviewer-1", source: "hosted", connector: readyExternal, roleKind: "reviewer", toolProfile: "readonly", provider, model }
-      ]);
-      setSelectedStageNode("commander");
-    } else if (kind === "hetero") {
-      setName((cur) => cur && cur !== "My Team" ? cur : "Heterogeneous Orchestra");
-      setMembersDraft([
-        { id: "worker-agy", source: "external", connector: "antigravity", roleKind: "worker", toolProfile: "coding", provider, model },
-        { id: "worker-claude", source: "external", connector: "claude", roleKind: "worker", toolProfile: "coding", provider, model },
-        { id: "reviewer-1", source: "hosted", connector: readyExternal, roleKind: "reviewer", toolProfile: "readonly", provider, model }
-      ]);
-      setSelectedStageNode("commander");
-    }
-  }
   function addMemberDraft(roleKind = "worker") {
     const prefix = roleKind === "reviewer" ? "reviewer" : "worker";
     const ids = new Set(membersDraft.map((member) => member.id));
     let idx = membersDraft.filter((m) => m.roleKind === roleKind).length + 1;
     while (ids.has(`${prefix}-${idx}`)) idx++;
-    const defaultConnector = connectors[0]?.id || "antigravity";
+    const nonWeb = connectors.filter((c) => c.protocol !== "web" && !String(c.id).startsWith("web-"));
+    const defaultConnector = nonWeb.find((c) => c.probe?.ok)?.id || nonWeb[0]?.id || connectors[0]?.id || "antigravity";
     const nextIdx = membersDraft.length;
     setMembersDraft([
       ...membersDraft,
@@ -3513,27 +3888,22 @@ function ConcertoPanel() {
       const teamId = previous?.id || draftId || (unnamedTeamId.current ??= `team-${crypto.randomUUID()}`);
       const savedViews = new Map((previous?.requiredViews ?? []).map((view) => [requiredViewRef(view), view]));
       const parsedRequiredViews = requiredViewsInput.split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean).map((ref) => savedViews.get(ref) ?? ref);
-      const normalizedMembers = membersDraft.filter((m) => typeof m.id === "string" && m.id.trim() !== "").map(({ provider: workerProvider, model: workerModel, connector, toolProfile, baseUrl, apiKey, ...member }) => ({
+      const normalizedMembers = membersDraft.filter((m) => typeof m.id === "string" && m.id.trim() !== "").map(({ provider: workerProvider, model: workerModel, connector, toolProfile, baseUrl, apiKey, clearApiKey, hasApiKey, apiKeyHint, apiKeyRef, ...member }) => ({
         ...member,
         id: member.id.trim(),
-        ...member.source === "hosted" ? { provider: workerProvider?.trim() || void 0, model: workerModel?.trim() || void 0, toolProfile } : member.source === "api" ? { baseUrl: (baseUrl || "").trim(), apiKey: (apiKey || "").trim() || void 0, model: (workerModel || "").trim() } : { connector: (connector || "antigravity").trim() }
+        ...member.source === "hosted" ? { provider: workerProvider?.trim() || void 0, model: workerModel?.trim() || void 0, toolProfile } : member.source === "api" ? {
+          baseUrl: (baseUrl || "").trim(),
+          ...clearApiKey ? { clearApiKey: true } : { apiKey: (apiKey || "").trim() || void 0 },
+          model: (workerModel || "").trim()
+        } : { connector: (connector || "antigravity").trim() }
       }));
-      const commanderConfig = commanderSource === "api" ? {
+      const trimmedCmdPersona = commanderPersona.trim() || void 0;
+      const commanderConfig = {
         id: previous?.commander?.id || "commander",
-        source: "api",
-        baseUrl: commanderBaseUrl.trim(),
-        apiKey: commanderApiKey.trim() || void 0,
-        model: model.trim()
-      } : commanderSource === "external" ? {
-        id: previous?.commander?.id || "commander",
-        source: "external",
-        connector: (commanderConnector || connectors[0]?.id || "antigravity").trim()
-      } : {
-        id: "commander",
-        ...previous?.commander,
         source: "hosted",
         provider: provider.trim() || void 0,
-        model: model.trim() || void 0
+        model: model.trim() || void 0,
+        ...trimmedCmdPersona ? { persona: trimmedCmdPersona } : {}
       };
       const team = {
         ...previous,
@@ -3547,7 +3917,12 @@ function ConcertoPanel() {
         verificationCommand: verificationCommand.trim() || void 0
       };
       const body = await writeTeam("POST", { team, expectedConfigVersion: editing?.configVersion ?? 0 });
-      loadDraft({ team, configVersion: body.configVersion });
+      try {
+        const refreshed = await request(`/teams?${new URLSearchParams({ teamId: body.teamId || teamId })}`);
+        loadDraft(refreshed);
+      } catch {
+        loadDraft({ team, configVersion: body.configVersion });
+      }
       showWriteResult(body, `\u5DF2\u4FDD\u5B58 ${team.name} v${body.configVersion}`);
       await refresh();
     } catch (error) {
@@ -3605,15 +3980,6 @@ function ConcertoPanel() {
         teamSessionId: launched.teamSessionId,
         openTeamTab: true
       });
-      if (runbookPrompt.trim()) {
-        try {
-          await request("/runs/suggest", {
-            method: "POST",
-            body: JSON.stringify({ sessionId: launched.sessionId, text: runbookPrompt.trim() })
-          });
-        } catch {
-        }
-      }
       setStatus(opened.navigated ? `\u5DF2\u6253\u5F00\u56E2\u961F\u4F1A\u8BDD ${launched.sessionId}\uFF08\u5DE5\u4F5C\u76EE\u5F55\uFF1A${launched.cwd || "\u9ED8\u8BA4\u5DE5\u4F5C\u533A"}\uFF09` : `\u56E2\u961F\u4F1A\u8BDD ${launched.sessionId}\uFF08\u8FD0\u884C ${launched.teamSessionId}\uFF09\u53EF\u4ECE\u4FA7\u680F\u5DE5\u4F5C\u533A\u6253\u5F00`);
       await refresh();
     } catch (e) {
@@ -3709,13 +4075,14 @@ function ConcertoPanel() {
         hint: editing ? `\u914D\u7F6E\u7248\u672C v${editing.configVersion} \xB7 ${editing.team.id}` : "\u70B9\u51FB\u5C0F\u7CBE\u7075\u5C55\u5F00\u914D\u7F6E\uFF0C\u70B9\u51FB\u300C+\u300D\u6DFB\u52A0\u6267\u884C\u8005\u6216\u5BA1\u67E5\u8005\u3002"
       },
       (() => {
-        const connectorOptions = connectors.length > 0 ? connectors : [
+        const rawConnectorOptions = connectors.length > 0 ? connectors : [
           { id: "antigravity", displayName: "Antigravity (agy)", protocol: "acp" },
           { id: "claude", displayName: "Claude Code", protocol: "stream-json" },
           { id: "codex", displayName: "Codex", protocol: "native" },
           { id: "gemini", displayName: "Gemini CLI", protocol: "acp" },
           { id: "opencode", displayName: "OpenCode", protocol: "acp" }
         ];
+        const connectorOptions = [...rawConnectorOptions].sort((a, b) => (b.probe?.ok ? 1 : 0) - (a.probe?.ok ? 1 : 0));
         const formatConnOption = (c) => {
           const proto = c.protocol && c.protocol !== "native" ? ` (${c.protocol.toUpperCase()})` : "";
           const badge = c.probe ? c.probe.ok ? " \xB7 \u2713 \u5DF2\u5C31\u7EEA" : " \xB7 \u25CB \u672A\u5B89\u88C5" : "";
@@ -3729,10 +4096,10 @@ function ConcertoPanel() {
         const commanderPreview = {
           id: "commander",
           roleKind: "commander",
-          source: commanderSource,
-          connector: commanderSource === "external" ? commanderConnector || connectorOptions[0]?.id || "antigravity" : null
+          source: "hosted",
+          connector: null
         };
-        const commanderSub = commanderSource === "api" ? `API \xB7 ${model || "\u672A\u586B\u6A21\u578B"}` : commanderSource === "external" ? `${connectorOptions.find((c) => c.id === commanderConnector)?.displayName || commanderConnector || "\u5916\u90E8 Agent"}${connStatusMark(commanderConnector)}` : model || provider || "DSH \u6258\u7BA1";
+        const commanderSub = model || provider || "DSH \u6258\u7BA1";
         const workerEntries = membersDraft.map((m, idx) => ({ m, idx })).filter(({ m }) => m.roleKind !== "reviewer");
         const reviewerEntries = membersDraft.map((m, idx) => ({ m, idx })).filter(({ m }) => m.roleKind === "reviewer");
         const selectedMemberIdx = typeof selectedStageNode === "string" && selectedStageNode.startsWith("member:") ? Number(selectedStageNode.slice(7)) : -1;
@@ -3742,15 +4109,6 @@ function ConcertoPanel() {
         return h(
           import_react5.default.Fragment,
           null,
-          // 一键预设编排模板条
-          !editing && h(
-            "div",
-            { style: { display: "flex", flexWrap: "wrap", gap: 6, alignItems: "center" }, "data-concerto-stage-templates": "true" },
-            h("span", { className: "concerto-field-hint" }, "\u4E00\u952E\u6A21\u677F\uFF1A"),
-            h("button", { type: "button", className: "concerto-btn", disabled: busy, onClick: () => applyStageTemplate("solo") }, "\u26A1 \u5355\u5175\u7A81\u51FB\uFF081+1\uFF09"),
-            h("button", { type: "button", className: "concerto-btn", disabled: busy, onClick: () => applyStageTemplate("duo") }, "\u{1F3B8} \u53CC\u6838\u5F00\u53D1\uFF081+2+1\u5BA1\uFF09"),
-            h("button", { type: "button", className: "concerto-btn", disabled: busy, onClick: () => applyStageTemplate("hetero") }, "\u{1F310} \u5F02\u6784\u8054\u519B\uFF08Agy + Claude\uFF09")
-          ),
           h(
             "div",
             { className: "concerto-stage", "data-concerto-orchestra-stage": "true" },
@@ -3889,7 +4247,7 @@ function ConcertoPanel() {
               )
             )
           ),
-          // 点击小精灵后平滑展开的配置面板：指挥者
+          // 点击小精灵后平滑展开的配置面板：指挥者（统一使用 DSH 托管，与原生聊天框无缝一体）
           selectedStageNode === "commander" && h(
             "div",
             { key: "insp-commander", className: "concerto-stage-inspector" },
@@ -3911,23 +4269,7 @@ function ConcertoPanel() {
             h(
               "div",
               { className: "concerto-set-grid" },
-              h(
-                SettingsField,
-                { label: "\u6307\u6325\u8005\u6765\u6E90" },
-                h(
-                  "select",
-                  {
-                    disabled: busy,
-                    className: "concerto-input",
-                    value: commanderSource,
-                    onChange: (e) => setCommanderSource(e.target.value)
-                  },
-                  h("option", { value: "hosted" }, "DSH \u6258\u7BA1\u6A21\u578B"),
-                  h("option", { value: "api" }, "\u81EA\u5B9A\u4E49 API\uFF08OpenAI \u517C\u5BB9\uFF09"),
-                  h("option", { value: "external" }, "\u5916\u90E8 Agent\uFF08Connector\uFF09")
-                )
-              ),
-              commanderSource === "hosted" && h(ProviderModelFields, {
+              h(ProviderModelFields, {
                 disabled: busy,
                 providers: llmProviders,
                 provider,
@@ -3936,39 +4278,23 @@ function ConcertoPanel() {
                 modelLabel: "\u6307\u6325\u8005 model",
                 onChangeProvider: setProvider,
                 onChangeModel: setModel
-              }),
-              commanderSource === "api" && h(ApiEndpointFields, {
+              })
+            ),
+            h(
+              SettingsField,
+              { label: "\u7CFB\u7EDF\u63D0\u793A\u8BCD\uFF08\u53EF\u9009\uFF09" },
+              h("textarea", {
                 disabled: busy,
-                baseUrl: commanderBaseUrl,
-                apiKey: commanderApiKey,
-                model,
-                onChangeBaseUrl: setCommanderBaseUrl,
-                onChangeApiKey: setCommanderApiKey,
-                onChangeModel: setModel
-              }),
-              commanderSource === "external" && h(
-                SettingsField,
-                { label: "\u6307\u6325\u8005 Connector" },
-                (() => {
-                  const currentVal = commanderConnector || connectorOptions[0]?.id || "antigravity";
-                  const hasCurrent = connectorOptions.some((c) => c.id === currentVal);
-                  return h(
-                    "select",
-                    {
-                      disabled: busy,
-                      className: "concerto-input concerto-id",
-                      value: currentVal,
-                      onChange: (e) => setCommanderConnector(e.target.value)
-                    },
-                    connectorOptions.map((c) => h("option", { key: c.id, value: c.id }, formatConnOption(c))),
-                    !hasCurrent && h("option", { value: currentVal }, `${currentVal} (\u81EA\u5B9A\u4E49)`)
-                  );
-                })()
-              )
+                rows: 3,
+                className: "concerto-input",
+                value: commanderPersona,
+                placeholder: "\u7559\u7A7A\u4F7F\u7528\u9ED8\u8BA4\u6307\u6325\u8005\u804C\u8D23\uFF0C\u6216\u586B\u5199\u4F60\u7684\u81EA\u5B9A\u4E49\u534F\u4F5C\u89C4\u7A0B\u2026",
+                onChange: (e) => setCommanderPersona(e.target.value)
+              })
             ),
             h(ConnectionCheck, {
               label: "\u6307\u6325\u8005",
-              member: commanderSource === "api" ? { source: "api", baseUrl: commanderBaseUrl, apiKey: commanderApiKey, model } : commanderSource === "external" ? { source: "external", connector: commanderConnector || connectorOptions[0]?.id || "antigravity" } : { source: "hosted", provider, model },
+              member: { source: "hosted", provider, model },
               disabled: busy
             })
           ),
@@ -4022,10 +4348,9 @@ function ConcertoPanel() {
                 h(
                   "select",
                   { disabled: busy, className: "concerto-input", value: selectedMember.source, onChange: (e) => updateMemberDraft(selectedMemberIdx, { source: e.target.value }) },
-                  h("option", { value: "hosted" }, "DSH Hosted"),
-                  h("option", { value: "api" }, "\u81EA\u5B9A\u4E49 API\uFF08OpenAI \u517C\u5BB9\uFF09"),
-                  h("option", { value: "external" }, "External Connector"),
-                  h("option", { value: "web" }, "Web Connector\uFF08\u7F51\u9875\u7248 Agent\uFF09")
+                  h("option", { value: "hosted" }, "DSH \u6258\u7BA1\u6A21\u578B"),
+                  h("option", { value: "external" }, "\u672C\u5730 CLI Agent\uFF08Claude / Codex \u7B49\uFF09"),
+                  h("option", { value: "api" }, "\u81EA\u5B9A\u4E49 API\uFF08OpenAI \u517C\u5BB9\uFF09")
                 )
               ),
               h(
@@ -4050,30 +4375,41 @@ function ConcertoPanel() {
                 )
               ) : selectedMember.source === "api" ? h(ApiEndpointFields, {
                 disabled: busy,
+                teamId: editing?.team?.id || "",
+                memberId: selectedMember.id || "",
                 baseUrl: selectedMember.baseUrl ?? "",
                 apiKey: selectedMember.apiKey ?? "",
+                hasSavedKey: Boolean(selectedMember.hasApiKey),
+                apiKeyHint: selectedMember.apiKeyHint ?? "",
+                clearApiKey: Boolean(selectedMember.clearApiKey),
                 model: selectedMember.model ?? "",
                 onChangeBaseUrl: (val) => updateMemberDraft(selectedMemberIdx, { baseUrl: val }),
-                onChangeApiKey: (val) => updateMemberDraft(selectedMemberIdx, { apiKey: val }),
+                onChangeApiKey: (val) => updateMemberDraft(selectedMemberIdx, { apiKey: val, ...val ? { clearApiKey: false } : {} }),
+                onToggleClearApiKey: (checked) => updateMemberDraft(selectedMemberIdx, { clearApiKey: checked, ...checked ? { apiKey: "" } : {} }),
                 onChangeModel: (val) => updateMemberDraft(selectedMemberIdx, { model: val })
               }) : h(
                 SettingsField,
                 { label: "Connector" },
                 (() => {
-                  const filtered = selectedMember.source === "web" ? connectorOptions.filter((c) => c.protocol === "web" || String(c.id).startsWith("web-")) : connectorOptions.filter((c) => c.protocol !== "web" && !String(c.id).startsWith("web-"));
-                  const list = filtered.length > 0 ? filtered : connectorOptions;
-                  const currentVal = selectedMember.connector || list[0]?.id || (selectedMember.source === "web" ? "web-chatgpt" : "antigravity");
+                  const list = connectorOptions;
+                  const currentVal = selectedMember.connector || list[0]?.id || "claude";
                   const hasCurrent = list.some((c) => c.id === currentVal);
+                  const activeConn = list.find((c) => c.id === currentVal);
                   return h(
-                    "select",
-                    {
-                      disabled: busy,
-                      className: "concerto-input concerto-id",
-                      value: currentVal,
-                      onChange: (e) => updateMemberDraft(selectedMemberIdx, { connector: e.target.value })
-                    },
-                    list.map((c) => h("option", { key: c.id, value: c.id }, formatConnOption(c))),
-                    !hasCurrent && h("option", { value: currentVal }, `${currentVal} (\u81EA\u5B9A\u4E49)`)
+                    import_react5.default.Fragment,
+                    null,
+                    h(
+                      "select",
+                      {
+                        disabled: busy,
+                        className: "concerto-input concerto-id",
+                        value: currentVal,
+                        onChange: (e) => updateMemberDraft(selectedMemberIdx, { connector: e.target.value })
+                      },
+                      list.map((c) => h("option", { key: c.id, value: c.id }, formatConnOption(c))),
+                      !hasCurrent && h("option", { value: currentVal }, `${currentVal} (\u81EA\u5B9A\u4E49)`)
+                    ),
+                    h(ConnectorInstallAction, { connector: activeConn, disabled: busy })
                   );
                 })()
               ),
@@ -4114,7 +4450,14 @@ function ConcertoPanel() {
             h(ConnectionCheck, {
               label: selectedMember.id || `\u6210\u5458 ${selectedMemberIdx + 1}`,
               disabled: busy,
-              member: selectedMember.source === "hosted" ? { source: "hosted", provider: selectedMember.provider ?? "", model: selectedMember.model ?? "" } : selectedMember.source === "api" ? { source: "api", baseUrl: selectedMember.baseUrl ?? "", apiKey: selectedMember.apiKey ?? "", model: selectedMember.model ?? "" } : { source: selectedMember.source, connector: selectedMember.connector || connectorOptions[0]?.id || "antigravity" }
+              member: selectedMember.source === "hosted" ? { source: "hosted", provider: selectedMember.provider ?? "", model: selectedMember.model ?? "" } : selectedMember.source === "api" ? {
+                source: "api",
+                id: selectedMember.id || "",
+                teamId: editing?.team?.id || "",
+                baseUrl: selectedMember.baseUrl ?? "",
+                apiKey: selectedMember.clearApiKey ? "" : selectedMember.apiKey ?? "",
+                model: selectedMember.model ?? ""
+              } : { source: selectedMember.source, connector: selectedMember.connector || connectorOptions[0]?.id || "antigravity" }
             })
           ),
           // 折叠的高级团队选项，让舞台成为视觉主角
@@ -4168,57 +4511,6 @@ function ConcertoPanel() {
         SettingsField,
         { label: "\u684C\u9762\u542F\u52A8\u76EE\u5F55", hint: "\u7EED\u5F00\u4E00\u8F6E\u65F6\u7559\u7A7A\u6CBF\u7528\u9879\u76EE\u6700\u8FD1\u76EE\u5F55\u3002" },
         h("input", { className: "concerto-input", value: launchCwd, onChange: (e) => setLaunchCwd(e.target.value), placeholder: "\u4F8B\u5982 D:\\projects\\my-app" })
-      ),
-      h(
-        "details",
-        { className: "concerto-set-fold", "data-concerto-quick-runbooks": "true" },
-        h("summary", null, `\u26A1 \u5FEB\u6377\u4EFB\u52A1\u6307\u4EE4\u6A21\u677F\uFF08Runbooks\uFF09${runbookPrompt.trim() ? " \xB7 \u5DF2\u9009\u5B9A\u5F00\u573A\u6307\u4EE4" : ""}`),
-        h(
-          "div",
-          { style: { display: "flex", flexDirection: "column", gap: 6, marginTop: 6 } },
-          h(
-            "div",
-            { style: { display: "flex", flexWrap: "wrap", gap: 6 } },
-            [...BUILTIN_RUNBOOKS, ...customRunbooks].map((rb) => h("button", {
-              key: rb.id,
-              type: "button",
-              className: runbookPrompt === rb.prompt ? "concerto-btn concerto-btn--primary" : "concerto-btn",
-              onClick: () => setRunbookPrompt(runbookPrompt === rb.prompt ? "" : rb.prompt)
-            }, rb.label))
-          ),
-          h("textarea", {
-            className: "concerto-input",
-            rows: 2,
-            value: runbookPrompt,
-            placeholder: "\u53EF\u9009\uFF1A\u9009\u62E9\u4E0A\u65B9\u6A21\u677F\u6216\u624B\u5199\u5F00\u573A\u6307\u4EE4\uFF0C\u70B9\u51FB\u300C\u542F\u52A8\u65B0\u9879\u76EE\u300D\u540E\u81EA\u52A8\u9001\u8FBE\u6307\u6325\u8005\u2026",
-            onChange: (e) => setRunbookPrompt(e.target.value)
-          }),
-          h(
-            "div",
-            { style: { display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" } },
-            h("input", {
-              className: "concerto-input",
-              style: { flex: 1, minWidth: 140 },
-              value: newRunbookLabel,
-              placeholder: "\u4FDD\u5B58\u5F53\u524D\u6307\u4EE4\u4E3A\u81EA\u5B9A\u4E49\u6A21\u677F\u540D\u79F0\u2026",
-              onChange: (e) => setNewRunbookLabel(e.target.value)
-            }),
-            h("button", {
-              type: "button",
-              className: "concerto-btn",
-              disabled: !newRunbookLabel.trim() || !runbookPrompt.trim(),
-              onClick: () => {
-                const next = [...customRunbooks, { id: `rb-${Date.now().toString(36)}`, label: `\u{1F4CC} ${newRunbookLabel.trim()}`, prompt: runbookPrompt.trim() }];
-                setCustomRunbooks(next);
-                setNewRunbookLabel("");
-                try {
-                  localStorage.setItem(RUNBOOK_STORAGE_KEY, JSON.stringify(next));
-                } catch {
-                }
-              }
-            }, "\u4FDD\u5B58\u6A21\u677F")
-          )
-        )
       ),
       projects.length > 0 && h(
         "div",
@@ -4346,13 +4638,61 @@ function ConcertoPanel() {
     )
   );
 }
+var API_ENDPOINT_PRESETS = [
+  { label: "Gemini", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-2.5-pro" },
+  { label: "DeepSeek", baseUrl: "https://api.deepseek.com/v1", model: "deepseek-chat" },
+  { label: "OpenAI", baseUrl: "https://api.openai.com/v1", model: "gpt-4o" },
+  { label: "OpenRouter", baseUrl: "https://openrouter.ai/api/v1", model: "" },
+  { label: "Ollama", baseUrl: "http://127.0.0.1:11434/v1", model: "" }
+];
+function connectorInstallCommand(id) {
+  const isWin = typeof navigator !== "undefined" && /Win/i.test(navigator.platform || navigator.userAgent || "");
+  const map = {
+    antigravity: isWin ? "irm https://antigravity.google/cli/install.ps1 | iex" : "curl -fsSL https://antigravity.google/cli/install.sh | sh",
+    claude: "npm i -g @anthropic-ai/claude-code",
+    codex: "npm i -g @openai/codex",
+    gemini: "npm i -g @google/gemini-cli",
+    opencode: "npm i -g opencode-ai"
+  };
+  return map[id] || "";
+}
+function ConnectorInstallAction({ connector, disabled = false }) {
+  const [copied, setCopied] = import_react5.default.useState(false);
+  const cmd = connector && connector.probe?.ok === false ? connectorInstallCommand(connector.id) : "";
+  if (!cmd) return null;
+  async function copyCmd() {
+    try {
+      await navigator.clipboard?.writeText?.(cmd);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2500);
+    } catch {
+    }
+  }
+  return h(
+    "div",
+    { style: { display: "flex", alignItems: "center", gap: 6, marginTop: 4, flexWrap: "wrap" } },
+    h("button", {
+      type: "button",
+      className: "concerto-chip",
+      disabled,
+      title: cmd,
+      onClick: copyCmd
+    }, copied ? "\u2713 \u5DF2\u590D\u5236\uFF0C\u7EC8\u7AEF\u5B89\u88C5\u540E\u91CD\u542F DSH" : "\u{1F4CB} \u590D\u5236\u5B89\u88C5\u547D\u4EE4")
+  );
+}
 function ApiEndpointFields({
   disabled = false,
+  teamId = "",
+  memberId = "",
   baseUrl = "",
   apiKey = "",
+  hasSavedKey = false,
+  apiKeyHint = "",
+  clearApiKey = false,
   model = "",
   onChangeBaseUrl,
   onChangeApiKey,
+  onToggleClearApiKey,
   onChangeModel
 }) {
   const listId = import_react5.default.useId();
@@ -4366,7 +4706,11 @@ function ApiEndpointFields({
     try {
       const res = await request("/api/models", {
         method: "POST",
-        body: JSON.stringify({ baseUrl: baseUrl.trim(), apiKey: apiKey.trim() })
+        body: JSON.stringify({
+          baseUrl: baseUrl.trim(),
+          apiKey: clearApiKey ? "" : apiKey.trim(),
+          ...teamId && memberId && !clearApiKey ? { teamId, memberId } : {}
+        })
       });
       const list = Array.isArray(res?.models) ? res.models : [];
       setModels(list);
@@ -4378,6 +4722,7 @@ function ApiEndpointFields({
       setLoading(false);
     }
   }
+  const keyPlaceholder = hasSavedKey && !clearApiKey && !apiKey ? `\u5DF2\u4FDD\u5B58\u5BC6\u94A5\uFF08${apiKeyHint || "\u2022\u2022\u2022\u2022"}\uFF09\uFF0C\u7559\u7A7A\u4FDD\u6301\u4E0D\u53D8\uFF0C\u6216\u8F93\u5165\u65B0 Key / env:VAR_NAME` : "sk-... \u6216 env:OPENAI_API_KEY\uFF08\u672C\u5730 Ollama \u53EF\u7559\u7A7A\uFF09";
   return h(
     import_react5.default.Fragment,
     null,
@@ -4390,19 +4735,44 @@ function ApiEndpointFields({
         value: baseUrl,
         placeholder: "https://api.deepseek.com/v1",
         onChange: (e) => onChangeBaseUrl?.(e.target.value)
-      })
+      }),
+      h(
+        "div",
+        { style: { display: "flex", flexWrap: "wrap", gap: 4, marginTop: 4 } },
+        API_ENDPOINT_PRESETS.map((preset) => h("button", {
+          key: preset.label,
+          type: "button",
+          className: "concerto-chip",
+          disabled,
+          onClick: () => {
+            onChangeBaseUrl?.(preset.baseUrl);
+            if (preset.model && !model.trim()) onChangeModel?.(preset.model);
+          }
+        }, preset.label))
+      )
     ),
     h(
       SettingsField,
       { label: "API Key" },
       h("input", {
-        type: "password",
+        type: /^env:/i.test(apiKey) ? "text" : "password",
         disabled,
         className: "concerto-input concerto-id",
         value: apiKey,
-        placeholder: "sk-...\uFF08\u672C\u5730 Ollama \u53EF\u7559\u7A7A\uFF09",
+        placeholder: keyPlaceholder,
         onChange: (e) => onChangeApiKey?.(e.target.value)
-      })
+      }),
+      hasSavedKey && !apiKey && onToggleClearApiKey && h(
+        "label",
+        { className: "concerto-set-check", style: { marginTop: 4 } },
+        h("input", {
+          type: "checkbox",
+          disabled,
+          checked: clearApiKey,
+          onChange: (e) => onToggleClearApiKey(e.target.checked)
+        }),
+        h("span", null, "\u4FDD\u5B58\u65F6\u6E05\u9664\u5DF2\u4FDD\u5B58\u5BC6\u94A5")
+      )
     ),
     h(
       SettingsField,
@@ -5023,7 +5393,8 @@ function AdjudicationCard({ execution, disabled, onSubmit, bare = false }) {
 }
 
 // packages/dsh-concerto/src/client/components/TeamHome.js
-var import_react21 = __toESM(require_react(), 1);
+var import_react26 = __toESM(require_react(), 1);
+var import_react_dom3 = __toESM(require_react_dom(), 1);
 
 // packages/dsh-concerto/src/client/components/ExcalidrawImport.js
 var import_react6 = __toESM(require_react(), 1);
@@ -11780,16 +12151,1857 @@ function AttentionContent({
   );
 }
 
-// packages/dsh-concerto/src/client/components/TaskReviewFeedback.js
+// packages/dsh-concerto/src/client/components/QuickAskPopover.js
 var import_react18 = __toESM(require_react(), 1);
+
+// packages/dsh-concerto/lib/domain/quick_ask.mjs
+var QUICK_ASK_POS_KEY = "concerto.quickAsk.pos.v1";
+var QUICK_ASK_PHRASES_KEY = "concerto.quickAsk.phrases.v1";
+var QUICK_ASK_QUOTE_MIN = 4;
+var QUICK_ASK_QUOTE_MAX = 400;
+var QUICK_ASK_QUOTE_PREVIEW = 120;
+var QUICK_ASK_PHRASE_MAX = 60;
+var QUICK_ASK_MAX_PHRASES = 10;
+var QUICK_ASK_AUTO_COLLAPSE_MS = 1200;
+var QUICK_ASK_DEFAULT_PHRASES = Object.freeze([
+  "\u5148\u8865\u5145\u8FB9\u754C\u6D4B\u8BD5\u518D\u63D0\u4EA4",
+  "\u6362\u4E00\u79CD\u66F4\u7B80\u6D01\u7684\u5B9E\u73B0",
+  "\u91CD\u70B9\u68C0\u67E5\u8FD9\u4E2A\u62A5\u9519\u539F\u56E0",
+  "\u5148\u6682\u505C\u8FD9\u4E00\u6B65\uFF0C\u7B49\u6211\u786E\u8BA4"
+]);
+var GLOBAL_ANCHOR_LABEL = "\u5168\u5C40\u6307\u6325\u8005";
+function collapse(value) {
+  return String(value ?? "").replace(/\s+/g, " ").trim();
+}
+function truncate(value, max) {
+  const text = String(value ?? "");
+  return text.length > max ? `${text.slice(0, max)}\u2026` : text;
+}
+function normalizeQuickAskContext(context) {
+  const src = context && typeof context === "object" ? context : {};
+  return {
+    taskId: collapse(src.taskId),
+    taskTitle: truncate(collapse(src.taskTitle), 80),
+    memberId: collapse(src.memberId),
+    executionId: collapse(src.executionId),
+    quote: truncate(collapse(src.quote), QUICK_ASK_QUOTE_MAX),
+    sourceLabel: collapse(src.sourceLabel)
+  };
+}
+function describeQuickAskContext(context) {
+  const ctx = context && typeof context === "object" ? context : {};
+  return [collapse(ctx.taskId), collapse(ctx.taskTitle), collapse(ctx.memberId)].filter(Boolean).join(" \xB7 ");
+}
+function quickAskAnchorLabel(context) {
+  const label2 = describeQuickAskContext(context);
+  if (label2) return label2;
+  return collapse(context?.executionId) || GLOBAL_ANCHOR_LABEL;
+}
+function quickAskQuotePreview(quote, max = QUICK_ASK_QUOTE_PREVIEW) {
+  return truncate(collapse(quote), Number.isFinite(max) && max > 0 ? max : QUICK_ASK_QUOTE_PREVIEW);
+}
+function buildQuickAskText({ text, context } = {}) {
+  const body = String(text ?? "").trim();
+  const ctx = normalizeQuickAskContext(context);
+  const anchor = describeQuickAskContext(ctx);
+  const lines = [];
+  if (anchor || ctx.sourceLabel) {
+    const where = anchor && ctx.sourceLabel ? `${anchor}\uFF08${ctx.sourceLabel}\uFF09` : anchor || ctx.sourceLabel;
+    lines.push(`\u3010\u63D2\u8BDD\u4E0A\u4E0B\u6587\u3011${where}`);
+  }
+  if (ctx.quote) lines.push(`\u3010\u5F15\u7528\u7247\u6BB5\u3011${ctx.quote}`);
+  if (body) lines.push(lines.length > 0 ? `\u3010\u63D2\u8BDD\u3011${body}` : body);
+  return lines.join("\n");
+}
+function buildQuickAskRequest({ sessionId, context, text, commandId, targetMode = "commander" } = {}) {
+  const sid = collapse(sessionId);
+  const body = String(text ?? "").trim();
+  if (!sid || !body) return null;
+  const ctx = normalizeQuickAskContext(context);
+  const fullText = buildQuickAskText({ text: body, context: ctx });
+  const id = collapse(commandId);
+  if (targetMode === "member") {
+    return {
+      path: "/tasks/steer",
+      body: {
+        sessionId: sid,
+        text: fullText,
+        targetMode: "member",
+        ...ctx.taskId ? { taskId: ctx.taskId } : {},
+        ...ctx.memberId ? { memberId: ctx.memberId } : {},
+        ...ctx.executionId ? { executionId: ctx.executionId } : {},
+        ...id ? { commandId: id } : {}
+      }
+    };
+  }
+  return {
+    path: "/runs/suggest",
+    body: {
+      sessionId: sid,
+      text: fullText,
+      ...ctx.taskId ? { taskId: ctx.taskId } : {},
+      ...id ? { commandId: id } : {}
+    }
+  };
+}
+function normalizeSelectionQuote(value, { min = QUICK_ASK_QUOTE_MIN, max = QUICK_ASK_QUOTE_MAX } = {}) {
+  const text = collapse(value);
+  if (!text || text.length < min || text.length > max) return "";
+  return text;
+}
+function normalizeQuickPhrase(value) {
+  return truncate(collapse(value), QUICK_ASK_PHRASE_MAX);
+}
+function normalizeQuickPhrases(list) {
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const item of Array.isArray(list) ? list : []) {
+    const phrase = normalizeQuickPhrase(item);
+    if (!phrase) continue;
+    const key = phrase.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(phrase);
+    if (out.length >= QUICK_ASK_MAX_PHRASES) break;
+  }
+  return out;
+}
+function addQuickPhrase(list, value) {
+  const base = normalizeQuickPhrases(list);
+  const phrase = normalizeQuickPhrase(value);
+  if (!phrase) return { phrases: base, added: false, reason: "empty" };
+  if (base.some((item) => item.toLowerCase() === phrase.toLowerCase())) {
+    return { phrases: base, added: false, reason: "duplicate" };
+  }
+  if (base.length >= QUICK_ASK_MAX_PHRASES) return { phrases: base, added: false, reason: "limit" };
+  return { phrases: [...base, phrase], added: true, reason: "" };
+}
+function removeQuickPhrase(list, value) {
+  const key = normalizeQuickPhrase(value).toLowerCase();
+  if (!key) return normalizeQuickPhrases(list);
+  return normalizeQuickPhrases(list).filter((item) => item.toLowerCase() !== key);
+}
+function readQuickAskPhrases(storage) {
+  try {
+    const raw = storage?.getItem?.(QUICK_ASK_PHRASES_KEY);
+    if (!raw) return [...QUICK_ASK_DEFAULT_PHRASES];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [...QUICK_ASK_DEFAULT_PHRASES];
+    return normalizeQuickPhrases(parsed);
+  } catch {
+    return [...QUICK_ASK_DEFAULT_PHRASES];
+  }
+}
+function writeQuickAskPhrases(storage, list) {
+  const next = normalizeQuickPhrases(list);
+  try {
+    storage?.setItem?.(QUICK_ASK_PHRASES_KEY, JSON.stringify(next));
+  } catch {
+  }
+  return next;
+}
+function readQuickAskPos(storage) {
+  try {
+    const raw = storage?.getItem?.(QUICK_ASK_POS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    const x = Number(parsed?.x);
+    const y = Number(parsed?.y);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+    return { x, y };
+  } catch {
+    return null;
+  }
+}
+function writeQuickAskPos(storage, pos) {
+  try {
+    const x = Number(pos?.x);
+    const y = Number(pos?.y);
+    if (!pos || !Number.isFinite(x) || !Number.isFinite(y)) {
+      storage?.removeItem?.(QUICK_ASK_POS_KEY);
+      return null;
+    }
+    const next = { x: Math.round(x), y: Math.round(y) };
+    storage?.setItem?.(QUICK_ASK_POS_KEY, JSON.stringify(next));
+    return next;
+  } catch {
+    return null;
+  }
+}
+function clampQuickAskPos(pos, { width, height, boxWidth, boxHeight, margin = 8 } = {}) {
+  const edge = Number.isFinite(margin) ? margin : 8;
+  const maxX = Math.max(edge, (Number(width) || 0) - (Number(boxWidth) || 0) - edge);
+  const maxY = Math.max(edge, (Number(height) || 0) - (Number(boxHeight) || 0) - edge);
+  const x = Number(pos?.x);
+  const y = Number(pos?.y);
+  return {
+    x: Math.min(Math.max(Number.isFinite(x) ? x : edge, edge), maxX),
+    y: Math.min(Math.max(Number.isFinite(y) ? y : edge, edge), maxY)
+  };
+}
+var QUICK_ASK_TARGET_MODES = Object.freeze(["commander", "member"]);
+function normalizeQuickAskTargetMode(mode) {
+  return QUICK_ASK_TARGET_MODES.includes(mode) ? mode : "commander";
+}
+function describeQuickAskDelivery(result, { memberId = "" } = {}) {
+  const delivery = collapse(result?.delivery);
+  const member = collapse(result?.memberId) || collapse(memberId) || "\u6267\u884C\u6210\u5458";
+  if (delivery === "steered_hosted") return `\u2713 \u5DF2\u76F4\u8FBE\u6210\u5458 ${member} \u4F1A\u8BDD`;
+  if (delivery === "queued_hosted") return `\u2713 \u5DF2\u76F4\u8FBE\u6210\u5458 ${member} \u4F1A\u8BDD\uFF08\u961F\u5217\u6295\u9012\uFF09`;
+  if (delivery === "queued_next_turn") return "\u2713 \u5DF2\u6392\u961F\uFF0C\u6210\u5458\u672C\u8F6E\u7ED3\u675F\u540E\u5C06\u81EA\u52A8\u7EED\u8DD1\u7EA0\u504F";
+  if (delivery === "delivered_next_turn") return "\u2713 \u6210\u5458\u5DF2\u6536\u5230\u63D2\u8BDD";
+  if (delivery === "fallback_commander") {
+    return result?.commanderQueued === false ? "\xB7 \u63D2\u8BDD\u5DF2\u8BB0\u5F55\uFF0C\u6307\u6325\u8005\u4F1A\u8BDD\u5F53\u524D\u4E0D\u53EF\u7528" : "\u2713 \u5F53\u524D\u540E\u7AEF\u4E0D\u652F\u6301\u4E2D\u9014\u6CE8\u5165\uFF0C\u5DF2\u8F6C\u4EA4\u6307\u6325\u8005\u961F\u5217\u8DDF\u8FDB";
+  }
+  if (delivery === "queued_commander") return "\u2713 \u5DF2\u9001\u8FBE\u6307\u6325\u8005\u961F\u5217";
+  return "\u2713 \u5DF2\u9001\u8FBE\u6307\u6325\u8005\u961F\u5217";
+}
+function describeSteerStatus(steer) {
+  if (!steer || typeof steer !== "object") return null;
+  const delivery = collapse(steer.delivery);
+  const delivered = collapse(steer.status) === "delivered";
+  if (!delivered) return { label: "\u{1F4AC} \u5F85\u4E0B\u8F6E\u7EED\u8DD1", state: "queued" };
+  if (delivery === "fallback_commander") return { label: "\u{1F4AC} \u5DF2\u8F6C\u4EA4\u6307\u6325\u8005", state: "fallback" };
+  return { label: "\u{1F4AC} \u63D2\u8BDD\u5DF2\u9001\u8FBE", state: "delivered" };
+}
+
+// packages/dsh-concerto/src/client/components/QuickAskPopover.js
+var NARROW_QUERY = "(max-width: 640px)";
+function safeStorage() {
+  try {
+    return typeof localStorage !== "undefined" ? localStorage : null;
+  } catch {
+    return null;
+  }
+}
+function isNarrowViewport() {
+  try {
+    return Boolean(typeof window !== "undefined" && window.matchMedia?.(NARROW_QUERY).matches);
+  } catch {
+    return false;
+  }
+}
+function makeCommandId() {
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return `quick-ask-${crypto.randomUUID()}`;
+  } catch {
+  }
+  return `quick-ask-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+function useSelectionAsk({ onAsk, enabled = true } = {}) {
+  const [bubble, setBubble] = import_react18.default.useState(null);
+  const onAskRef = import_react18.default.useRef(onAsk);
+  const bubbleRef = import_react18.default.useRef(null);
+  onAskRef.current = onAsk;
+  bubbleRef.current = bubble;
+  import_react18.default.useEffect(() => {
+    if (!enabled || typeof document === "undefined") return void 0;
+    let frame = 0;
+    const clear = () => {
+      if (bubbleRef.current) setBubble(null);
+    };
+    const readSelection = () => {
+      if (typeof window === "undefined") return null;
+      const sel = window.getSelection?.();
+      if (!sel || sel.isCollapsed || sel.rangeCount === 0) return null;
+      const text = normalizeSelectionQuote(sel.toString());
+      if (!text) return null;
+      const anchorNode = sel.anchorNode;
+      const host = anchorNode && (anchorNode.nodeType === 1 ? anchorNode : anchorNode.parentElement);
+      if (!host || typeof host.closest !== "function") return null;
+      if (!host.closest("[data-concerto-team-view]")) return null;
+      if (host.closest('input, textarea, select, [contenteditable="true"], [data-concerto-quick-ask]')) return null;
+      const taskNode = host.closest("[data-concerto-task-id], [data-concerto-kanban-task], [data-concerto-live-now-exec]");
+      const range = sel.getRangeAt(0);
+      const rects = typeof range.getClientRects === "function" ? range.getClientRects() : null;
+      const rect = rects && rects.length > 0 ? rects[rects.length - 1] : range.getBoundingClientRect();
+      if (!rect || !rect.width && !rect.height) return null;
+      const left = Math.min(Math.max(rect.left + rect.width / 2, 96), Math.max(96, window.innerWidth - 96));
+      return {
+        text,
+        left,
+        top: Math.max(rect.top, 48),
+        taskId: taskNode?.getAttribute?.("data-concerto-task-id") || taskNode?.getAttribute?.("data-concerto-kanban-task") || "",
+        executionId: taskNode?.getAttribute?.("data-concerto-live-now-exec") || ""
+      };
+    };
+    const handleUp = (event) => {
+      if (event?.target && typeof event.target.closest === "function" && event.target.closest("[data-concerto-selection-ask]")) return;
+      setBubble(readSelection());
+    };
+    const handleDown = (event) => {
+      if (event?.target && typeof event.target.closest === "function" && event.target.closest("[data-concerto-selection-ask]")) return;
+      clear();
+    };
+    const handleScroll = () => clear();
+    const handleResize = () => clear();
+    const scheduleUp = (event) => {
+      if (frame) window.cancelAnimationFrame(frame);
+      frame = window.requestAnimationFrame(() => {
+        frame = 0;
+        handleUp(event);
+      });
+    };
+    document.addEventListener("mouseup", scheduleUp);
+    document.addEventListener("keyup", scheduleUp);
+    document.addEventListener("mousedown", handleDown);
+    window.addEventListener("scroll", handleScroll, true);
+    window.addEventListener("resize", handleResize);
+    return () => {
+      if (frame && typeof window !== "undefined") window.cancelAnimationFrame(frame);
+      document.removeEventListener("mouseup", scheduleUp);
+      document.removeEventListener("keyup", scheduleUp);
+      document.removeEventListener("mousedown", handleDown);
+      window.removeEventListener("scroll", handleScroll, true);
+      window.removeEventListener("resize", handleResize);
+    };
+  }, [enabled]);
+  const accept = import_react18.default.useCallback(() => {
+    const current = bubbleRef.current;
+    setBubble(null);
+    try {
+      if (typeof window !== "undefined") window.getSelection?.()?.removeAllRanges?.();
+    } catch {
+    }
+    if (current) onAskRef.current?.(current);
+  }, []);
+  const dismiss = import_react18.default.useCallback(() => setBubble(null), []);
+  return { bubble, accept, dismiss };
+}
+function QuickAskPopover({
+  sessionId,
+  context = null,
+  activeExecution = null,
+  defaultTargetMode = "commander",
+  targetMode = null,
+  themeVars = null,
+  onClose,
+  onSent
+}) {
+  const normalized = import_react18.default.useMemo(() => normalizeQuickAskContext(context), [context]);
+  const memberTarget = activeExecution?.memberId || "";
+  const [mode, setMode] = import_react18.default.useState(() => normalizeQuickAskTargetMode(defaultTargetMode ?? targetMode ?? "commander"));
+  const [anchor, setAnchor] = import_react18.default.useState(normalized);
+  const [quote, setQuote] = import_react18.default.useState(normalized.quote);
+  const [draft, setDraft] = import_react18.default.useState("");
+  const [phrases, setPhrases] = import_react18.default.useState(() => readQuickAskPhrases(safeStorage()));
+  const [phraseDraft, setPhraseDraft] = import_react18.default.useState("");
+  const [phraseHint, setPhraseHint] = import_react18.default.useState("");
+  const [manageOpen, setManageOpen] = import_react18.default.useState(false);
+  const [pinned, setPinned] = import_react18.default.useState(false);
+  const [sending, setSending] = import_react18.default.useState(false);
+  const [receipt, setReceipt] = import_react18.default.useState(null);
+  const [pos, setPos] = import_react18.default.useState(() => readQuickAskPos(safeStorage()));
+  const [narrow, setNarrow] = import_react18.default.useState(isNarrowViewport);
+  const panelRef = import_react18.default.useRef(null);
+  const dragRef = import_react18.default.useRef(null);
+  const commandIdRef = import_react18.default.useRef(null);
+  const composingRef = import_react18.default.useRef(false);
+  const collapseTimerRef = import_react18.default.useRef(null);
+  import_react18.default.useEffect(() => {
+    setAnchor(normalized);
+    setQuote(normalized.quote);
+    setReceipt(null);
+  }, [normalized]);
+  import_react18.default.useEffect(() => {
+    setMode(normalizeQuickAskTargetMode(defaultTargetMode ?? targetMode ?? "commander"));
+  }, [activeExecution?.executionId, activeExecution?.memberId, defaultTargetMode, targetMode]);
+  import_react18.default.useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") return void 0;
+    const mq = window.matchMedia(NARROW_QUERY);
+    const onChange = () => setNarrow(Boolean(mq.matches));
+    onChange();
+    if (typeof mq.addEventListener === "function") mq.addEventListener("change", onChange);
+    else mq.addListener?.(onChange);
+    return () => {
+      if (typeof mq.removeEventListener === "function") mq.removeEventListener("change", onChange);
+      else mq.removeListener?.(onChange);
+    };
+  }, []);
+  import_react18.default.useEffect(() => {
+    if (typeof document === "undefined") return void 0;
+    const onKeyDown = (event) => {
+      if (event?.key !== "Escape") return;
+      if (composingRef.current) return;
+      event.stopPropagation?.();
+      onClose?.();
+    };
+    document.addEventListener("keydown", onKeyDown, true);
+    return () => document.removeEventListener("keydown", onKeyDown, true);
+  }, [onClose]);
+  import_react18.default.useEffect(() => () => {
+    if (collapseTimerRef.current) clearTimeout(collapseTimerRef.current);
+  }, []);
+  function clearCollapseTimer() {
+    if (collapseTimerRef.current) {
+      clearTimeout(collapseTimerRef.current);
+      collapseTimerRef.current = null;
+    }
+  }
+  function onDragStart(event) {
+    if (narrow || event.button !== 0) return;
+    if (event.target && typeof event.target.closest === "function" && event.target.closest("button")) return;
+    const rect = panelRef.current?.getBoundingClientRect?.();
+    if (!rect) return;
+    event.preventDefault();
+    dragRef.current = { startX: event.clientX, startY: event.clientY, originX: rect.left, originY: rect.top, last: null };
+    try {
+      event.currentTarget.setPointerCapture?.(event.pointerId);
+    } catch {
+    }
+  }
+  function onDragMove(event) {
+    const drag = dragRef.current;
+    if (!drag) return;
+    const box = panelRef.current;
+    const next = clampQuickAskPos(
+      { x: drag.originX + event.clientX - drag.startX, y: drag.originY + event.clientY - drag.startY },
+      {
+        width: typeof window !== "undefined" ? window.innerWidth : 0,
+        height: typeof window !== "undefined" ? window.innerHeight : 0,
+        boxWidth: box?.offsetWidth || 0,
+        boxHeight: box?.offsetHeight || 0
+      }
+    );
+    drag.last = next;
+    setPos(next);
+  }
+  function onDragEnd() {
+    const drag = dragRef.current;
+    dragRef.current = null;
+    if (drag?.last) writeQuickAskPos(safeStorage(), drag.last);
+  }
+  function resetPosition() {
+    dragRef.current = null;
+    setPos(null);
+    writeQuickAskPos(safeStorage(), null);
+  }
+  function clearAnchor() {
+    setAnchor({ taskId: "", taskTitle: "", memberId: "", executionId: "", quote: "", sourceLabel: "" });
+    setQuote("");
+    setMode("commander");
+  }
+  function applyPhrase(phrase) {
+    setDraft((prev) => {
+      const current = String(prev || "").replace(/\s+$/, "");
+      if (!current) return phrase;
+      if (current.endsWith(phrase)) return current;
+      return `${current} ${phrase}`;
+    });
+  }
+  function submitPhrase(event) {
+    event.preventDefault();
+    const result = addQuickPhrase(phrases, phraseDraft);
+    setPhrases(result.phrases);
+    setPhraseHint(result.added ? "" : result.reason === "duplicate" ? "\u77ED\u8BED\u5DF2\u5B58\u5728" : result.reason === "limit" ? "\u77ED\u8BED\u6570\u91CF\u5DF2\u8FBE\u4E0A\u9650" : "\u8BF7\u8F93\u5165\u77ED\u8BED");
+    if (result.added) {
+      writeQuickAskPhrases(safeStorage(), result.phrases);
+      setPhraseDraft("");
+    }
+  }
+  function dropPhrase(phrase) {
+    const next = removeQuickPhrase(phrases, phrase);
+    setPhrases(next);
+    writeQuickAskPhrases(safeStorage(), next);
+    setPhraseHint("");
+  }
+  const canSend = Boolean(String(draft || "").trim()) && !sending;
+  async function send() {
+    if (!canSend) return;
+    if (!commandIdRef.current) commandIdRef.current = makeCommandId();
+    const spec = buildQuickAskRequest({
+      sessionId,
+      context: { ...anchor, quote, memberId: anchor.memberId || memberTarget },
+      text: draft,
+      commandId: commandIdRef.current,
+      targetMode: mode
+    });
+    if (!spec) return;
+    clearCollapseTimer();
+    setSending(true);
+    setReceipt(null);
+    try {
+      const res = await request(spec.path, { method: "POST", body: JSON.stringify(spec.body) });
+      commandIdRef.current = null;
+      setQuote("");
+      setDraft("");
+      setReceipt({ ok: true, text: describeQuickAskDelivery(res, { memberId: anchor.memberId || memberTarget }) });
+      onSent?.();
+      if (!pinned) {
+        collapseTimerRef.current = setTimeout(() => {
+          collapseTimerRef.current = null;
+          onClose?.();
+        }, QUICK_ASK_AUTO_COLLAPSE_MS);
+      }
+    } catch (err) {
+      setReceipt({ ok: false, text: `\u53D1\u9001\u5931\u8D25\uFF1A${err?.message || "\u8BF7\u7A0D\u540E\u91CD\u8BD5"}` });
+    } finally {
+      setSending(false);
+    }
+  }
+  function onInputKeyDown(event) {
+    if (event.key !== "Enter" || event.shiftKey) return;
+    if (event.nativeEvent?.isComposing || event.isComposing || composingRef.current) return;
+    event.preventDefault();
+    send();
+  }
+  const anchorLabel = quickAskAnchorLabel(anchor);
+  const fullAnchor = describeQuickAskContext(anchor);
+  const anchored = Boolean(fullAnchor || anchor.executionId);
+  const style = !narrow && pos ? { left: pos.x, top: pos.y, right: "auto", bottom: "auto" } : void 0;
+  const rootStyle = { ...themeVars || {}, ...style || {} };
+  return h(
+    "section",
+    {
+      ref: panelRef,
+      className: "concerto-surface concerto-quick-ask",
+      style: rootStyle,
+      role: "dialog",
+      "aria-modal": "false",
+      "aria-label": mode === "member" ? "\u5411\u6267\u884C\u4E2D\u6210\u5458\u63D2\u8BDD" : "\u5411\u6307\u6325\u8005\u63D2\u8BDD",
+      "data-concerto-quick-ask": "true",
+      "data-anchor-kind": anchored ? "anchored" : "global"
+    },
+    h(
+      "div",
+      {
+        className: "concerto-quick-ask-head",
+        title: "\u62D6\u52A8\u6807\u9898\u680F\u53EF\u79FB\u52A8\uFF0C\u53CC\u51FB\u590D\u4F4D\u5230\u53F3\u4E0B\u89D2",
+        onPointerDown: onDragStart,
+        onPointerMove: onDragMove,
+        onPointerUp: onDragEnd,
+        onPointerCancel: onDragEnd,
+        onDoubleClick: resetPosition
+      },
+      h("strong", { className: "concerto-quick-ask-head-title" }, mode === "member" ? "\u{1F4AC} \u76F4\u8FBE\u6210\u5458" : "\u{1F4AC} \u63D2\u8BDD"),
+      h(
+        "div",
+        { className: "concerto-quick-ask-head-actions" },
+        h("button", {
+          type: "button",
+          className: "concerto-btn concerto-btn--ghost concerto-quick-ask-pin",
+          "aria-pressed": pinned,
+          title: pinned ? "\u5DF2\u56FA\u5B9A\uFF1A\u53D1\u9001\u540E\u4FDD\u7559\u7A97\u53E3" : "\u56FA\u5B9A\u7A97\u53E3\uFF1A\u53D1\u9001\u540E\u4E0D\u81EA\u52A8\u6536\u8D77",
+          onClick: () => setPinned((v) => !v)
+        }, h(UiIcon, { name: "pin", size: 13, filled: pinned }), "\u56FA\u5B9A\u7A97\u53E3"),
+        h("button", {
+          type: "button",
+          className: "concerto-btn concerto-btn--ghost concerto-btn--icon",
+          "aria-label": "\u5173\u95ED\u63D2\u8BDD\u7A97\u53E3",
+          title: "\u5173\u95ED\uFF08Esc\uFF09",
+          onClick: () => onClose?.()
+        }, h(UiIcon, { name: "close" }))
+      )
+    ),
+    h(
+      "div",
+      { className: "concerto-quick-ask-anchor" },
+      h("span", {
+        className: "concerto-chip concerto-quick-ask-anchor-chip",
+        title: fullAnchor || anchor.executionId || "\u672A\u951A\u5B9A\u5177\u4F53\u4EFB\u52A1\uFF0C\u5C06\u53D1\u7ED9\u6307\u6325\u8005"
+      }, anchored ? anchorLabel : "\u5168\u5C40\u6307\u6325\u8005"),
+      anchored && h("button", {
+        type: "button",
+        className: "concerto-link",
+        onClick: clearAnchor
+      }, "\u5207\u56DE\u5168\u5C40\u6307\u6325\u8005")
+    ),
+    // 双通道分段开关：只有锚定了活跃执行时才出现，避免给静态任务一个点了会降级的假按钮。
+    activeExecution && h(
+      "div",
+      {
+        className: "concerto-quick-ask-targets",
+        "data-concerto-quick-ask-target": "true",
+        role: "group",
+        "aria-label": "\u63D2\u8BDD\u76EE\u6807"
+      },
+      h("button", {
+        type: "button",
+        className: "concerto-quick-ask-target",
+        "aria-pressed": mode === "member",
+        disabled: !anchor.taskId,
+        title: anchor.taskId ? `\u76F4\u63A5\u6CE8\u5165 ${activeExecution.memberId || "\u6267\u884C\u6210\u5458"} \u5F53\u524D\u4F1A\u8BDD` : "\u9700\u8981\u951A\u5B9A\u5177\u4F53\u4EFB\u52A1\u624D\u80FD\u76F4\u8FBE\u6210\u5458",
+        onClick: () => setMode("member")
+      }, `\u{1F3AF} \u76F4\u8FBE\u6210\u5458\uFF08${activeExecution.memberId || "\u6267\u884C\u6210\u5458"}\uFF09`),
+      h("button", {
+        type: "button",
+        className: "concerto-quick-ask-target",
+        "aria-pressed": mode === "commander",
+        title: "\u53D1\u7ED9\u6307\u6325\u8005\uFF0C\u7531\u5B83\u51B3\u5B9A\u5982\u4F55\u8F6C\u8FBE",
+        onClick: () => setMode("commander")
+      }, "\u{1F3BC} \u53D1\u7ED9\u6307\u6325\u8005")
+    ),
+    quote && h(
+      "div",
+      { className: "concerto-quick-ask-quote" },
+      h("span", { className: "concerto-quick-ask-quote-text", title: quote }, `\u201C${quickAskQuotePreview(quote)}\u201D`),
+      h("button", {
+        type: "button",
+        className: "concerto-btn concerto-btn--ghost concerto-btn--icon",
+        "aria-label": "\u79FB\u9664\u5F15\u7528\u7247\u6BB5",
+        title: "\u79FB\u9664\u5F15\u7528\u7247\u6BB5",
+        onClick: () => setQuote("")
+      }, h(UiIcon, { name: "close", size: 12 }))
+    ),
+    h(
+      "div",
+      { className: "concerto-quick-ask-phrases", "aria-label": "\u5FEB\u6377\u63D2\u8BDD\u77ED\u8BED" },
+      phrases.map((phrase) => h("button", {
+        key: phrase,
+        type: "button",
+        className: "concerto-chip concerto-quick-ask-phrase",
+        title: `\u586B\u5165\uFF1A${phrase}`,
+        onClick: () => applyPhrase(phrase)
+      }, phrase)),
+      h("button", {
+        type: "button",
+        className: "concerto-link",
+        onClick: () => {
+          setManageOpen((v) => !v);
+          setPhraseHint("");
+        }
+      }, manageOpen ? "\u6536\u8D77\u77ED\u8BED" : "\u7BA1\u7406\u77ED\u8BED")
+    ),
+    manageOpen && h(
+      "form",
+      { className: "concerto-quick-ask-manage", onSubmit: submitPhrase },
+      h(
+        "div",
+        { className: "concerto-quick-ask-manage-row" },
+        h("input", {
+          className: "concerto-input",
+          value: phraseDraft,
+          placeholder: "\u65B0\u589E\u4E00\u6761\u5E38\u7528\u63D2\u8BDD\u77ED\u8BED\u2026",
+          "aria-label": "\u65B0\u589E\u5FEB\u6377\u77ED\u8BED",
+          onChange: (event) => setPhraseDraft(event.target.value)
+        }),
+        h("button", { type: "submit", className: "concerto-btn" }, "\u6DFB\u52A0")
+      ),
+      phraseHint && h("p", { className: "concerto-quiet", role: "status" }, phraseHint),
+      h(
+        "ul",
+        { className: "concerto-quick-ask-manage-list" },
+        phrases.length === 0 && h("li", { className: "concerto-quiet" }, "\u8FD8\u6CA1\u6709\u77ED\u8BED\uFF0C\u53EF\u6DFB\u52A0\u5E38\u7528\u63D2\u8BDD\u3002"),
+        phrases.map((phrase) => h(
+          "li",
+          { key: phrase },
+          h("span", null, phrase),
+          h("button", {
+            type: "button",
+            className: "concerto-btn concerto-btn--ghost concerto-btn--icon",
+            "aria-label": `\u5220\u9664\u77ED\u8BED\uFF1A${phrase}`,
+            title: "\u5220\u9664\u77ED\u8BED",
+            onClick: () => dropPhrase(phrase)
+          }, h(UiIcon, { name: "close", size: 12 }))
+        ))
+      )
+    ),
+    h("textarea", {
+      className: "concerto-textarea concerto-quick-ask-input",
+      value: draft,
+      rows: 3,
+      autoFocus: true,
+      placeholder: anchored ? `\u9488\u5BF9 ${anchorLabel} \u63D2\u8BDD\u2026\uFF08Enter \u53D1\u9001\uFF0CShift+Enter \u6362\u884C\uFF09` : "\u5411\u6307\u6325\u8005\u63D2\u8BDD\u2026\uFF08Enter \u53D1\u9001\uFF0CShift+Enter \u6362\u884C\uFF09",
+      "aria-label": "\u63D2\u8BDD\u5185\u5BB9",
+      onChange: (event) => setDraft(event.target.value),
+      onKeyDown: onInputKeyDown,
+      onCompositionStart: () => {
+        composingRef.current = true;
+      },
+      onCompositionEnd: () => {
+        composingRef.current = false;
+      }
+    }),
+    h(
+      "div",
+      { className: "concerto-quick-ask-foot" },
+      h("span", { className: "concerto-quiet" }, "Enter \u53D1\u9001 \xB7 Shift+Enter \u6362\u884C"),
+      h("button", {
+        type: "button",
+        className: "concerto-btn concerto-btn--primary",
+        disabled: !canSend,
+        onClick: send
+      }, sending ? "\u53D1\u9001\u4E2D\u2026" : "\u53D1\u9001")
+    ),
+    receipt && h("p", {
+      className: receipt.ok ? "concerto-quick-ask-receipt" : "concerto-field-error",
+      role: "status",
+      "data-ok": receipt.ok ? "true" : "false"
+    }, receipt.text)
+  );
+}
+
+// packages/dsh-concerto/src/client/components/ExecutionMap.js
+var import_react19 = __toESM(require_react(), 1);
+
+// packages/dsh-concerto/lib/domain/execution_map.mjs
+var EXEC_MAP_ROOT_ID = "commander";
+var EXEC_MAP_ACTIVE_EXEC_STATES = Object.freeze([
+  "running",
+  "waiting_input",
+  "waiting_approval",
+  "interrupting"
+]);
+var EXEC_MAP_STATUSES = Object.freeze([
+  "waiting_approval",
+  "waiting_input",
+  "running",
+  "review",
+  "blocked",
+  "failed",
+  "unknown",
+  "pending",
+  "completed",
+  "cancelled"
+]);
+var EXEC_MAP_TERMINAL_STATES = Object.freeze(["completed", "cancelled"]);
+var EXEC_MAP_VIEW_MODES = Object.freeze(["all", "active", "focus_chain"]);
+var EXEC_MAP_CAMERA_KEY_PREFIX = "concerto.execMap.camera.v1:";
+var EXEC_MAP_MIN_SCALE = 0.35;
+var EXEC_MAP_MAX_SCALE = 1.6;
+var EXEC_MAP_DEFAULT_FIT_SCALE_MAX = 1;
+var EXEC_MAP_LAYOUT_DEFAULTS = Object.freeze({
+  rootWidth: 216,
+  rootHeight: 108,
+  nodeWidth: 272,
+  nodeHeight: 168,
+  ranksep: 56,
+  nodesep: 24,
+  margin: 24
+});
+var STREAM_LABEL_MAX = 36;
+var STREAM_TAIL_LINE_MAX = 84;
+var STREAM_TAIL_LINES = 2;
+var collapse2 = (value) => typeof value === "string" ? value.trim() : "";
+var toText = (value, max) => {
+  const text = collapse2(value).replace(/\s+/g, " ");
+  if (!text) return "";
+  return text.length > max ? `${text.slice(0, max)}\u2026` : text;
+};
+var finite = (value, fallback = 0) => Number.isFinite(Number(value)) ? Number(value) : fallback;
+function pickActiveExecution(executions, taskId) {
+  const list = executions.filter((exec) => exec && exec.taskId === taskId && EXEC_MAP_ACTIVE_EXEC_STATES.includes(exec.state));
+  if (list.length === 0) return null;
+  return [...list].sort((a, b) => String(a.createdAt || "").localeCompare(String(b.createdAt || ""))).at(-1) || null;
+}
+function pickPendingRequest(requests, taskId) {
+  const list = requests.filter((req) => req && req.taskId === taskId && req.status === "pending");
+  if (list.length === 0) return null;
+  return [...list].sort((a, b) => String(a.createdAt || "").localeCompare(String(b.createdAt || ""))).at(-1) || null;
+}
+function normalizeTaskStatus(task, activeExec, pendingRequest) {
+  const state = collapse2(task?.state);
+  if (state === "completed") return "completed";
+  if (state === "cancelled") return "cancelled";
+  if (state === "review") return "review";
+  const viewState = collapse2(task?.viewState);
+  if (viewState === "review") return "review";
+  if (pendingRequest?.kind === "approval") return "waiting_approval";
+  if (activeExec) {
+    if (activeExec.state === "waiting_approval") return "waiting_approval";
+    if (activeExec.state === "waiting_input") return "waiting_input";
+    if (activeExec.state === "running" || activeExec.state === "interrupting") return "running";
+  }
+  if (viewState === "waiting_approval" || viewState === "waiting_input") return viewState;
+  if (viewState === "running" || viewState === "blocked" || viewState === "failed" || viewState === "unknown") return viewState;
+  if (state === "blocked" || state === "failed" || state === "unknown") return state;
+  if (state === "running" || state === "waiting_input" || state === "waiting_approval") return state === "waiting_input" || state === "waiting_approval" ? state : "running";
+  return "pending";
+}
+function summarizeLine(task) {
+  const latestProgress = Array.isArray(task?.progress) && task.progress.length > 0 ? task.progress[task.progress.length - 1] : null;
+  const candidates = [
+    collapse2(task?.blockedReason),
+    collapse2(latestProgress?.note),
+    collapse2(task?.result?.summary),
+    collapse2(task?.objective),
+    collapse2(task?.title)
+  ];
+  return toText(candidates.find((item) => item) || "", 160);
+}
+function alternativeWorkers(members, currentMemberId) {
+  if (!Array.isArray(members)) return [];
+  return members.filter((member) => {
+    if (!member || !collapse2(member.id)) return false;
+    if (collapse2(member.id) === collapse2(currentMemberId)) return false;
+    const roleKind = collapse2(member.roleKind) || "worker";
+    return roleKind === "worker";
+  });
+}
+function taskCanFailover(task, status, members) {
+  const rework = ["blocked", "failed", "unknown"].includes(status) || collapse2(task?.review?.decision) === "changes_requested" || Array.isArray(task?.reviewFeedback) && task.reviewFeedback.some((item) => item?.status === "open" || item?.resolved === false);
+  if (!rework) return false;
+  return alternativeWorkers(members, task?.memberId).length > 0;
+}
+function buildExecutionMapGraph(snapshot = {}) {
+  const tasks = Array.isArray(snapshot?.tasks) ? snapshot.tasks.filter((task) => collapse2(task?.taskId)) : [];
+  const executions = Array.isArray(snapshot?.executions) ? snapshot.executions : [];
+  const requests = Array.isArray(snapshot?.requests) ? snapshot.requests : [];
+  const teamName = collapse2(snapshot?.teamName) || collapse2(snapshot?.metadata?.teamName) || "\u56E2\u961F";
+  const commanderId = collapse2(snapshot?.metadata?.commander?.id) || "commander";
+  const members = Array.isArray(snapshot?.members) ? snapshot.members : Array.isArray(snapshot?.metadata?.members) ? snapshot.metadata.members : [];
+  const taskIds = new Set(tasks.map((task) => collapse2(task.taskId)));
+  const taskNodes = tasks.map((task) => {
+    const taskId = collapse2(task.taskId);
+    const activeExecution = pickActiveExecution(executions, taskId);
+    const pendingRequest = pickPendingRequest(requests, taskId);
+    const latestSteer = Array.isArray(task.steers) && task.steers.length > 0 ? task.steers[task.steers.length - 1] : null;
+    const stackedFromTaskId = collapse2(task?.worktree?.stackedFromTaskId) || collapse2(task?.stackedFromTaskId);
+    const status = normalizeTaskStatus(task, activeExecution, pendingRequest);
+    const isActive = Boolean(activeExecution) || ["waiting_approval", "waiting_input"].includes(status);
+    const reviewActive = task.state === "review" || task.viewState === "review" ? {
+      memberId: collapse2(task?.reviewDispatch?.memberId) || collapse2(task?.review?.memberId) || "",
+      executionId: collapse2(task?.reviewDispatch?.executionId) || ""
+    } : null;
+    return {
+      id: taskId,
+      kind: "task",
+      taskId,
+      title: collapse2(task.title) || taskId,
+      status,
+      isActive,
+      memberId: collapse2(task.memberId) || collapse2(activeExecution?.memberId),
+      attempt: finite(task.attempt, 1),
+      activeExecution: activeExecution ? {
+        executionId: activeExecution.executionId,
+        memberId: collapse2(activeExecution.memberId),
+        state: collapse2(activeExecution.state),
+        createdAt: activeExecution.createdAt || null,
+        connectorId: collapse2(activeExecution.connectorId),
+        kind: collapse2(activeExecution.kind) || "worker"
+      } : null,
+      pendingRequest: pendingRequest ? {
+        requestId: pendingRequest.requestId,
+        kind: collapse2(pendingRequest.kind),
+        executionId: collapse2(pendingRequest.executionId),
+        command: toText(pendingRequest?.payload?.command, 96)
+      } : null,
+      latestSteer,
+      stackedFromTaskId: stackedFromTaskId && taskIds.has(stackedFromTaskId) && stackedFromTaskId !== taskId ? stackedFromTaskId : "",
+      reviewActive,
+      canFailover: taskCanFailover(task, status, members),
+      summaryLine: summarizeLine(task)
+    };
+  });
+  const nodeById = new Map(taskNodes.map((node) => [node.id, node]));
+  const edgeMap = /* @__PURE__ */ new Map();
+  const putEdge = (from, to, kind) => {
+    if (!from || !to || from === to) return;
+    if (from !== EXEC_MAP_ROOT_ID && !nodeById.has(from)) return;
+    if (!nodeById.has(to)) return;
+    const key = `${from}->${to}`;
+    const existing = edgeMap.get(key);
+    const priority = { dispatch: 0, dependency: 1, stacked: 2 };
+    if (!existing || priority[kind] >= priority[existing.baseKind]) {
+      edgeMap.set(key, { from, to, kind, baseKind: kind });
+    }
+  };
+  for (const task of tasks) {
+    const taskId = collapse2(task.taskId);
+    const deps = Array.isArray(task.dependsOn) ? task.dependsOn : [];
+    for (const rawDep of deps) {
+      const depId = collapse2(rawDep);
+      if (depId) putEdge(depId, taskId, "dependency");
+    }
+    const stackedFrom = nodeById.get(taskId)?.stackedFromTaskId;
+    if (stackedFrom) putEdge(stackedFrom, taskId, "stacked");
+    const hasPredecessor = deps.some((dep) => collapse2(dep) && nodeById.has(collapse2(dep))) || Boolean(stackedFrom);
+    if (!hasPredecessor) putEdge(EXEC_MAP_ROOT_ID, taskId, "dispatch");
+  }
+  const edges = [...edgeMap.values()].map((edge) => {
+    const sourceStatus = nodeById.get(edge.from)?.status;
+    const targetNode = nodeById.get(edge.to);
+    const active = Boolean(
+      targetNode?.isActive || targetNode?.status === "review" || sourceStatus === "completed" && ["running", "pending"].includes(targetNode?.status)
+    );
+    return {
+      id: `${edge.from}->${edge.to}`,
+      from: edge.from,
+      to: edge.to,
+      kind: edge.kind,
+      stacked: edge.kind === "stacked",
+      active
+    };
+  }).sort((a, b) => a.from === b.from ? a.to === b.to ? a.kind.localeCompare(b.kind) : a.to.localeCompare(b.to) : a.from.localeCompare(b.from));
+  const stats = {
+    total: taskNodes.length,
+    completed: taskNodes.filter((node) => node.status === "completed").length,
+    running: taskNodes.filter((node) => node.status === "running").length,
+    review: taskNodes.filter((node) => node.status === "review").length,
+    blocked: taskNodes.filter((node) => node.status === "blocked" || node.status === "failed").length,
+    waiting: taskNodes.filter((node) => node.status === "waiting_approval" || node.status === "waiting_input").length,
+    pending: taskNodes.filter((node) => node.status === "pending").length,
+    unknown: taskNodes.filter((node) => node.status === "unknown").length,
+    cancelled: taskNodes.filter((node) => node.status === "cancelled").length,
+    active: taskNodes.filter((node) => node.isActive).length,
+    donePct: taskNodes.length === 0 ? 0 : Math.round(taskNodes.filter((node) => node.status === "completed").length / taskNodes.length * 100)
+  };
+  const commanderNode = {
+    id: EXEC_MAP_ROOT_ID,
+    kind: "commander",
+    title: teamName,
+    memberId: commanderId,
+    status: collapse2(snapshot?.commanderStatus?.phase) || "idle",
+    commanderStatus: snapshot?.commanderStatus ? {
+      phase: collapse2(snapshot.commanderStatus.phase),
+      summary: toText(snapshot.commanderStatus.summary, 96),
+      updatedAt: snapshot.commanderStatus.updatedAt || null
+    } : null,
+    planGate: snapshot?.planGate ? { status: collapse2(snapshot.planGate.status), planRef: collapse2(snapshot.planGate.planRef) || null } : null,
+    goalCompletion: snapshot?.goalCompletion ? { completed: true, completedAt: snapshot.goalCompletion.completedAt || null } : null,
+    stats
+  };
+  return { rootId: EXEC_MAP_ROOT_ID, nodes: [commanderNode, ...taskNodes], edges, stats };
+}
+var edgeInvolves = (edge, nodeIds) => nodeIds.has(edge.from) && nodeIds.has(edge.to);
+function filterExecutionMapGraph(graph, { mode = "all", focusTaskId = "" } = {}) {
+  const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
+  const edges = Array.isArray(graph?.edges) ? graph.edges : [];
+  const normalizedMode = EXEC_MAP_VIEW_MODES.includes(mode) ? mode : "all";
+  const focusId = collapse2(focusTaskId);
+  const taskNodes = nodes.filter((node) => node.kind === "task");
+  if (normalizedMode === "active") {
+    const keep = /* @__PURE__ */ new Set([EXEC_MAP_ROOT_ID]);
+    const openTasks = taskNodes.filter((node) => !EXEC_MAP_TERMINAL_STATES.includes(node.status));
+    if (openTasks.length === 0) {
+      return { ...graph, mode: "all", requestedMode: "active", focusTaskId: focusId, nodes, edges, chainNodeIds: [], chainEdgeIds: [], fallbackAll: true };
+    }
+    for (const node of openTasks) keep.add(node.id);
+    for (const edge of edges) {
+      if (keep.has(edge.to) && !keep.has(edge.from)) keep.add(edge.from);
+    }
+    const dimmedIds = new Set([...keep].filter((id) => id !== EXEC_MAP_ROOT_ID && !openTasks.some((node) => node.id === id)));
+    return {
+      ...graph,
+      mode: "active",
+      requestedMode: "active",
+      focusTaskId: focusId,
+      nodes: nodes.filter((node) => keep.has(node.id)).map((node) => dimmedIds.has(node.id) ? { ...node, dimmed: true } : node),
+      edges: edges.filter((edge) => edgeInvolves(edge, keep)),
+      chainNodeIds: [],
+      chainEdgeIds: [],
+      fallbackAll: false
+    };
+  }
+  if (normalizedMode === "focus_chain" && focusId && taskNodes.some((node) => node.id === focusId)) {
+    const upstream = /* @__PURE__ */ new Set();
+    const downstream = /* @__PURE__ */ new Set();
+    const upQueue = [focusId];
+    while (upQueue.length > 0) {
+      const current = upQueue.shift();
+      for (const edge of edges) {
+        if (edge.to === current && !upstream.has(edge.from) && edge.from !== focusId) {
+          upstream.add(edge.from);
+          if (edge.from !== EXEC_MAP_ROOT_ID) upQueue.push(edge.from);
+        }
+      }
+    }
+    const downQueue = [focusId];
+    while (downQueue.length > 0) {
+      const current = downQueue.shift();
+      for (const edge of edges) {
+        if (edge.from === current && !downstream.has(edge.to) && edge.to !== focusId) {
+          downstream.add(edge.to);
+          downQueue.push(edge.to);
+        }
+      }
+    }
+    const chainNodeIds = [EXEC_MAP_ROOT_ID, ...upstream, focusId, ...downstream].filter((id, index, all) => all.indexOf(id) === index);
+    const keep = new Set(chainNodeIds);
+    const chainEdges = edges.filter((edge) => edgeInvolves(edge, keep) && (keep.has(edge.from) && keep.has(edge.to)));
+    const dimmedIds = new Set(nodes.filter((node) => !keep.has(node.id)).map((node) => node.id));
+    return {
+      ...graph,
+      mode: "focus_chain",
+      requestedMode: "focus_chain",
+      focusTaskId: focusId,
+      nodes: nodes.map((node) => dimmedIds.has(node.id) ? { ...node, dimmed: true } : node),
+      edges: chainEdges,
+      chainNodeIds,
+      chainEdgeIds: chainEdges.map((edge) => edge.id),
+      fallbackAll: false
+    };
+  }
+  return {
+    ...graph,
+    mode: "all",
+    requestedMode: normalizedMode,
+    focusTaskId: focusId,
+    nodes,
+    edges,
+    chainNodeIds: [],
+    chainEdgeIds: [],
+    fallbackAll: false
+  };
+}
+function computeHighlightChain(graph, selectedTaskId) {
+  const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
+  const edges = Array.isArray(graph?.edges) ? graph.edges : [];
+  const focusId = collapse2(selectedTaskId);
+  if (!focusId || !nodes.some((node) => node.id === focusId)) return { nodeIds: [], edgeIds: [] };
+  const nodeIds = /* @__PURE__ */ new Set([focusId]);
+  const edgeIds = /* @__PURE__ */ new Set();
+  const upQueue = [focusId];
+  while (upQueue.length > 0) {
+    const current = upQueue.shift();
+    for (const edge of edges) {
+      if (edge.to !== current) continue;
+      edgeIds.add(edge.id);
+      if (!nodeIds.has(edge.from)) {
+        nodeIds.add(edge.from);
+        if (edge.from !== EXEC_MAP_ROOT_ID) upQueue.push(edge.from);
+      }
+    }
+  }
+  const downQueue = [focusId];
+  while (downQueue.length > 0) {
+    const current = downQueue.shift();
+    for (const edge of edges) {
+      if (edge.from !== current) continue;
+      edgeIds.add(edge.id);
+      if (!nodeIds.has(edge.to)) {
+        nodeIds.add(edge.to);
+        downQueue.push(edge.to);
+      }
+    }
+  }
+  return { nodeIds: [...nodeIds], edgeIds: [...edgeIds] };
+}
+function nodeSize(node, options) {
+  return node.kind === "commander" ? { width: options.rootWidth, height: options.rootHeight } : { width: options.nodeWidth, height: options.nodeHeight };
+}
+function stripBackEdges(nodes, edges) {
+  const adjacency = /* @__PURE__ */ new Map();
+  for (const node of nodes) adjacency.set(node.id, []);
+  for (const edge of edges) adjacency.get(edge.from)?.push(edge.to);
+  const color = /* @__PURE__ */ new Map();
+  const back = /* @__PURE__ */ new Set();
+  const visit = (id) => {
+    color.set(id, "gray");
+    for (const next of adjacency.get(id) || []) {
+      const state = color.get(next) || "white";
+      if (state === "gray") back.add(`${id}->${next}`);
+      else if (state === "white") visit(next);
+    }
+    color.set(id, "black");
+  };
+  for (const node of nodes) if ((color.get(node.id) || "white") === "white") visit(node.id);
+  return edges.filter((edge) => !back.has(`${edge.from}->${edge.to}`));
+}
+function topologicalLayers2(nodes, edges) {
+  const indegree = new Map(nodes.map((node) => [node.id, 0]));
+  const adjacency = new Map(nodes.map((node) => [node.id, []]));
+  for (const edge of edges) {
+    if (!indegree.has(edge.to) || !adjacency.has(edge.from)) continue;
+    indegree.set(edge.to, indegree.get(edge.to) + 1);
+    adjacency.get(edge.from).push(edge.to);
+  }
+  const layer = /* @__PURE__ */ new Map();
+  const queue = nodes.filter((node) => indegree.get(node.id) === 0).map((node) => node.id);
+  for (const id of queue) layer.set(id, 0);
+  let cursor = 0;
+  while (cursor < queue.length) {
+    const id = queue[cursor];
+    cursor += 1;
+    for (const next of adjacency.get(id) || []) {
+      layer.set(next, Math.max(layer.get(next) ?? 0, (layer.get(id) ?? 0) + 1));
+      indegree.set(next, indegree.get(next) - 1);
+      if (indegree.get(next) === 0) queue.push(next);
+    }
+  }
+  const maxLayer = layer.size > 0 ? Math.max(...layer.values()) : 0;
+  for (const node of nodes) if (!layer.has(node.id)) layer.set(node.id, maxLayer + 1);
+  return layer;
+}
+function layeredFallbackLayout(nodeSpecs, edges, direction, options) {
+  const layers = topologicalLayers2(nodeSpecs, edges);
+  const grouped = /* @__PURE__ */ new Map();
+  for (const node of nodeSpecs) {
+    const layerIndex = layers.get(node.id) ?? 0;
+    if (!grouped.has(layerIndex)) grouped.set(layerIndex, []);
+    grouped.get(layerIndex).push(node);
+  }
+  const positioned = /* @__PURE__ */ new Map();
+  let cursor = options.margin;
+  for (const layerIndex of [...grouped.keys()].sort((a, b) => a - b)) {
+    const layerNodes = grouped.get(layerIndex);
+    let cross = options.margin;
+    for (const node of layerNodes) {
+      const size = nodeSize(node, options);
+      positioned.set(node.id, direction === "TB" ? { x: cross, y: cursor, width: size.width, height: size.height } : { x: cursor, y: cross, width: size.width, height: size.height });
+      cross += (direction === "TB" ? size.width : size.height) + options.nodesep;
+    }
+    const layerDepth = Math.max(...layerNodes.map((node) => direction === "TB" ? nodeSize(node, options).height : nodeSize(node, options).width));
+    cursor += layerDepth + options.ranksep;
+  }
+  return positioned;
+}
+function edgePath(from, to, direction) {
+  const a = { x: from.x + from.width / 2, y: from.y + from.height / 2 };
+  const b = { x: to.x + to.width / 2, y: to.y + to.height / 2 };
+  const start = direction === "TB" ? { x: from.x + from.width / 2, y: from.y + from.height } : { x: from.x + from.width, y: from.y + from.height / 2 };
+  const end = direction === "TB" ? { x: to.x + to.width / 2, y: to.y } : { x: to.x, y: to.y + to.height / 2 };
+  const c1 = direction === "TB" ? { x: start.x, y: start.y + Math.max(18, (end.y - start.y) / 2) } : { x: start.x + Math.max(18, (end.x - start.x) / 2), y: start.y };
+  const c2 = direction === "TB" ? { x: end.x, y: end.y - Math.max(18, (end.y - start.y) / 2) } : { x: end.x - Math.max(18, (end.x - start.x) / 2), y: end.y };
+  const fallback = Math.hypot(end.x - start.x, end.y - start.y);
+  if (!Number.isFinite(fallback)) return `M ${a.x} ${a.y} L ${b.x} ${b.y}`;
+  return `M ${start.x} ${start.y} C ${c1.x} ${c1.y} ${c2.x} ${c2.y} ${end.x} ${end.y}`;
+}
+function pathFromDagrePoints(points, direction) {
+  if (!Array.isArray(points) || points.length < 2) return "";
+  const pts = points.map((p) => ({ x: finite(p?.x), y: finite(p?.y) }));
+  const first = pts[0];
+  const last = pts[pts.length - 1];
+  const horizontal = direction !== "TB";
+  const mid = horizontal ? { x: (first.x + last.x) / 2, y: (first.y + last.y) / 2 } : { x: (first.x + last.x) / 2, y: (first.y + last.y) / 2 };
+  const c1 = horizontal ? { x: mid.x, y: first.y } : { x: first.x, y: mid.y };
+  const c2 = horizontal ? { x: mid.x, y: last.y } : { x: last.x, y: mid.y };
+  return `M ${first.x} ${first.y} C ${c1.x} ${c1.y} ${c2.x} ${c2.y} ${last.x} ${last.y}`;
+}
+function normalizePositions(positioned, options) {
+  const values = [...positioned.values()];
+  const minX = Math.min(...values.map((item) => item.x));
+  const minY = Math.min(...values.map((item) => item.y));
+  const shiftX = minX < 0 ? -minX : 0;
+  const shiftY = minY < 0 ? -minY : 0;
+  const normalized = /* @__PURE__ */ new Map();
+  for (const [id, item] of positioned.entries()) {
+    normalized.set(id, { ...item, x: Math.round(item.x + shiftX), y: Math.round(item.y + shiftY) });
+  }
+  const maxX = Math.max(...[...normalized.values()].map((item) => item.x + item.width));
+  const maxY = Math.max(...[...normalized.values()].map((item) => item.y + item.height));
+  return {
+    nodes: [...normalized.entries()].map(([id, item]) => ({ id, ...item })),
+    bounds: { width: Math.max(0, Math.round(maxX + options.margin)), height: Math.max(0, Math.round(maxY + options.margin)) },
+    shift: { x: shiftX, y: shiftY }
+  };
+}
+function layoutExecutionMap(graph, options = {}) {
+  const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
+  const edges = Array.isArray(graph?.edges) ? graph.edges : [];
+  const direction = options.direction === "TB" ? "TB" : "LR";
+  const settings = {
+    ...EXEC_MAP_LAYOUT_DEFAULTS,
+    ...Object.fromEntries(Object.entries(options).filter(([key, value]) => key in EXEC_MAP_LAYOUT_DEFAULTS && Number.isFinite(Number(value))).map(([key, value]) => [key, Number(value)]))
+  };
+  const nodeSpecs = nodes.map((node) => ({ id: node.id, kind: node.kind, ...nodeSize(node, settings) }));
+  const nodeIds = new Set(nodeSpecs.map((node) => node.id));
+  const allEdges = edges.filter((edge) => nodeIds.has(edge.from) && nodeIds.has(edge.to));
+  const safeEdges = stripBackEdges(nodeSpecs, allEdges);
+  const safeEdgeIds = new Set(safeEdges.map((edge) => edge.id));
+  let positioned = /* @__PURE__ */ new Map();
+  let edgePoints = /* @__PURE__ */ new Map();
+  let usedDagre = false;
+  if (Uo && typeof Uo.layout === "function" && Uo.graphlib?.Graph) {
+    try {
+      const g = new Uo.graphlib.Graph({ multigraph: false, compound: false });
+      g.setGraph({
+        rankdir: direction,
+        nodesep: settings.nodesep,
+        ranksep: settings.ranksep,
+        marginx: settings.margin,
+        marginy: settings.margin
+      });
+      g.setDefaultEdgeLabel(() => ({}));
+      for (const node of nodeSpecs) g.setNode(node.id, { width: node.width, height: node.height });
+      for (const edge of safeEdges) g.setEdge(edge.from, edge.to, {});
+      Uo.layout(g);
+      for (const node of nodeSpecs) {
+        const laidOut = g.node(node.id);
+        if (!laidOut || !Number.isFinite(laidOut.x) || !Number.isFinite(laidOut.y)) throw new Error("non-finite layout");
+        positioned.set(node.id, {
+          x: laidOut.x - node.width / 2,
+          y: laidOut.y - node.height / 2,
+          width: node.width,
+          height: node.height
+        });
+      }
+      for (const edge of safeEdges) {
+        const laidOutEdge = g.edge(edge.from, edge.to);
+        edgePoints.set(edge.id, laidOutEdge?.points || []);
+      }
+      usedDagre = positioned.size === nodeSpecs.length;
+    } catch {
+      usedDagre = false;
+      positioned = /* @__PURE__ */ new Map();
+      edgePoints = /* @__PURE__ */ new Map();
+    }
+  }
+  if (!usedDagre) positioned = layeredFallbackLayout(nodeSpecs, safeEdges, direction, settings);
+  const normalized = normalizePositions(positioned, settings);
+  const shift = normalized.shift || { x: 0, y: 0 };
+  const nodeById = new Map(normalized.nodes.map((node) => [node.id, node]));
+  const layoutEdges = allEdges.map((edge) => {
+    const from = nodeById.get(edge.from);
+    const to = nodeById.get(edge.to);
+    const points = safeEdgeIds.has(edge.id) ? edgePoints.get(edge.id) : null;
+    const dagrePath = pathFromDagrePoints(
+      Array.isArray(points) ? points.map((point) => ({ x: finite(point?.x) + shift.x, y: finite(point?.y) + shift.y })) : null,
+      direction
+    );
+    return {
+      id: edge.id,
+      from: edge.from,
+      to: edge.to,
+      kind: edge.kind,
+      stacked: edge.stacked === true,
+      active: edge.active === true,
+      path: dagrePath || (from && to ? edgePath(from, to, direction) : "")
+    };
+  }).filter((edge) => edge.path);
+  return { nodes: normalized.nodes, edges: layoutEdges, bounds: normalized.bounds, direction, usedDagre };
+}
+function clampCamera(camera) {
+  const x = Number(camera?.x);
+  const y = Number(camera?.y);
+  const scale = Number(camera?.scale);
+  return {
+    x: Number.isFinite(x) ? x : 0,
+    y: Number.isFinite(y) ? y : 0,
+    scale: Number.isFinite(scale) ? Math.min(EXEC_MAP_MAX_SCALE, Math.max(EXEC_MAP_MIN_SCALE, scale)) : 1
+  };
+}
+function computeFitCamera(bounds, viewport, padding = 24) {
+  const width = finite(bounds?.width);
+  const height = finite(bounds?.height);
+  const vw = finite(viewport?.width);
+  const vh = finite(viewport?.height);
+  const pad = Math.max(0, finite(padding, 24));
+  if (width <= 0 || height <= 0 || vw <= 0 || vh <= 0) return { x: 0, y: 0, scale: 1 };
+  const usableW = Math.max(1, vw - pad * 2);
+  const usableH = Math.max(1, vh - pad * 2);
+  const raw = Math.min(usableW / width, usableH / height, EXEC_MAP_DEFAULT_FIT_SCALE_MAX);
+  const scale = clampCamera({ scale: raw }).scale;
+  return {
+    x: Math.round((vw - width * scale) / 2),
+    y: Math.round((vh - height * scale) / 2),
+    scale
+  };
+}
+function cameraKey(sessionId) {
+  return `${EXEC_MAP_CAMERA_KEY_PREFIX}${collapse2(sessionId) || "default"}`;
+}
+function readExecutionMapCamera(storage, sessionId) {
+  const key = cameraKey(sessionId);
+  try {
+    const raw = storage?.getItem?.(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    const x = Number(parsed?.x);
+    const y = Number(parsed?.y);
+    const scale = Number(parsed?.scale);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(scale)) return null;
+    return clampCamera({ x, y, scale });
+  } catch {
+    return null;
+  }
+}
+function writeExecutionMapCamera(storage, sessionId, camera) {
+  const key = cameraKey(sessionId);
+  try {
+    const next = clampCamera(camera);
+    storage?.setItem?.(key, JSON.stringify(next));
+    return next;
+  } catch {
+    return null;
+  }
+}
+function commandLabel(command) {
+  if (!command || typeof command !== "object") return "";
+  const name = collapse2(command.command) || collapse2(command.name);
+  if (!name) return "";
+  const failed = command.status === "failed" || command.status === "error" || Number.isFinite(Number(command.exitCode)) && Number(command.exitCode) !== 0;
+  const done = command.status === "ok" || command.status === "completed" || Number.isFinite(Number(command.exitCode)) && Number(command.exitCode) === 0;
+  const mark = failed ? "\u2717" : done ? "\u2713" : "\xB7";
+  return `${mark} ${name}`;
+}
+function fileLabel(file) {
+  if (typeof file === "string") return file;
+  if (!file || typeof file !== "object") return "";
+  return collapse2(file.path) || collapse2(file.name) || collapse2(file.relPath);
+}
+function extractLiveStreamPreview(streamState = {}) {
+  const commands = Array.isArray(streamState?.commands) ? streamState.commands : [];
+  const files = Array.isArray(streamState?.files) ? streamState.files : [];
+  const text = typeof streamState?.text === "string" ? streamState.text : "";
+  const toolCount = commands.length + files.length;
+  let latestLabel = "";
+  const lastCommand = commands.length > 0 ? commandLabel(commands[commands.length - 1]) : "";
+  if (lastCommand) latestLabel = lastCommand;
+  if (!latestLabel && files.length > 0) latestLabel = fileLabel(files[files.length - 1]);
+  const latestToolLabel = toText(latestLabel, STREAM_LABEL_MAX);
+  const tailLines = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0).slice(-STREAM_TAIL_LINES).map((line) => toText(line, STREAM_TAIL_LINE_MAX));
+  return { toolCount, latestToolLabel, tailLines };
+}
+
+// packages/dsh-concerto/src/client/components/ExecutionMap.js
+var MODE_LABELS = { all: "\u5168\u90E8", active: "\u4EC5\u6D3B\u8DC3", focus_chain: "\u805A\u7126\u5F53\u524D\u94FE" };
+var COMMANDER_PHASE = {
+  thinking: "\u601D\u8003\u4E2D",
+  dispatching: "\u6D3E\u53D1\u4E2D",
+  waiting: "\u7B49\u5F85\u786E\u8BA4",
+  idle: "\u5F85\u547D",
+  working: "\u6267\u884C\u4E2D",
+  reviewing: "\u9A8C\u6536\u4E2D"
+};
+var clampPercent = (scale) => `${Math.round(scale * 100)}%`;
+function LiveNodeStream({ sessionId, executionId, active }) {
+  const [stream, setStream] = import_react19.default.useState({ text: "", commands: [], files: [] });
+  import_react19.default.useEffect(() => {
+    if (!active || !sessionId || !executionId) return void 0;
+    let alive = true;
+    setStream({ text: "", commands: [], files: [] });
+    request(`/executions/stream?sessionId=${encodeURIComponent(sessionId)}&executionId=${encodeURIComponent(executionId)}`).then((res) => {
+      if (!alive || !res?.stream) return;
+      setStream({
+        text: String(res.stream.text || ""),
+        commands: Array.isArray(res.stream.commands) ? res.stream.commands : [],
+        files: Array.isArray(res.stream.files) ? res.stream.files : []
+      });
+    }).catch(() => {
+    });
+    const unsub = subscribeExecutionStream(sessionId, (ev) => {
+      if (!alive || ev?.executionId !== executionId) return;
+      if (typeof ev.text === "string" && ev.text) {
+        setStream((prev) => {
+          const next = `${prev.text}${ev.text}`;
+          return { ...prev, text: next.length > 4096 ? next.slice(next.length - 4096) : next };
+        });
+      }
+      if (ev.command && ev.command.command) {
+        setStream((prev) => ({ ...prev, commands: [...prev.commands, ev.command].slice(-20) }));
+      }
+      if (Array.isArray(ev.files) && ev.files.length > 0) {
+        setStream((prev) => {
+          const merged = [...prev.files];
+          for (const file of ev.files) if (file && !merged.includes(file)) merged.push(file);
+          return { ...prev, files: merged.slice(-40) };
+        });
+      }
+    });
+    return () => {
+      alive = false;
+      unsub?.();
+    };
+  }, [active, sessionId, executionId]);
+  const preview = extractLiveStreamPreview(stream);
+  return h(
+    "div",
+    { className: "concerto-map-live", "data-concerto-map-live": executionId },
+    h(
+      "span",
+      { className: "concerto-map-live-capsule" },
+      `\u2699 \u5DE5\u5177 ${preview.toolCount}`,
+      preview.latestToolLabel ? ` \xB7 ${preview.latestToolLabel}` : ""
+    ),
+    preview.tailLines.length > 0 && h(
+      "div",
+      { className: "concerto-map-live-tail" },
+      preview.tailLines.map((line, index) => h("span", { key: index, className: "concerto-map-live-line", title: line }, line))
+    )
+  );
+}
+function nodeStatusLabel(node) {
+  if (node.kind === "commander") {
+    const phase = node.commanderStatus?.phase || node.status;
+    return COMMANDER_PHASE[phase] || "\u5F85\u547D";
+  }
+  const meta = STATE_META[node.status];
+  if (node.status === "waiting_approval") return "\u7B49\u5F85\u5BA1\u6279";
+  if (node.status === "waiting_input") return "\u7B49\u5F85\u56DE\u7B54";
+  return meta?.label || node.status;
+}
+function mapStatusTone(node) {
+  if (node.kind === "commander") return node.commanderStatus ? "running" : "idle";
+  if (node.status === "waiting_approval" || node.status === "waiting_input") return "attention";
+  if (node.status === "failed") return "blocked";
+  return node.status;
+}
+function ExecutionMap({
+  sessionId,
+  snapshot,
+  selectedTaskId = "",
+  inspectorWide = false,
+  canAct = false,
+  onSelectTask,
+  onQuickAskTask,
+  onQuickAskGlobal,
+  onApprove,
+  onFailover
+}) {
+  const viewportRef = import_react19.default.useRef(null);
+  const stageRef = import_react19.default.useRef(null);
+  const [viewport, setViewport] = import_react19.default.useState({ width: 0, height: 0 });
+  const [mode, setMode] = import_react19.default.useState("all");
+  const [direction, setDirection] = import_react19.default.useState("LR");
+  const [expanded, setExpanded] = import_react19.default.useState(false);
+  const [camera, setCamera] = import_react19.default.useState({ x: 0, y: 0, scale: 1 });
+  const [nowMs, setNowMs] = import_react19.default.useState(() => Date.now());
+  const panRef = import_react19.default.useRef(null);
+  const initializedRef = import_react19.default.useRef("");
+  const directionRef = import_react19.default.useRef(direction);
+  const cameraWriteTimer = import_react19.default.useRef(null);
+  const graph = import_react19.default.useMemo(() => buildExecutionMapGraph(snapshot), [snapshot]);
+  const focusTaskId = selectedTaskId || "";
+  const filtered = import_react19.default.useMemo(
+    () => filterExecutionMapGraph(graph, { mode, focusTaskId }),
+    [graph, mode, focusTaskId]
+  );
+  const layout = import_react19.default.useMemo(() => layoutExecutionMap(filtered, { direction }), [filtered, direction]);
+  const layoutById = import_react19.default.useMemo(() => new Map(layout.nodes.map((node) => [node.id, node])), [layout.nodes]);
+  import_react19.default.useEffect(() => {
+    if (mode === "focus_chain" && !focusTaskId) setMode("all");
+  }, [mode, focusTaskId]);
+  const highlight = import_react19.default.useMemo(
+    () => selectedTaskId ? computeHighlightChain(filtered, selectedTaskId) : { nodeIds: [], edgeIds: [] },
+    [filtered, selectedTaskId]
+  );
+  const hasActiveNode = filtered.nodes.some((node) => node.kind === "task" && node.isActive);
+  import_react19.default.useEffect(() => {
+    const element = viewportRef.current;
+    if (!element) return void 0;
+    const measure = () => setViewport({ width: element.clientWidth, height: element.clientHeight });
+    measure();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", measure);
+      return () => window.removeEventListener("resize", measure);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, []);
+  const fitToView = import_react19.default.useCallback(() => {
+    if (viewport.width <= 0 || layout.nodes.length === 0) return;
+    setCamera(computeFitCamera(layout.bounds, viewport));
+  }, [layout, viewport]);
+  import_react19.default.useEffect(() => {
+    if (viewport.width <= 0 || layout.nodes.length === 0) return;
+    if (initializedRef.current === sessionId) return;
+    initializedRef.current = sessionId;
+    const saved = readExecutionMapCamera(typeof localStorage === "undefined" ? null : localStorage, sessionId);
+    setCamera(saved || computeFitCamera(layout.bounds, viewport));
+  }, [sessionId, viewport, layout]);
+  import_react19.default.useEffect(() => {
+    if (directionRef.current === direction) return;
+    directionRef.current = direction;
+    if (layout.nodes.length === 0 || viewport.width <= 0) return;
+    setCamera(computeFitCamera(layout.bounds, viewport));
+  }, [direction, layout, viewport]);
+  import_react19.default.useEffect(() => {
+    if (initializedRef.current === "") return;
+    if (typeof localStorage === "undefined") return;
+    if (cameraWriteTimer.current) clearTimeout(cameraWriteTimer.current);
+    cameraWriteTimer.current = setTimeout(() => {
+      writeExecutionMapCamera(localStorage, sessionId, camera);
+    }, 150);
+    return () => {
+      if (cameraWriteTimer.current) clearTimeout(cameraWriteTimer.current);
+    };
+  }, [camera, sessionId]);
+  import_react19.default.useEffect(() => {
+    if (!hasActiveNode) return void 0;
+    const timer = setInterval(() => setNowMs(Date.now()), 1e3);
+    return () => clearInterval(timer);
+  }, [hasActiveNode]);
+  import_react19.default.useEffect(() => {
+    const element = viewportRef.current;
+    if (!element) return void 0;
+    const onWheel = (event) => {
+      if (!(event.ctrlKey || event.metaKey)) return;
+      event.preventDefault();
+      const rect = element.getBoundingClientRect();
+      const px = event.clientX - rect.left;
+      const py = event.clientY - rect.top;
+      const factor = Math.exp(-event.deltaY * 15e-4);
+      setCamera((prev) => {
+        const nextScale = clampCamera({ scale: prev.scale * factor }).scale;
+        const ratio = nextScale / prev.scale;
+        return {
+          x: px - (px - prev.x) * ratio,
+          y: py - (py - prev.y) * ratio,
+          scale: nextScale
+        };
+      });
+    };
+    element.addEventListener("wheel", onWheel, { passive: false });
+    return () => element.removeEventListener("wheel", onWheel);
+  }, []);
+  const zoomAtCenter = import_react19.default.useCallback((factor) => {
+    setCamera((prev) => {
+      const nextScale = clampCamera({ scale: prev.scale * factor }).scale;
+      const ratio = nextScale / prev.scale;
+      const cx = viewport.width / 2;
+      const cy = viewport.height / 2;
+      return {
+        x: cx - (cx - prev.x) * ratio,
+        y: cy - (cy - prev.y) * ratio,
+        scale: nextScale
+      };
+    });
+  }, [viewport]);
+  const resetZoom = import_react19.default.useCallback(() => {
+    setCamera((prev) => {
+      const ratio = 1 / prev.scale;
+      const cx = viewport.width / 2;
+      const cy = viewport.height / 2;
+      return { x: cx - (cx - prev.x) * ratio, y: cy - (cy - prev.y) * ratio, scale: 1 };
+    });
+  }, [viewport]);
+  const nodeVisible = import_react19.default.useCallback((cam, nodes) => {
+    if (viewport.width <= 0 || viewport.height <= 0) return true;
+    return nodes.some((node) => {
+      const left = node.x * cam.scale + cam.x;
+      const top = node.y * cam.scale + cam.y;
+      const right = left + node.width * cam.scale;
+      const bottom = top + node.height * cam.scale;
+      return right > 0 && left < viewport.width && bottom > 0 && top < viewport.height;
+    });
+  }, [viewport]);
+  const changeMode = import_react19.default.useCallback((nextMode) => {
+    if (nextMode === "focus_chain" && !focusTaskId) return;
+    setMode(nextMode);
+    const nextFiltered = filterExecutionMapGraph(graph, { mode: nextMode, focusTaskId });
+    const nextLayout = layoutExecutionMap(nextFiltered, { direction });
+    setCamera((prev) => nodeVisible(prev, nextLayout.nodes) ? prev : computeFitCamera(nextLayout.bounds, viewport));
+  }, [direction, focusTaskId, graph, nodeVisible, viewport]);
+  const changeDirection = import_react19.default.useCallback((nextDirection) => {
+    setDirection(nextDirection);
+  }, []);
+  const onPointerDown = (event) => {
+    if (event.button !== 0 && event.pointerType !== "touch") return;
+    const target = event.target;
+    if (target?.closest?.("[data-concerto-map-node]")) return;
+    if (target?.closest?.('button,a,input,textarea,[role="group"]')) return;
+    panRef.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY, camera };
+    try {
+      event.currentTarget.setPointerCapture(event.pointerId);
+    } catch {
+    }
+    event.currentTarget.dataset.panning = "true";
+  };
+  const onPointerMove = (event) => {
+    const pan = panRef.current;
+    if (!pan || pan.pointerId !== event.pointerId) return;
+    setCamera({ ...pan.camera, x: pan.camera.x + (event.clientX - pan.x), y: pan.camera.y + (event.clientY - pan.y) });
+  };
+  const endPan = (event) => {
+    if (!panRef.current || panRef.current.pointerId !== event?.pointerId) return;
+    panRef.current = null;
+    try {
+      event.currentTarget.releasePointerCapture?.(event.pointerId);
+    } catch {
+    }
+    if (event?.currentTarget?.dataset) delete event.currentTarget.dataset.panning;
+  };
+  const memberById = import_react19.default.useMemo(() => {
+    const metadata = snapshot?.metadata;
+    if (!metadata) return /* @__PURE__ */ new Map();
+    const list = [
+      ...metadata.commander ? [{ ...metadata.commander, roleKind: "commander" }] : [],
+      ...Array.isArray(metadata.members) ? metadata.members : []
+    ];
+    return new Map(list.map((member) => [member.id, member]));
+  }, [snapshot?.metadata]);
+  const legend = import_react19.default.useMemo(() => ({
+    dependency: filtered.edges.some((edge) => edge.kind === "dependency"),
+    stacked: filtered.edges.some((edge) => edge.kind === "stacked")
+  }), [filtered.edges]);
+  const renderEdge = (edge) => {
+    const dimmed = selectedTaskId ? !highlight.edgeIds.includes(edge.id) : false;
+    return h("path", {
+      key: edge.id,
+      className: "concerto-map-edge",
+      "data-concerto-map-edge": edge.id,
+      "data-kind": edge.kind,
+      "data-active": edge.active ? "true" : void 0,
+      "data-dimmed": dimmed ? "true" : void 0,
+      "data-highlighted": selectedTaskId && highlight.edgeIds.includes(edge.id) ? "true" : void 0,
+      d: edge.path
+    });
+  };
+  const pulses = layout.edges.filter((edge) => edge.active).slice(0, 12);
+  const renderNode = (node) => {
+    const position = layoutById.get(node.id);
+    if (!position) return null;
+    const isCommander = node.kind === "commander";
+    const selected = !isCommander && node.id === selectedTaskId;
+    const dimmed = node.dimmed === true || Boolean(selectedTaskId) && !highlight.nodeIds.includes(node.id);
+    const member = memberById.get(node.memberId) || (node.memberId ? { id: node.memberId, roleKind: "worker", name: node.memberId } : null);
+    const steerChip = describeSteerStatus(node.latestSteer);
+    const liveAge = node.activeExecution?.createdAt ? Math.max(0, Math.floor((nowMs - (Date.parse(node.activeExecution.createdAt) || nowMs)) / 1e3)) : 0;
+    const ageLabel = node.activeExecution ? `${String(Math.floor(liveAge / 60)).padStart(2, "0")}:${String(liveAge % 60).padStart(2, "0")}` : "";
+    return h(
+      "article",
+      {
+        key: node.id,
+        className: "concerto-map-node" + (isCommander ? " concerto-map-node--commander" : ""),
+        "data-concerto-map-node": isCommander ? "commander" : node.id,
+        "data-concerto-task-id": isCommander ? void 0 : node.id,
+        "data-concerto-live-now-exec": node.activeExecution?.executionId || void 0,
+        "data-status": node.status,
+        "data-selected": selected ? "true" : void 0,
+        "data-dimmed": dimmed ? "true" : void 0,
+        "data-tone": mapStatusTone(node),
+        style: { left: `${position.x}px`, top: `${position.y}px`, width: `${position.width}px`, height: `${position.height}px` },
+        onClick: () => isCommander ? onQuickAskGlobal?.() : onSelectTask?.(node.id)
+      },
+      h(
+        "header",
+        { className: "concerto-map-node-head" },
+        isCommander ? h(MemberGlyph, {
+          member: member || { id: node.memberId || "commander", roleKind: "commander", name: node.memberId || "\u6307\u6325\u8005" },
+          state: "\u534F\u8C03",
+          size: 18
+        }) : h(MemberGlyph, { member: member || { id: "unassigned", roleKind: "worker" }, state: node.status, size: 18 }),
+        h("span", { className: "concerto-map-node-title", title: node.title }, node.title),
+        h(
+          "span",
+          { className: "concerto-map-node-status", "data-status": node.status },
+          h("span", { className: "concerto-map-node-status-dot", "data-tone": mapStatusTone(node) }),
+          nodeStatusLabel(node)
+        )
+      ),
+      h(
+        "div",
+        { className: "concerto-map-node-body" },
+        isCommander ? h(
+          "div",
+          { className: "concerto-map-node-meta" },
+          h("span", null, `${node.memberId} \xB7 ${node.stats.total} \u9879\u4EFB\u52A1`),
+          h("span", { className: "concerto-map-progress" }, `\u5B8C\u6210 ${node.stats.donePct}%`),
+          node.planGate && node.planGate.status !== "approved" && h("span", { className: "concerto-map-warn" }, "\u8BA1\u5212\u5F85\u786E\u8BA4"),
+          node.commanderStatus?.summary && h("span", { className: "concerto-map-node-summary" }, node.commanderStatus.summary)
+        ) : h(
+          import_react19.default.Fragment,
+          null,
+          node.isActive ? h(LiveNodeStream, { sessionId, executionId: node.activeExecution?.executionId || "", active: node.isActive }) : h("p", { className: "concerto-map-node-summary" }, node.summaryLine || "\u6682\u65E0\u8FDB\u5EA6\u6458\u8981"),
+          h(
+            "div",
+            { className: "concerto-map-node-meta" },
+            h("span", { className: "concerto-id" }, `${node.id} \xB7 \u7B2C ${node.attempt} \u6B21`),
+            node.memberId && h("span", null, node.memberId),
+            ageLabel && h("span", { className: "concerto-num" }, ageLabel),
+            node.status === "review" && node.reviewActive?.memberId && h("span", null, `\u9A8C\u6536\uFF1A${node.reviewActive.memberId}`)
+          )
+        )
+      ),
+      h(
+        "footer",
+        { className: "concerto-map-node-foot" },
+        node.stackedFromTaskId && h("span", { className: "concerto-map-badge", title: `\u5806\u53E0\u81EA ${node.stackedFromTaskId}` }, `\u2387 ${node.stackedFromTaskId}`),
+        steerChip && h("span", { className: "concerto-steer-chip", "data-state": steerChip.state, title: node.latestSteer?.text || "" }, steerChip.label),
+        node.kind === "task" && node.pendingRequest?.kind === "approval" && node.pendingRequest?.command && h("span", { className: "concerto-map-badge concerto-map-badge--warn", title: node.pendingRequest.command }, "\u5F85\u6279\u51C6\u547D\u4EE4"),
+        h(
+          "div",
+          { className: "concerto-map-node-actions" },
+          isCommander ? h("button", {
+            type: "button",
+            className: "concerto-btn concerto-btn--ghost concerto-map-action",
+            "data-concerto-quick-ask-trigger": "map",
+            title: "\u5411\u6307\u6325\u8005\u63D2\u8BDD",
+            onClick: (event) => {
+              event.stopPropagation();
+              onQuickAskGlobal?.();
+            }
+          }, "\u{1F4AC}") : h(
+            import_react19.default.Fragment,
+            null,
+            h("button", {
+              type: "button",
+              className: "concerto-btn concerto-btn--ghost concerto-map-action",
+              "data-concerto-quick-ask-trigger": "map",
+              title: `\u5BF9 ${node.id} \u63D2\u8BDD\uFF08\u6D3B\u8DC3\u65F6\u9ED8\u8BA4\u76F4\u8FBE\u6210\u5458\uFF09`,
+              onClick: (event) => {
+                event.stopPropagation();
+                onQuickAskTask?.({ taskId: node.id, title: node.title, memberId: node.memberId, activeExecution: node.activeExecution });
+              }
+            }, "\u{1F4AC}"),
+            node.pendingRequest?.kind === "approval" && canAct && h(
+              import_react19.default.Fragment,
+              null,
+              h("button", {
+                type: "button",
+                className: "concerto-btn concerto-btn--primary concerto-map-action",
+                title: "\u6279\u51C6\u8FD9\u6761\u5F85\u6279\u547D\u4EE4",
+                onClick: (event) => {
+                  event.stopPropagation();
+                  onApprove?.(node.pendingRequest, "accept");
+                }
+              }, "\u6279\u51C6"),
+              h("button", {
+                type: "button",
+                className: "concerto-btn concerto-btn--ghost concerto-map-action",
+                title: "\u62D2\u7EDD\u8FD9\u6761\u5F85\u6279\u547D\u4EE4",
+                onClick: (event) => {
+                  event.stopPropagation();
+                  onApprove?.(node.pendingRequest, "decline");
+                }
+              }, "\u62D2\u7EDD")
+            ),
+            node.canFailover && canAct && h("button", {
+              type: "button",
+              className: "concerto-btn concerto-btn--ghost concerto-map-action",
+              title: "\u6362\u4EBA\u63A5\u529B\uFF1A\u6253\u5F00\u4EFB\u52A1\u8BE6\u60C5\u9009\u62E9\u5019\u9009\u6210\u5458",
+              onClick: (event) => {
+                event.stopPropagation();
+                onFailover?.(node);
+              }
+            }, "\u{1F504}"),
+            selected && mode !== "focus_chain" && h("button", {
+              type: "button",
+              className: "concerto-link concerto-map-action",
+              title: "\u53EA\u770B\u8FD9\u6761\u4E0A\u4E0B\u6E38\u94FE\u8DEF",
+              onClick: (event) => {
+                event.stopPropagation();
+                changeMode("focus_chain");
+              }
+            }, "\u805A\u7126\u94FE\u8DEF")
+          )
+        )
+      )
+    );
+  };
+  return h(
+    "section",
+    {
+      className: "concerto-exec-map",
+      "data-expanded": expanded ? "true" : void 0,
+      "data-concerto-section": "execution-map",
+      "aria-label": "\u5B9E\u65F6\u4EFB\u52A1\u6267\u884C\u5730\u56FE"
+    },
+    h(
+      "div",
+      { className: "concerto-exec-map-toolbar", "data-concerto-exec-map-toolbar": "true" },
+      h(
+        "div",
+        { className: "concerto-map-seg", role: "group", "aria-label": "\u5730\u56FE\u89C6\u56FE\u6A21\u5F0F" },
+        ["all", "active", "focus_chain"].map((value) => h("button", {
+          key: value,
+          type: "button",
+          className: "concerto-map-tool-btn",
+          "aria-pressed": mode === value,
+          disabled: value === "focus_chain" && !focusTaskId,
+          title: value === "focus_chain" && !focusTaskId ? "\u5148\u70B9\u9009\u4E00\u4E2A\u4EFB\u52A1\u8282\u70B9\u518D\u805A\u7126\u94FE\u8DEF" : MODE_LABELS[value],
+          onClick: () => changeMode(value)
+        }, MODE_LABELS[value]))
+      ),
+      h(
+        "div",
+        { className: "concerto-map-seg", role: "group", "aria-label": "\u5E03\u5C40\u65B9\u5411" },
+        h("button", {
+          type: "button",
+          className: "concerto-map-tool-btn",
+          "aria-pressed": direction === "LR",
+          title: "\u6A2A\u5411\uFF1A\u5DE6\u2192\u53F3\u4F9D\u8D56\u6D41",
+          onClick: () => changeDirection("LR")
+        }, "\u6A2A\u5411"),
+        h("button", {
+          type: "button",
+          className: "concerto-map-tool-btn",
+          "aria-pressed": direction === "TB",
+          title: "\u7EB5\u5411\uFF1A\u4E0A\u2192\u4E0B\u4F9D\u8D56\u6D41",
+          onClick: () => changeDirection("TB")
+        }, "\u7EB5\u5411")
+      ),
+      h(
+        "div",
+        { className: "concerto-map-seg", role: "group", "aria-label": "\u76F8\u673A\u63A7\u5236" },
+        h("button", { type: "button", className: "concerto-map-tool-btn", title: "\u7F29\u5C0F", onClick: () => zoomAtCenter(1 / 1.15) }, "\u2212"),
+        h("button", {
+          type: "button",
+          className: "concerto-map-tool-btn concerto-map-zoom-value",
+          title: "\u70B9\u51FB\u590D\u539F\u5230 100%",
+          onClick: resetZoom
+        }, clampPercent(camera.scale)),
+        h("button", { type: "button", className: "concerto-map-tool-btn", title: "\u653E\u5927", onClick: () => zoomAtCenter(1.15) }, "+"),
+        h("button", { type: "button", className: "concerto-map-tool-btn", title: "\u9002\u5E94\u753B\u5E03", onClick: fitToView }, "\u9002\u5E94\u753B\u5E03"),
+        h("button", {
+          type: "button",
+          className: "concerto-map-tool-btn",
+          "aria-pressed": expanded,
+          title: expanded ? "\u6536\u8D77\u5230\u9ED8\u8BA4\u9AD8\u5EA6" : "\u5C55\u5F00\u5730\u56FE",
+          onClick: () => setExpanded((value) => !value)
+        }, expanded ? "\u2922 \u6536\u8D77" : "\u2922 \u5C55\u5F00")
+      ),
+      h(
+        "div",
+        { className: "concerto-map-legend", "aria-label": "\u8FDE\u7EBF\u56FE\u4F8B" },
+        legend.dependency && h("span", { className: "concerto-map-legend-item" }, h("span", { className: "concerto-map-legend-line", "data-kind": "dependency" }), "\u4F9D\u8D56"),
+        legend.stacked && h("span", { className: "concerto-map-legend-item" }, h("span", { className: "concerto-map-legend-line", "data-kind": "stacked" }), "\u5806\u53E0 Worktree")
+      )
+    ),
+    h(
+      "div",
+      {
+        ref: viewportRef,
+        className: "concerto-exec-map-viewport",
+        onPointerDown,
+        onPointerMove,
+        onPointerUp: endPan,
+        onPointerCancel: endPan,
+        onDoubleClick: (event) => {
+          if (event.target?.closest?.("[data-concerto-map-node]") || event.target?.closest?.("button")) return;
+          fitToView();
+        }
+      },
+      h(
+        "div",
+        {
+          ref: stageRef,
+          className: "concerto-exec-map-stage",
+          style: { transform: `translate3d(${camera.x}px, ${camera.y}px, 0) scale(${camera.scale})` }
+        },
+        h("svg", {
+          className: "concerto-map-edge-layer",
+          width: Math.max(1, layout.bounds.width),
+          height: Math.max(1, layout.bounds.height),
+          viewBox: `0 0 ${Math.max(1, layout.bounds.width)} ${Math.max(1, layout.bounds.height)}`,
+          "aria-hidden": "true"
+        }, layout.edges.map(renderEdge)),
+        pulses.map((edge) => h("span", {
+          key: `pulse-${edge.id}`,
+          className: "concerto-map-pulse",
+          "data-kind": edge.kind,
+          style: { offsetPath: `path("${edge.path}")` }
+        })),
+        filtered.nodes.map(renderNode)
+      ),
+      filtered.nodes.length === 0 && h("p", { className: "concerto-map-empty" }, "\u6682\u65E0\u4EFB\u52A1\u8282\u70B9")
+    ),
+    h(
+      "p",
+      { className: "concerto-map-hint" },
+      "\u62D6\u52A8\u753B\u5E03\u5E73\u79FB \xB7 Ctrl/\u2318 + \u6EDA\u8F6E\u7F29\u653E \xB7 \u53CC\u51FB\u7A7A\u767D\u9002\u914D\u753B\u5E03",
+      filtered.fallbackAll ? " \xB7 \u5168\u90E8\u4EFB\u52A1\u5DF2\u7ED3\u675F\uFF0C\u5DF2\u56DE\u9000\u5C55\u793A\u5B8C\u6574\u5730\u56FE" : "",
+      inspectorWide ? "" : " \xB7 \u7A84\u5C4F\u4E0B\u70B9\u8282\u70B9\u4F1A\u6253\u5F00\u4EFB\u52A1\u8BE6\u60C5\u5F39\u7A97"
+    )
+  );
+}
+
+// packages/dsh-concerto/lib/domain/ui_action_bridge.mjs
+var UI_ACTION_KINDS = Object.freeze({
+  unblock: "\u4EFB\u52A1\u89E3\u9664\u963B\u585E",
+  resume: "\u56E2\u961F\u6062\u590D\u8FD0\u884C",
+  review_feedback: "\u7528\u6237\u5BA1\u67E5\u610F\u89C1",
+  checklist_edited: "\u7528\u6237\u4FEE\u6539\u5171\u7F16\u9A8C\u6536\u6210\u679C"
+});
+function describeAgentWakeNotice(wake) {
+  if (wake === "cascaded") return "\u26A1 \u5DF2\u81EA\u52A8\u63A5\u529B\u6D3E\u53D1\u5C31\u7EEA\u4EFB\u52A1";
+  if (wake === "woke_commander" || wake === "scheduled_commander") return "\u2713 \u5DF2\u901A\u77E5\u6307\u6325\u8005\u54CD\u5E94\u672C\u6B21\u64CD\u4F5C";
+  if (wake === "notified_member" || wake === "scheduled_member") return "\u2713 \u5DF2\u901A\u77E5\u6267\u884C\u6210\u5458\u540C\u6B65\u53D8\u66F4";
+  return "";
+}
+
+// packages/dsh-concerto/src/client/components/TaskReviewFeedback.js
+var import_react20 = __toESM(require_react(), 1);
 var STATUS = { open: "\u5F85\u5904\u7406", replied: "\u5F85\u590D\u6838", closed: "\u5DF2\u5173\u95ED" };
 var ACTION = { reply: "\u63D0\u4EA4\u4FEE\u8BA2", close: "\u5173\u95ED\u610F\u89C1", reopen: "\u91CD\u65B0\u6253\u5F00" };
 var viewRef = (obj) => `${obj.type}:${obj.id}@v${obj.version}`;
 var actorName = (actor) => actor?.kind === "user" ? "\u7528\u6237" : actor?.id || "Concerto";
 function TaskReviewFeedback({ task, taskObjects, executions, canWrite, disabled, onSave, onOpenVersion }) {
-  const [target, setTarget] = import_react18.default.useState(null);
-  const [error, setError] = import_react18.default.useState("");
-  const [message, setMessage] = import_react18.default.useState("");
+  const [target, setTarget] = import_react20.default.useState(null);
+  const [error, setError] = import_react20.default.useState("");
+  const [message, setMessage] = import_react20.default.useState("");
   const feedback = task.reviewFeedback ?? [];
   const history = task.deliveryHistory ?? [];
   const taskExecutions = executions.filter((entry) => entry.taskId === task.taskId);
@@ -11961,7 +14173,7 @@ function TaskReviewFeedback({ task, taskObjects, executions, canWrite, disabled,
 }
 
 // packages/dsh-concerto/src/client/components/SharedAcceptanceChecklist.js
-var import_react19 = __toESM(require_react(), 1);
+var import_react21 = __toESM(require_react(), 1);
 
 // packages/dsh-concerto/lib/domain/state_machine.mjs
 var TASK_STATE = Object.freeze({
@@ -12035,9 +14247,9 @@ function imeSafeKeyDown(event) {
   }
 }
 function SharedAcceptanceChecklist({ task, taskObjects, canWrite, disabled, onSave, onOpenVersion }) {
-  const [draft, setDraft] = import_react19.default.useState(null);
-  const [error, setError] = import_react19.default.useState("");
-  const [message, setMessage] = import_react19.default.useState("");
+  const [draft, setDraft] = import_react21.default.useState(null);
+  const [error, setError] = import_react21.default.useState("");
+  const [message, setMessage] = import_react21.default.useState("");
   const sharedObjects = taskObjects.filter((object) => isSharedTaskArtifact(task, object));
   const changes = task.checklistChanges ?? [];
   if (sharedObjects.length === 0 && changes.length === 0) return null;
@@ -12467,7 +14679,7 @@ function SharedAcceptanceChecklist({ task, taskObjects, canWrite, disabled, onSa
         "form",
         { onSubmit: save, "aria-label": "\u7F16\u8F91\u56FE\u5173\u7CFB" },
         !draft.isEdit && dgNodes.length > 0 && h(
-          import_react19.default.Fragment,
+          import_react21.default.Fragment,
           null,
           h(
             "div",
@@ -12624,8 +14836,11 @@ function preferredRendererSize(object, renderer, options = {}) {
   }
 }
 
+// packages/dsh-concerto/src/client/components/TeamHomeBars.js
+var import_react23 = __toESM(require_react(), 1);
+
 // packages/dsh-concerto/src/client/components/UnifiedDiffViewer.js
-var import_react20 = __toESM(require_react(), 1);
+var import_react22 = __toESM(require_react(), 1);
 function parseUnifiedDiff(rawDiff) {
   const text = typeof rawDiff === "string" ? rawDiff : "";
   if (!text.trim()) return [];
@@ -12676,7 +14891,7 @@ function parseUnifiedDiff(rawDiff) {
   return files;
 }
 function UnifiedDiffViewer({ diff = "", emptyText = "\u6682\u65E0\u6587\u672C\u6539\u52A8\u3002" }) {
-  const files = import_react20.default.useMemo(() => parseUnifiedDiff(diff), [diff]);
+  const files = import_react22.default.useMemo(() => parseUnifiedDiff(diff), [diff]);
   if (!diff || !diff.trim()) {
     return h("div", { className: "concerto-quiet" }, emptyText);
   }
@@ -12719,6 +14934,1467 @@ function UnifiedDiffViewer({ diff = "", emptyText = "\u6682\u65E0\u6587\u672C\u6
         ))
       )
     ))
+  );
+}
+
+// packages/dsh-concerto/src/client/components/TeamHomeBars.js
+function WorktreeActionBar({ sessionId, taskId, worktree, disabled = false }) {
+  const [busy, setBusy] = import_react23.default.useState("");
+  const [diffResult, setDiffResult] = import_react23.default.useState(null);
+  const [statusMsg, setStatusMsg] = import_react23.default.useState("");
+  const [errMsg, setErrMsg] = import_react23.default.useState("");
+  async function runAction(kind) {
+    setBusy(kind);
+    setErrMsg("");
+    setStatusMsg("");
+    try {
+      const res = await request(`/worktree/${kind}`, {
+        method: "POST",
+        body: JSON.stringify({ sessionId, taskId })
+      });
+      if (kind === "diff") {
+        setDiffResult(res);
+      } else if (kind === "merge") {
+        setStatusMsg(res.noop ? res.detail : `\u5DF2\u5408\u5E76\u5230\u4E3B\u5206\u652F\uFF08${String(res.mergedCommit || "").slice(0, 7)}\uFF09`);
+      } else if (kind === "cleanup") {
+        setDiffResult(null);
+        setStatusMsg("\u4E34\u65F6 Worktree \u5DF2\u6E05\u7406");
+      }
+    } catch (error) {
+      setErrMsg(error.message || "\u64CD\u4F5C\u5931\u8D25");
+    } finally {
+      setBusy("");
+    }
+  }
+  return h(
+    "div",
+    { style: { fontSize: "var(--cc-fs-caption)", marginBottom: 8, display: "flex", flexDirection: "column", gap: 6, color: "var(--cc-text-secondary)" }, "data-concerto-worktree-actions": taskId },
+    h(
+      "div",
+      { style: { overflowWrap: "anywhere" } },
+      h("strong", null, "Git Worktree \u9694\u79BB\uFF1A"),
+      h("code", null, `${worktree.branch || ""} @ ${String(worktree.baseCommit || "").slice(0, 7)}${worktree.headCommit && worktree.headCommit !== worktree.baseCommit ? `..${String(worktree.headCommit).slice(0, 7)}` : ""}`),
+      worktree.repositoryRoot && `\uFF08\u6E90\u4ED3\u5E93\uFF1A${worktree.repositoryRoot}\uFF09`
+    ),
+    h(
+      "div",
+      { style: { display: "flex", flexWrap: "wrap", gap: 6 } },
+      h("button", { type: "button", className: "concerto-btn", disabled: disabled || Boolean(busy), onClick: () => runAction("diff") }, busy === "diff" ? "\u8BFB\u53D6\u4E2D\u2026" : "\u67E5\u770B Diff"),
+      h("button", { type: "button", className: "concerto-btn concerto-btn--primary", disabled: disabled || Boolean(busy), onClick: () => runAction("merge") }, busy === "merge" ? "\u5408\u5E76\u4E2D\u2026" : "\u5408\u5E76\u5230\u4E3B\u5206\u652F"),
+      h("button", { type: "button", className: "concerto-btn concerto-btn--danger", disabled: disabled || Boolean(busy), onClick: () => runAction("cleanup") }, busy === "cleanup" ? "\u6E05\u7406\u4E2D\u2026" : "\u6E05\u7406 Worktree")
+    ),
+    statusMsg && h("div", { role: "status", className: "concerto-quiet" }, statusMsg),
+    errMsg && h("div", { role: "alert", className: "concerto-field-error" }, errMsg),
+    diffResult && h(
+      "details",
+      { open: true, className: "concerto-set-fold" },
+      h("summary", null, `Diff \u9884\u89C8${diffResult.untrackedFiles?.length ? `\uFF08\u542B ${diffResult.untrackedFiles.length} \u4E2A\u672A\u8DDF\u8E2A\u6587\u4EF6\uFF09` : ""}`),
+      diffResult.stat && h("pre", { style: { margin: "4px 0", whiteSpace: "pre-wrap", fontFamily: "var(--cc-font-mono)", fontSize: "var(--cc-fs-code)" } }, diffResult.stat),
+      h(UnifiedDiffViewer, {
+        diff: diffResult.diff || "",
+        emptyText: diffResult.untrackedFiles?.length ? `\u672A\u8DDF\u8E2A\u6587\u4EF6\uFF1A${diffResult.untrackedFiles.join("\u3001")}` : "\u65E0\u6539\u52A8"
+      })
+    )
+  );
+}
+function CloseoutReportBar({ sessionId, goalCompletion, onPreview }) {
+  const [busy, setBusy] = import_react23.default.useState("");
+  const [notice, setNotice] = import_react23.default.useState("");
+  async function quickAction(kind) {
+    setBusy(kind);
+    setNotice("");
+    try {
+      const res = await request(`/runs/report?sessionId=${encodeURIComponent(sessionId)}`);
+      if (kind === "copy") {
+        await navigator.clipboard?.writeText?.(res.markdown || "");
+        setNotice("\u5DF2\u590D\u5236 Markdown \u7ED3\u9879\u4EA4\u4ED8\u5355\u5230\u526A\u8D34\u677F");
+      } else {
+        downloadTextFile(res.filename || "concerto-report.md", res.markdown || "", "text/markdown;charset=utf-8");
+        setNotice(`\u5DF2\u5BFC\u51FA ${res.filename || "concerto-report.md"}`);
+      }
+    } catch (error) {
+      setNotice(error?.message || "\u5BFC\u51FA\u5931\u8D25");
+    } finally {
+      setBusy("");
+    }
+  }
+  return h(
+    "div",
+    {
+      "data-concerto-closeout-report-bar": "true",
+      style: {
+        padding: "8px 12px",
+        borderRadius: "var(--cc-radius-ctrl)",
+        border: "1px solid var(--cc-state-done)",
+        background: "var(--cc-card-nested-bg)",
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "space-between",
+        gap: 8,
+        flexWrap: "wrap"
+      }
+    },
+    h(
+      "div",
+      { style: { fontSize: "var(--cc-fs-meta)", display: "flex", flexDirection: "column", gap: 2 } },
+      h("strong", null, "\u{1F389} \u76EE\u6807\u5DF2\u7ED3\u9879 \xB7 \u4E00\u952E\u751F\u6210\u4EA4\u4ED8\u590D\u76D8\u5355"),
+      notice && h("span", { role: "status", className: "concerto-quiet" }, notice)
+    ),
+    h(
+      "div",
+      { style: { display: "flex", gap: 6, flexWrap: "wrap" } },
+      h("button", {
+        type: "button",
+        className: "concerto-btn concerto-btn--primary",
+        disabled: Boolean(busy),
+        onClick: () => quickAction("copy")
+      }, busy === "copy" ? "\u6C47\u603B\u4E2D\u2026" : "\u{1F4CB} \u590D\u5236\u590D\u76D8\u5355"),
+      h("button", {
+        type: "button",
+        className: "concerto-btn",
+        disabled: Boolean(busy),
+        onClick: () => quickAction("download")
+      }, busy === "download" ? "\u5BFC\u51FA\u4E2D\u2026" : "\u2B07 \u5BFC\u51FA .md"),
+      h("button", {
+        type: "button",
+        className: "concerto-btn concerto-btn--ghost",
+        disabled: Boolean(busy),
+        onClick: () => onPreview?.()
+      }, "\u9884\u89C8")
+    )
+  );
+}
+
+// packages/dsh-concerto/src/client/components/TeamMemoryDialog.js
+var import_react24 = __toESM(require_react(), 1);
+function TeamMemoryDialog({ sessionId, disabled = false, onClose, onChanged }) {
+  const [tab, setTab] = import_react24.default.useState("skills");
+  const [loading, setLoading] = import_react24.default.useState(true);
+  const [data, setData] = import_react24.default.useState({ projectId: "", skills: [], experiences: [] });
+  const [err, setErr] = import_react24.default.useState("");
+  const [notice, setNotice] = import_react24.default.useState("");
+  const [editingSkill, setEditingSkill] = import_react24.default.useState(null);
+  const [editingExp, setEditingExp] = import_react24.default.useState(null);
+  const [saving, setSaving] = import_react24.default.useState(false);
+  const fileInputRef = import_react24.default.useRef(null);
+  const load = import_react24.default.useCallback(async () => {
+    setLoading(true);
+    setErr("");
+    try {
+      const res = await request(`/memory?sessionId=${encodeURIComponent(sessionId)}`);
+      setData({
+        projectId: res.projectId || "",
+        skills: Array.isArray(res.skills) ? res.skills : [],
+        experiences: Array.isArray(res.experiences) ? res.experiences : []
+      });
+    } catch (error) {
+      setErr(error?.message || "\u8BFB\u53D6\u56E2\u961F\u8BB0\u5FC6\u5931\u8D25");
+    } finally {
+      setLoading(false);
+    }
+  }, [sessionId]);
+  import_react24.default.useEffect(() => {
+    load();
+  }, [load]);
+  async function saveSkill(e) {
+    e.preventDefault();
+    if (!editingSkill?.title?.trim() || !editingSkill?.body?.trim()) return;
+    setSaving(true);
+    setErr("");
+    try {
+      await request("/memory/skill", {
+        method: "POST",
+        body: JSON.stringify({ sessionId, ...editingSkill })
+      });
+      setEditingSkill(null);
+      setNotice("\u5DF2\u4FDD\u5B58\u9879\u76EE\u89C4\u8303");
+      await load();
+      onChanged?.();
+    } catch (error) {
+      setErr(error?.message || "\u4FDD\u5B58\u89C4\u8303\u5931\u8D25");
+    } finally {
+      setSaving(false);
+    }
+  }
+  async function removeSkill(skillId) {
+    setSaving(true);
+    setErr("");
+    try {
+      await request("/memory/skill/delete", {
+        method: "POST",
+        body: JSON.stringify({ sessionId, skillId })
+      });
+      setNotice("\u5DF2\u5220\u9664\u89C4\u8303");
+      await load();
+      onChanged?.();
+    } catch (error) {
+      setErr(error?.message || "\u5220\u9664\u89C4\u8303\u5931\u8D25");
+    } finally {
+      setSaving(false);
+    }
+  }
+  async function saveExp(e) {
+    e.preventDefault();
+    if (!editingExp?.summary?.trim()) return;
+    setSaving(true);
+    setErr("");
+    try {
+      await request("/memory/experience", {
+        method: "POST",
+        body: JSON.stringify({ sessionId, ...editingExp })
+      });
+      setEditingExp(null);
+      setNotice("\u5DF2\u4FDD\u5B58\u8E29\u5751\u7ECF\u9A8C");
+      await load();
+      onChanged?.();
+    } catch (error) {
+      setErr(error?.message || "\u4FDD\u5B58\u7ECF\u9A8C\u5931\u8D25");
+    } finally {
+      setSaving(false);
+    }
+  }
+  async function removeExp(id) {
+    setSaving(true);
+    setErr("");
+    try {
+      await request("/memory/experience/delete", {
+        method: "POST",
+        body: JSON.stringify({ sessionId, id })
+      });
+      setNotice("\u5DF2\u79FB\u9664\u7ECF\u9A8C\u8BB0\u5F55");
+      await load();
+      onChanged?.();
+    } catch (error) {
+      setErr(error?.message || "\u79FB\u9664\u7ECF\u9A8C\u5931\u8D25");
+    } finally {
+      setSaving(false);
+    }
+  }
+  function exportMemoryJson() {
+    const payload = {
+      format: "concerto-team-memory/v1",
+      exportedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      projectId: data.projectId,
+      skills: data.skills,
+      experiences: data.experiences
+    };
+    const slug = String(data.projectId || "project").replace(/[^a-zA-Z0-9._-]+/g, "-").slice(0, 40);
+    downloadTextFile(`concerto-memory-${slug}.json`, JSON.stringify(payload, null, 2), "application/json;charset=utf-8");
+    setNotice("\u5DF2\u5BFC\u51FA\u56E2\u961F\u8BB0\u5FC6\u5305\uFF0C\u53EF\u5728\u65B0\u9879\u76EE\u4E2D\u70B9\u51FB\u300C\u5BFC\u5165\u300D\u76F4\u63A5\u590D\u7528");
+  }
+  async function onImportFile(event) {
+    const file = event.target.files?.[0];
+    event.target.value = "";
+    if (!file) return;
+    setSaving(true);
+    setErr("");
+    try {
+      const parsed = JSON.parse(await file.text());
+      const res = await request("/memory/import", {
+        method: "POST",
+        body: JSON.stringify({
+          sessionId,
+          skills: Array.isArray(parsed?.skills) ? parsed.skills : [],
+          experiences: Array.isArray(parsed?.experiences) ? parsed.experiences : []
+        })
+      });
+      setNotice(`\u5DF2\u5BFC\u5165 ${res.importedSkills ?? 0} \u6761\u9879\u76EE\u89C4\u8303\u3001${res.importedExperiences ?? 0} \u6761\u8E29\u5751\u7ECF\u9A8C`);
+      await load();
+      onChanged?.();
+    } catch (error) {
+      setErr(error?.message || "\u5BFC\u5165\u5931\u8D25\uFF1A\u8BF7\u786E\u8BA4\u662F\u6709\u6548\u7684 Concerto \u56E2\u961F\u8BB0\u5FC6 JSON \u6587\u4EF6");
+    } finally {
+      setSaving(false);
+    }
+  }
+  return h(
+    InspectorDialog,
+    { title: "\u{1F9E0} \u56E2\u961F\u8BB0\u5FC6\u4E0E\u7ECF\u9A8C\u5E93", onClose },
+    h(
+      "div",
+      { className: "concerto-drawer-body", style: { display: "flex", flexDirection: "column", gap: 10 }, "data-concerto-team-memory": "true" },
+      h(
+        "div",
+        { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" } },
+        h(
+          "div",
+          { style: { display: "flex", gap: 6 } },
+          h("button", {
+            type: "button",
+            className: tab === "skills" ? "concerto-btn concerto-btn--primary" : "concerto-btn",
+            onClick: () => setTab("skills")
+          }, `\u9879\u76EE\u89C4\u8303 / Skill (${data.skills.length})`),
+          h("button", {
+            type: "button",
+            className: tab === "experiences" ? "concerto-btn concerto-btn--primary" : "concerto-btn",
+            onClick: () => setTab("experiences")
+          }, `\u8E29\u5751\u7ECF\u9A8C (${data.experiences.length})`)
+        ),
+        h(
+          "div",
+          { style: { display: "flex", gap: 6, flexWrap: "wrap" } },
+          h("button", { type: "button", className: "concerto-btn", disabled: loading || data.skills.length === 0 && data.experiences.length === 0, onClick: exportMemoryJson }, "\u2B07 \u5BFC\u51FA\u5E26\u5230\u65B0\u9879\u76EE"),
+          h("button", { type: "button", className: "concerto-btn", disabled: disabled || saving, onClick: () => fileInputRef.current?.click() }, "\u2B06 \u5BFC\u5165\u8BB0\u5FC6"),
+          h("input", { ref: fileInputRef, type: "file", accept: ".json,application/json", style: { display: "none" }, onChange: onImportFile })
+        )
+      ),
+      err && h("p", { role: "alert", className: "concerto-field-error" }, err),
+      notice && h("p", { role: "status", className: "concerto-quiet" }, notice),
+      loading && h("p", { className: "concerto-quiet" }, "\u6B63\u5728\u8BFB\u53D6\u56E2\u961F\u8BB0\u5FC6\u2026"),
+      !loading && tab === "skills" && h(
+        "div",
+        { style: { display: "flex", flexDirection: "column", gap: 8 } },
+        !editingSkill && h(
+          "div",
+          { style: { display: "flex", justifyContent: "flex-end" } },
+          h("button", {
+            type: "button",
+            className: "concerto-btn",
+            disabled: disabled || saving,
+            onClick: () => setEditingSkill({ id: "", title: "", whenToUse: "", body: "" })
+          }, "+ \u65B0\u589E\u9879\u76EE\u89C4\u8303")
+        ),
+        editingSkill && h(
+          "form",
+          { onSubmit: saveSkill, className: "concerto-acc-box", style: { display: "flex", flexDirection: "column", gap: 6 } },
+          h("strong", { style: { fontSize: "var(--cc-fs-meta)" } }, editingSkill.id ? `\u7F16\u8F91\u89C4\u8303\uFF1A${editingSkill.id}` : "\u65B0\u589E\u9879\u76EE\u89C4\u8303 / Skill"),
+          h("input", { className: "concerto-input", placeholder: "\u89C4\u8303\u6807\u9898\uFF08\u4F8B\u5982\uFF1AAPI \u9519\u8BEF\u7801\u4E0E\u9274\u6743\u7EA6\u5B9A\uFF09", value: editingSkill.title, onChange: (e) => setEditingSkill({ ...editingSkill, title: e.target.value }) }),
+          h("input", { className: "concerto-input", placeholder: "\u9002\u7528\u573A\u666F\uFF08\u53EF\u9009\uFF0C\u4F8B\u5982\uFF1A\u65B0\u589E\u6216\u4FEE\u6539\u8DEF\u7531\u65F6\uFF09", value: editingSkill.whenToUse, onChange: (e) => setEditingSkill({ ...editingSkill, whenToUse: e.target.value }) }),
+          h("textarea", { className: "concerto-input", rows: 4, placeholder: "\u5177\u4F53\u89C4\u8303\u5185\u5BB9\uFF08\u5C06\u81EA\u52A8\u5728\u540E\u7EED\u4EFB\u52A1\u6D3E\u53D1\u65F6\u6CE8\u5165\u7ED9\u56E2\u961F\u6210\u5458\uFF09\u2026", value: editingSkill.body, onChange: (e) => setEditingSkill({ ...editingSkill, body: e.target.value }) }),
+          h(
+            "div",
+            { style: { display: "flex", gap: 6 } },
+            h("button", { type: "submit", className: "concerto-btn concerto-btn--primary", disabled: saving || !editingSkill.title.trim() || !editingSkill.body.trim() }, saving ? "\u4FDD\u5B58\u4E2D\u2026" : "\u4FDD\u5B58\u89C4\u8303"),
+            h("button", { type: "button", className: "concerto-btn concerto-btn--ghost", onClick: () => setEditingSkill(null) }, "\u53D6\u6D88")
+          )
+        ),
+        data.skills.length === 0 && !editingSkill ? h("p", { className: "concerto-quiet" }, "\u6682\u65E0\u9879\u76EE\u89C4\u8303\u3002\u56E2\u961F\u7ED3\u9879\u6C89\u6DC0\u7684 Skill \u6216\u4F60\u624B\u52A8\u6DFB\u52A0\u7684\u89C4\u8303\u90FD\u4F1A\u5C55\u793A\u5728\u8FD9\u91CC\u3002") : data.skills.map((sk) => h(
+          "div",
+          { key: sk.id, className: "concerto-acc-box", style: { display: "flex", flexDirection: "column", gap: 4 } },
+          h(
+            "div",
+            { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 } },
+            h("strong", { style: { fontSize: "var(--cc-fs-meta)" } }, sk.title, " ", h("span", { className: "concerto-tag" }, `v${sk.version}`)),
+            h(
+              "div",
+              { style: { display: "flex", gap: 4 } },
+              h("button", { type: "button", className: "concerto-link", disabled: disabled || saving, onClick: () => setEditingSkill({ id: sk.id, title: sk.title, whenToUse: sk.whenToUse || "", body: sk.body || "" }) }, "\u7F16\u8F91"),
+              h("button", { type: "button", className: "concerto-link", disabled: disabled || saving, onClick: () => removeSkill(sk.id) }, "\u5220\u9664")
+            )
+          ),
+          sk.whenToUse && h("div", { style: { fontSize: "var(--cc-fs-caption)", color: "var(--cc-text-muted)" } }, `\u9002\u7528\uFF1A${sk.whenToUse}`),
+          h("pre", { style: { margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word", fontSize: "var(--cc-fs-caption)", color: "var(--cc-text-secondary)" } }, sk.body)
+        ))
+      ),
+      !loading && tab === "experiences" && h(
+        "div",
+        { style: { display: "flex", flexDirection: "column", gap: 8 } },
+        !editingExp && h(
+          "div",
+          { style: { display: "flex", justifyContent: "flex-end" } },
+          h("button", {
+            type: "button",
+            className: "concerto-btn",
+            disabled: disabled || saving,
+            onClick: () => setEditingExp({ id: "", kind: "lesson", summary: "", detail: "" })
+          }, "+ \u8BB0\u5F55\u8E29\u5751\u7ECF\u9A8C")
+        ),
+        editingExp && h(
+          "form",
+          { onSubmit: saveExp, className: "concerto-acc-box", style: { display: "flex", flexDirection: "column", gap: 6 } },
+          h("strong", { style: { fontSize: "var(--cc-fs-meta)" } }, editingExp.id ? "\u7F16\u8F91\u8E29\u5751\u7ECF\u9A8C" : "\u65B0\u589E\u8E29\u5751\u7ECF\u9A8C"),
+          h("input", { className: "concerto-input", placeholder: "\u4E00\u53E5\u8BDD\u7ED3\u8BBA\uFF08\u4F8B\u5982\uFF1APowerShell 5.1 \u4E0D\u652F\u6301 &&\uFF0C\u9700\u7528 ; \u8FDE\u63A5\uFF09", value: editingExp.summary, onChange: (e) => setEditingExp({ ...editingExp, summary: e.target.value }) }),
+          h("textarea", { className: "concerto-input", rows: 3, placeholder: "\u8865\u5145\u80CC\u666F\u6216\u9A8C\u8BC1\u8BC1\u636E\uFF08\u53EF\u9009\uFF09\u2026", value: editingExp.detail, onChange: (e) => setEditingExp({ ...editingExp, detail: e.target.value }) }),
+          h(
+            "div",
+            { style: { display: "flex", gap: 6 } },
+            h("button", { type: "submit", className: "concerto-btn concerto-btn--primary", disabled: saving || !editingExp.summary.trim() }, saving ? "\u4FDD\u5B58\u4E2D\u2026" : "\u4FDD\u5B58\u7ECF\u9A8C"),
+            h("button", { type: "button", className: "concerto-btn concerto-btn--ghost", onClick: () => setEditingExp(null) }, "\u53D6\u6D88")
+          )
+        ),
+        data.experiences.length === 0 && !editingExp ? h("p", { className: "concerto-quiet" }, "\u6682\u65E0\u8E29\u5751\u7ECF\u9A8C\u8BB0\u5F55\u3002\u6267\u884C\u8FC7\u7A0B\u4E2D\u9A8C\u8BC1\u8FC7\u7684\u7ECF\u9A8C\u6216\u624B\u52A8\u8BB0\u5F55\u90FD\u4F1A\u96C6\u4E2D\u5728\u6B64\u3002") : data.experiences.map((exp) => h(
+          "div",
+          { key: exp.id, className: "concerto-acc-box", style: { display: "flex", flexDirection: "column", gap: 4 } },
+          h(
+            "div",
+            { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 } },
+            h("strong", { style: { fontSize: "var(--cc-fs-meta)" } }, exp.verified ? "\u2705 " : "\u{1F4DD} ", exp.summary),
+            h(
+              "div",
+              { style: { display: "flex", gap: 4 } },
+              h("button", { type: "button", className: "concerto-link", disabled: disabled || saving, onClick: () => setEditingExp({ id: exp.id, kind: exp.kind || "lesson", summary: exp.summary, detail: exp.detail || "" }) }, "\u7F16\u8F91"),
+              h("button", { type: "button", className: "concerto-link", disabled: disabled || saving, onClick: () => removeExp(exp.id) }, "\u5220\u9664")
+            )
+          ),
+          exp.detail && h("div", { style: { fontSize: "var(--cc-fs-caption)", color: "var(--cc-text-secondary)", whiteSpace: "pre-wrap" } }, exp.detail)
+        ))
+      )
+    )
+  );
+}
+
+// packages/dsh-concerto/src/client/components/LiveStageAndOps.js
+var import_react25 = __toESM(require_react(), 1);
+function LiveOrchestraStage({
+  members = [],
+  snapshot,
+  tasks = [],
+  pending = [],
+  capByMemberId,
+  selectedMemberId,
+  deriveMemberActivity: deriveMemberActivity2,
+  onOpenMember,
+  onDropTask = null
+}) {
+  const stageRef = import_react25.default.useRef(null);
+  const nodeRefs = import_react25.default.useRef(/* @__PURE__ */ new Map());
+  const [coords, setCoords] = import_react25.default.useState({ width: 0, height: 0, points: {} });
+  const seenCompletedRef = import_react25.default.useRef(null);
+  const [celebrating, setCelebrating] = import_react25.default.useState(() => /* @__PURE__ */ new Set());
+  const [dropTargetMember, setDropTargetMember] = import_react25.default.useState("");
+  const cmdMember = members.find((m) => m.roleKind === "commander") || null;
+  const workerMembers = members.filter((m) => m.roleKind === "worker");
+  const reviewerMembers = members.filter((m) => m.roleKind === "reviewer");
+  import_react25.default.useEffect(() => {
+    const completedIds = new Set(tasks.filter((t) => t.state === "completed").map((t) => t.taskId));
+    if (seenCompletedRef.current === null) {
+      seenCompletedRef.current = completedIds;
+      return;
+    }
+    const newlyDone = tasks.filter((t) => t.state === "completed" && !seenCompletedRef.current.has(t.taskId));
+    seenCompletedRef.current = completedIds;
+    if (newlyDone.length === 0) return;
+    const execs2 = Array.isArray(snapshot?.executions) ? snapshot.executions : [];
+    const winners = /* @__PURE__ */ new Set();
+    for (const t of newlyDone) {
+      if (t.memberId) winners.add(t.memberId);
+      const lastExec = [...execs2].reverse().find((e) => e.taskId === t.taskId && e.memberId);
+      if (lastExec?.memberId) winners.add(lastExec.memberId);
+    }
+    if (winners.size === 0) return;
+    setCelebrating((prev) => /* @__PURE__ */ new Set([...prev, ...winners]));
+    const timer = setTimeout(() => {
+      setCelebrating((prev) => {
+        const next = new Set(prev);
+        for (const id of winners) next.delete(id);
+        return next;
+      });
+    }, 1800);
+    return () => clearTimeout(timer);
+  }, [tasks, snapshot?.executions]);
+  const measure = import_react25.default.useCallback(() => {
+    const stageEl = stageRef.current;
+    if (!stageEl) return;
+    const sr2 = stageEl.getBoundingClientRect();
+    if (!sr2.width || !sr2.height) return;
+    const pts = {};
+    for (const [id, el] of nodeRefs.current.entries()) {
+      if (!el) continue;
+      const r = el.getBoundingClientRect();
+      pts[id] = {
+        x: r.left - sr2.left + r.width / 2,
+        y: r.top - sr2.top + r.height / 2,
+        top: r.top - sr2.top,
+        bottom: r.bottom - sr2.top
+      };
+    }
+    setCoords({ width: sr2.width, height: sr2.height, points: pts });
+  }, []);
+  import_react25.default.useLayoutEffect(() => {
+    measure();
+    const stageEl = stageRef.current;
+    if (!stageEl || typeof ResizeObserver !== "function") return;
+    const ro = new ResizeObserver(() => measure());
+    ro.observe(stageEl);
+    return () => ro.disconnect();
+  }, [measure, members.length, tasks.length]);
+  const renderSprite = (member) => {
+    const st2 = memberState(snapshot, member);
+    const memberPending = pending.filter((r) => r.memberId === member.id);
+    const count = memberPending.length;
+    const capInfo = capByMemberId.get(member.id);
+    const capBadge = capInfo ? formatCapabilitySummary(capInfo).badge : "";
+    const liveActivity = typeof deriveMemberActivity2 === "function" ? deriveMemberActivity2(member, snapshot) : "";
+    const actLine = liveActivity || capInfo?.persona || capBadge;
+    const isHopping = celebrating.has(member.id);
+    const canReceiveDrop = Boolean(onDropTask && member.roleKind === "worker");
+    let bubbleText = "";
+    let bubbleTone = "active";
+    if (isHopping) {
+      bubbleText = "\u2713 \u5DF2\u4EA4\u4ED8";
+      bubbleTone = "done";
+    } else if (memberPending.length > 0) {
+      bubbleText = memberPending[0].kind === "approval" ? "\u7B49\u5F85\u4F60\u786E\u8BA4\u6743\u9650" : "\u5411\u4F60\u63D0\u95EE\u4E2D\u2026";
+      bubbleTone = "attention";
+    } else if (st2 === "running" || st2 === "review") {
+      const shortAct = liveActivity ? liveActivity.replace(/^[^·]+·\s*/, "").slice(0, 22) : "";
+      bubbleText = shortAct || (st2 === "review" ? "\u5BA1\u67E5\u4EA4\u4ED8\u4E2D\u2026" : "\u6B63\u5728\u6267\u884C\u4E2D\u2026");
+      bubbleTone = "active";
+    }
+    return h(
+      "div",
+      {
+        key: member.id,
+        ref: (el) => {
+          if (el) nodeRefs.current.set(member.id, el);
+          else nodeRefs.current.delete(member.id);
+        },
+        className: `concerto-live-node-wrap${isHopping ? " concerto-live-node--celebrate" : ""}${dropTargetMember === member.id ? " concerto-live-node--drop-target" : ""}`,
+        "data-concerto-stage-member": member.id,
+        onDragOver: canReceiveDrop ? (e) => {
+          e.preventDefault();
+          if (dropTargetMember !== member.id) setDropTargetMember(member.id);
+        } : void 0,
+        onDragLeave: canReceiveDrop ? () => {
+          if (dropTargetMember === member.id) setDropTargetMember("");
+        } : void 0,
+        onDrop: canReceiveDrop ? (e) => {
+          e.preventDefault();
+          const taskId = e.dataTransfer?.getData("text/concerto-task-id") || "";
+          setDropTargetMember("");
+          if (taskId) onDropTask(taskId, member.id);
+        } : void 0
+      },
+      bubbleText && h("div", {
+        className: "concerto-speech-bubble",
+        "data-tone": bubbleTone,
+        "data-concerto-speech-bubble": member.id
+      }, bubbleText),
+      h(MemberSprite, {
+        member,
+        state: st2,
+        activityLine: actLine,
+        count,
+        selected: selectedMemberId === member.id,
+        onClick: () => onOpenMember?.(member.id)
+      })
+    );
+  };
+  if (!cmdMember || workerMembers.length === 0 && reviewerMembers.length === 0) {
+    return h(
+      "div",
+      { className: "concerto-roster-strip", "data-concerto-section": "roster", "aria-label": "\u4E50\u56E2\u6210\u5458" },
+      members.map(renderSprite)
+    );
+  }
+  const activePulses = [];
+  const seenPulseKeys = /* @__PURE__ */ new Set();
+  const addPulse = (fromId, toId, kind) => {
+    const key = `${fromId}->${toId}:${kind}`;
+    if (!fromId || !toId || fromId === toId || seenPulseKeys.has(key)) return;
+    seenPulseKeys.add(key);
+    activePulses.push({ key, fromId, toId, kind });
+  };
+  const execs = Array.isArray(snapshot?.executions) ? snapshot.executions : [];
+  for (const w of workerMembers) {
+    if (["running", "waiting_input", "waiting_approval"].includes(memberState(snapshot, w))) {
+      addPulse(cmdMember.id, w.id, "dispatch");
+    }
+  }
+  for (const t of tasks) {
+    if (t.state === "review") {
+      const workerExec = [...execs].reverse().find((e) => e.taskId === t.taskId && e.kind !== "reviewer" && e.memberId);
+      const revExec = t.reviewExecutionId ? execs.find((e) => e.executionId === t.reviewExecutionId) : [...execs].reverse().find((e) => e.taskId === t.taskId && e.kind === "reviewer" && e.memberId);
+      const fromWorker = workerExec?.memberId || t.memberId;
+      const toReviewer = revExec?.memberId || reviewerMembers[0]?.id;
+      if (fromWorker && toReviewer) {
+        addPulse(fromWorker, toReviewer, "handoff");
+      } else if (toReviewer) {
+        addPulse(cmdMember.id, toReviewer, "handoff");
+      }
+    }
+  }
+  const makeCurve = (a, b, kind) => {
+    if (!a || !b) return "";
+    if (kind === "handoff") {
+      const midX = (a.x + b.x) / 2;
+      const liftY = Math.min(a.y, b.y) - 24;
+      return `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} Q ${midX.toFixed(1)} ${liftY.toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
+    }
+    const startY = a.bottom ?? a.y;
+    const endY = b.top ?? b.y;
+    const midY = (startY + endY) / 2;
+    return `M ${a.x.toFixed(1)} ${startY.toFixed(1)} C ${a.x.toFixed(1)} ${midY.toFixed(1)}, ${b.x.toFixed(1)} ${midY.toFixed(1)}, ${b.x.toFixed(1)} ${endY.toFixed(1)}`;
+  };
+  const cmdPt = coords.points[cmdMember.id];
+  return h(
+    "div",
+    {
+      ref: stageRef,
+      className: "concerto-live-stage",
+      "data-concerto-section": "roster",
+      "data-concerto-live-stage": "true",
+      "aria-label": "\u4E50\u56E2\u5B9E\u65F6\u6F14\u594F\u821E\u53F0"
+    },
+    coords.width > 0 && coords.height > 0 && h(
+      "svg",
+      {
+        className: "concerto-live-stage-overlay",
+        viewBox: `0 0 ${coords.width} ${coords.height}`,
+        "aria-hidden": true
+      },
+      cmdPt && [...workerMembers, ...reviewerMembers].map((m) => {
+        const pt2 = coords.points[m.id];
+        const d = makeCurve(cmdPt, pt2, "idle");
+        return d ? h("path", { key: `idle-${m.id}`, className: "concerto-stage-arc--idle", d }) : null;
+      }),
+      activePulses.map((p) => {
+        const a = coords.points[p.fromId];
+        const b = coords.points[p.toId];
+        const d = makeCurve(a, b, p.kind);
+        if (!d) return null;
+        const pathId = `concerto-pulse-${p.key.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
+        return h(
+          "g",
+          { key: p.key, "data-concerto-pulse": p.kind, "data-pulse-from": p.fromId, "data-pulse-to": p.toId },
+          h("path", {
+            id: pathId,
+            className: p.kind === "handoff" ? "concerto-stage-arc--handoff" : "concerto-stage-arc--dispatch",
+            d
+          }),
+          h("circle", {
+            r: 3.5,
+            className: p.kind === "handoff" ? "concerto-stage-pulse-dot--handoff" : "concerto-stage-pulse-dot"
+          }, h("animateMotion", { dur: p.kind === "handoff" ? "1.4s" : "1.6s", repeatCount: "indefinite", path: d }))
+        );
+      })
+    ),
+    h("div", { className: "concerto-live-stage-row" }, renderSprite(cmdMember)),
+    h(
+      "div",
+      { className: "concerto-live-stage-wings" },
+      workerMembers.length > 0 && h("div", { className: "concerto-live-stage-wing" }, workerMembers.map(renderSprite)),
+      reviewerMembers.length > 0 && h("div", { className: "concerto-live-stage-wing" }, reviewerMembers.map(renderSprite))
+    )
+  );
+}
+function LiveExecutionTerminal({ sessionId, taskId, executionId, isRunning = false }) {
+  const [open, setOpen] = import_react25.default.useState(isRunning);
+  const [text, setText] = import_react25.default.useState("");
+  const [commands, setCommands] = import_react25.default.useState([]);
+  const [files, setFiles] = import_react25.default.useState([]);
+  const [loading, setLoading] = import_react25.default.useState(false);
+  const preRef = import_react25.default.useRef(null);
+  import_react25.default.useEffect(() => {
+    if (!open || !sessionId || !executionId) return;
+    let active = true;
+    setLoading(true);
+    request(`/executions/stream?sessionId=${encodeURIComponent(sessionId)}&executionId=${encodeURIComponent(executionId)}`).then((res) => {
+      if (!active || !res?.stream) return;
+      setText(res.stream.text || "");
+      setCommands(Array.isArray(res.stream.commands) ? res.stream.commands : []);
+      setFiles(Array.isArray(res.stream.files) ? res.stream.files : []);
+    }).catch(() => {
+    }).finally(() => {
+      if (active) setLoading(false);
+    });
+    const unsub = subscribeExecutionStream(sessionId, (ev) => {
+      if (ev?.executionId !== executionId) return;
+      if (typeof ev.text === "string" && ev.text) {
+        setText((prev) => {
+          const next = prev + ev.text;
+          return next.length > 16384 ? next.slice(next.length - 16384) : next;
+        });
+      }
+      if (ev.command && ev.command.command) {
+        setCommands((prev) => [...prev, ev.command].slice(-30));
+      }
+      if (Array.isArray(ev.files) && ev.files.length > 0) {
+        setFiles((prev) => {
+          const merged = [...prev];
+          for (const f of ev.files) if (f && !merged.includes(f)) merged.push(f);
+          return merged.slice(-60);
+        });
+      }
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [open, sessionId, executionId]);
+  import_react25.default.useEffect(() => {
+    if (preRef.current) preRef.current.scrollTop = preRef.current.scrollHeight;
+  }, [text]);
+  return h(
+    "div",
+    {
+      "data-concerto-live-terminal": executionId,
+      style: { marginBottom: 8 }
+    },
+    h("button", {
+      type: "button",
+      className: "concerto-btn",
+      onClick: () => setOpen((v) => !v)
+    }, open ? "\u6536\u8D77\u5B9E\u65F6\u8F93\u51FA\u6D41" : isRunning ? "\u{1F4FA} \u67E5\u770B\u5B9E\u65F6\u8F93\u51FA\u6D41\uFF08\u8FD0\u884C\u4E2D\uFF09" : "\u{1F4FA} \u67E5\u770B\u6267\u884C\u7EC8\u7AEF\u8F93\u51FA"),
+    open && h(
+      "div",
+      {
+        className: "concerto-acc-box",
+        style: { marginTop: 6, padding: "8px 10px", display: "flex", flexDirection: "column", gap: 6 }
+      },
+      commands.length > 0 && h(
+        "div",
+        { style: { display: "flex", flexWrap: "wrap", gap: 4, fontSize: "var(--cc-fs-caption)" } },
+        h("strong", null, "\u6700\u8FD1\u547D\u4EE4\uFF1A"),
+        commands.slice(-4).map((c, idx) => h(
+          "span",
+          { key: idx, className: "concerto-chip concerto-id" },
+          `${c.exitCode === 0 ? "\u2713" : "\xB7"} ${c.command.slice(0, 48)}`
+        ))
+      ),
+      files.length > 0 && h(
+        "div",
+        { style: { display: "flex", flexWrap: "wrap", gap: 4, fontSize: "var(--cc-fs-caption)" } },
+        h("strong", null, "\u6539\u52A8\u6587\u4EF6\uFF1A"),
+        files.slice(-6).map((f) => h("span", { key: f, className: "concerto-chip concerto-id" }, f))
+      ),
+      h("pre", {
+        ref: preRef,
+        style: {
+          margin: 0,
+          maxHeight: 220,
+          overflow: "auto",
+          padding: 8,
+          borderRadius: "var(--cc-radius-ctrl)",
+          background: "var(--cc-card-nested-bg)",
+          fontFamily: "var(--cc-font-mono)",
+          fontSize: "var(--cc-fs-code)",
+          whiteSpace: "pre-wrap",
+          wordBreak: "break-word"
+        }
+      }, loading && !text ? "\u6B63\u5728\u8FDE\u63A5\u5B9E\u65F6\u8F93\u51FA\u6D41\u2026" : text || "\u6682\u65E0\u589E\u91CF\u8F93\u51FA\uFF0C\u7B49\u5F85\u6210\u5458\u8F93\u51FA\u6D41\u2026")
+    )
+  );
+}
+function formatClockElapsed(createdAt, nowMs) {
+  const start = Date.parse(createdAt || "");
+  if (!Number.isFinite(start)) return "00:00";
+  const sec = Math.max(0, Math.floor((nowMs - start) / 1e3));
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+}
+function LiveNowExecutionCard({
+  sessionId,
+  exec,
+  task,
+  member,
+  pendingRequest,
+  nowMs,
+  canAct,
+  onJumpTask,
+  onApprove,
+  onAnswer,
+  onCancel,
+  onQuickAsk
+}) {
+  const [expanded, setExpanded] = import_react25.default.useState(false);
+  const [text, setText] = import_react25.default.useState("");
+  const [commands, setCommands] = import_react25.default.useState([]);
+  const [files, setFiles] = import_react25.default.useState([]);
+  const [answerDraft, setAnswerDraft] = import_react25.default.useState("");
+  const [submittingAnswer, setSubmittingAnswer] = import_react25.default.useState(false);
+  const preRef = import_react25.default.useRef(null);
+  import_react25.default.useEffect(() => {
+    setAnswerDraft("");
+    setSubmittingAnswer(false);
+  }, [pendingRequest?.requestId]);
+  import_react25.default.useEffect(() => {
+    if (!sessionId || !exec?.executionId) return;
+    let active = true;
+    request(`/executions/stream?sessionId=${encodeURIComponent(sessionId)}&executionId=${encodeURIComponent(exec.executionId)}`).then((res) => {
+      if (!active || !res?.stream) return;
+      setText(res.stream.text || "");
+      setCommands(Array.isArray(res.stream.commands) ? res.stream.commands : []);
+      setFiles(Array.isArray(res.stream.files) ? res.stream.files : []);
+    }).catch(() => {
+    });
+    const unsub = subscribeExecutionStream(sessionId, (ev) => {
+      if (ev?.executionId !== exec.executionId) return;
+      if (typeof ev.text === "string" && ev.text) {
+        setText((prev) => {
+          const next = prev + ev.text;
+          return next.length > 16384 ? next.slice(next.length - 16384) : next;
+        });
+      }
+      if (ev.command && ev.command.command) {
+        setCommands((prev) => [...prev, ev.command].slice(-30));
+      }
+      if (Array.isArray(ev.files) && ev.files.length > 0) {
+        setFiles((prev) => {
+          const merged = [...prev];
+          for (const f of ev.files) if (f && !merged.includes(f)) merged.push(f);
+          return merged.slice(-60);
+        });
+      }
+    });
+    return () => {
+      active = false;
+      unsub();
+    };
+  }, [sessionId, exec?.executionId]);
+  import_react25.default.useEffect(() => {
+    if (expanded && preRef.current) preRef.current.scrollTop = preRef.current.scrollHeight;
+  }, [text, expanded]);
+  const stateKey = exec.state === "waiting_approval" ? "waiting_approval" : exec.state === "waiting_input" ? "waiting_input" : exec.state === "interrupting" ? "interrupting" : "running";
+  const stateLabel = STATE_META[stateKey]?.label || "\u8FD0\u884C\u4E2D";
+  const lines = String(text || "").split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const previewLines = lines.slice(-4).join("\n");
+  const latestProgress = Array.isArray(task?.progress) && task.progress.length > 0 ? task.progress[task.progress.length - 1]?.note || "" : "";
+  const canCancel = canAct && !String(exec.connectorId || "").startsWith("hosted:") && exec.state !== "interrupting";
+  const latestSteer = Array.isArray(task?.steers) && task.steers.length > 0 ? task.steers[task.steers.length - 1] : null;
+  const steerChip = describeSteerStatus(latestSteer);
+  const singleQuestion = pendingRequest?.kind === "question" && Array.isArray(pendingRequest.payload?.questions) && pendingRequest.payload.questions.length === 1 ? pendingRequest.payload.questions[0] : null;
+  async function submitInlineAnswer(value) {
+    const trimmed = String(value || "").trim();
+    if (!singleQuestion || !trimmed || !onAnswer || submittingAnswer) return;
+    setSubmittingAnswer(true);
+    try {
+      await onAnswer(pendingRequest, { answers: { [singleQuestion.id]: { answers: [trimmed] } } });
+      setAnswerDraft("");
+    } finally {
+      setSubmittingAnswer(false);
+    }
+  }
+  return h(
+    "article",
+    {
+      className: "concerto-live-now-card",
+      "data-concerto-live-now-exec": exec.executionId,
+      "data-state": stateKey
+    },
+    h(
+      "div",
+      { className: "concerto-live-now-head" },
+      h(
+        "div",
+        { className: "concerto-live-now-who" },
+        h(MemberGlyph, { member: member || { id: exec.memberId || "worker", roleKind: exec.kind === "review" ? "reviewer" : "worker" }, state: stateKey, size: 24 }),
+        h("strong", null, exec.memberId || "\u6210\u5458"),
+        task && h("span", { className: "concerto-live-now-task", title: task.title }, `${task.taskId} \xB7 ${task.title}`),
+        h(StateChip, { status: stateKey, text: stateLabel }),
+        steerChip && h("span", {
+          className: "concerto-steer-chip",
+          "data-state": steerChip.state,
+          "data-concerto-steer-chip": latestSteer?.steerId || "",
+          title: latestSteer?.text || "\u7528\u6237\u4E2D\u9014\u63D2\u8BDD"
+        }, steerChip.label)
+      ),
+      h(
+        "div",
+        { className: "concerto-live-now-actions" },
+        h("span", { className: "concerto-badge concerto-num", title: "\u5DF2\u8FD0\u884C\u8017\u65F6" }, formatClockElapsed(exec.createdAt, nowMs)),
+        pendingRequest?.kind === "approval" && canAct && h(
+          import_react25.default.Fragment,
+          null,
+          h("button", {
+            type: "button",
+            className: "concerto-btn concerto-btn--primary",
+            onClick: () => onApprove?.(pendingRequest, "accept")
+          }, "\u6279\u51C6"),
+          h("button", {
+            type: "button",
+            className: "concerto-btn concerto-btn--ghost",
+            onClick: () => onApprove?.(pendingRequest, "decline")
+          }, "\u62D2\u7EDD")
+        ),
+        task && h("button", {
+          type: "button",
+          className: "concerto-btn concerto-btn--ghost",
+          onClick: () => onJumpTask?.(task.taskId)
+        }, pendingRequest?.kind === "question" && !singleQuestion ? "\u53BB\u56DE\u7B54" : "\u8BE6\u60C5"),
+        h("button", {
+          type: "button",
+          className: "concerto-btn concerto-btn--ghost",
+          "data-concerto-quick-ask-trigger": "live",
+          title: "\u63D2\u8BDD\uFF1A\u9ED8\u8BA4\u76F4\u8FBE\u8BE5\u6210\u5458\u4F1A\u8BDD",
+          onClick: () => onQuickAsk?.({
+            taskId: task?.taskId || exec.taskId || "",
+            taskTitle: task?.title || "",
+            memberId: exec.memberId || "",
+            executionId: exec.executionId || "",
+            sourceLabel: "\u5B9E\u65F6\u6267\u884C",
+            // 直达通道信息：让 QuickAsk 直接给出「🎯 直达成员」开关，而不是让用户回聊天页
+            activeExecution: {
+              executionId: exec.executionId || "",
+              memberId: exec.memberId || "",
+              taskId: task?.taskId || exec.taskId || "",
+              state: exec.state || ""
+            },
+            targetMode: "member"
+          })
+        }, "\u{1F4AC} \u63D2\u8BDD"),
+        canCancel && h("button", {
+          type: "button",
+          className: "concerto-btn concerto-btn--ghost",
+          onClick: () => onCancel?.(exec)
+        }, "\u53D6\u6D88"),
+        lines.length > 0 && h("button", {
+          type: "button",
+          className: "concerto-btn concerto-btn--ghost",
+          onClick: () => setExpanded((v) => !v)
+        }, expanded ? "\u6536\u8D77" : "\u5B8C\u6574\u6D41")
+      )
+    ),
+    pendingRequest?.payload?.command && h(
+      "div",
+      { className: "concerto-live-now-cmd concerto-id" },
+      `\u23F3 \u5F85\u6279\u51C6\u547D\u4EE4\uFF1A${pendingRequest.payload.command}`
+    ),
+    singleQuestion && canAct && onAnswer && h(
+      "form",
+      {
+        className: "concerto-live-now-qform",
+        "data-concerto-inline-question": pendingRequest.requestId,
+        onSubmit: (e) => {
+          e.preventDefault();
+          submitInlineAnswer(answerDraft);
+        }
+      },
+      h("div", { className: "concerto-live-now-qtext" }, `\u{1F4AC} ${singleQuestion.question}`),
+      Array.isArray(singleQuestion.options) && singleQuestion.options.length > 0 && h(
+        "div",
+        { className: "concerto-live-now-tags" },
+        singleQuestion.options.map((opt) => h("button", {
+          key: opt.label,
+          type: "button",
+          className: "concerto-chip",
+          disabled: submittingAnswer,
+          onClick: () => submitInlineAnswer(opt.label)
+        }, opt.label))
+      ),
+      h(
+        "div",
+        { className: "concerto-live-now-qrow" },
+        h("input", {
+          className: "concerto-input",
+          value: answerDraft,
+          disabled: submittingAnswer,
+          placeholder: "\u76F4\u63A5\u8F93\u5165\u56DE\u7B54\u5E76\u56DE\u8F66\uFF0C\u7ACB\u523B\u53D1\u7ED9\u8BE5\u6210\u5458\u2026",
+          onChange: (e) => setAnswerDraft(e.target.value)
+        }),
+        h("button", {
+          type: "submit",
+          className: "concerto-btn concerto-btn--primary",
+          disabled: submittingAnswer || !answerDraft.trim()
+        }, submittingAnswer ? "\u53D1\u9001\u4E2D\u2026" : "\u63D0\u4EA4\u56DE\u7B54")
+      )
+    ),
+    (commands.length > 0 || files.length > 0) && h(
+      "div",
+      { className: "concerto-live-now-tags" },
+      commands.slice(-2).map((c, i) => h(
+        "span",
+        { key: `c-${i}`, className: "concerto-chip concerto-id" },
+        `${c.exitCode === 0 ? "\u2713" : "\xB7"} ${String(c.command || "").slice(0, 42)}`
+      )),
+      files.slice(-3).map((f) => h("span", { key: `f-${f}`, className: "concerto-chip concerto-id" }, `\u270E ${f}`))
+    ),
+    h("pre", {
+      ref: preRef,
+      className: `concerto-live-now-log${expanded ? " concerto-live-now-log--expanded" : ""}`
+    }, expanded ? text || latestProgress || "\u7B49\u5F85\u6210\u5458\u8F93\u51FA\u2026" : previewLines || latestProgress || "\u6B63\u5728\u601D\u8003\u4E0E\u8C03\u7528\u5DE5\u5177\uFF0C\u7B49\u5F85\u5B9E\u65F6\u8F93\u51FA\u2026")
+  );
+}
+function CommanderLiveBar({
+  sessionId,
+  commanderStatus = null,
+  activeCount = 0,
+  planGate = null,
+  goalCompletion = null
+}) {
+  const [live, setLive] = import_react25.default.useState(commanderStatus);
+  const [nowMs, setNowMs] = import_react25.default.useState(() => Date.now());
+  import_react25.default.useEffect(() => {
+    if (commanderStatus && (!live || (commanderStatus.updatedAt || "") >= (live.updatedAt || ""))) {
+      setLive(commanderStatus);
+    }
+  }, [commanderStatus?.updatedAt, commanderStatus?.summary]);
+  import_react25.default.useEffect(() => {
+    if (!sessionId) return;
+    return subscribeCommanderActivity(sessionId, (ev) => {
+      if (!ev) return;
+      setLive({
+        phase: ev.phase || "thinking",
+        summary: ev.summary || "",
+        tool: ev.tool || "",
+        updatedAt: ev.recordedAt || (/* @__PURE__ */ new Date()).toISOString()
+      });
+      setNowMs(Date.now());
+    });
+  }, [sessionId]);
+  import_react25.default.useEffect(() => {
+    if (!live?.updatedAt) return;
+    const timer = setInterval(() => setNowMs(Date.now()), 5e3);
+    return () => clearInterval(timer);
+  }, [live?.updatedAt]);
+  if (goalCompletion) return null;
+  const ageMs = live?.updatedAt ? nowMs - Date.parse(live.updatedAt) : Infinity;
+  const isFresh = Number.isFinite(ageMs) && ageMs <= 45e3;
+  if (!isFresh && planGate?.status !== "pending") return null;
+  const text = isFresh ? live.summary || (live.tool ? `\u6B63\u5728\u8C03\u7528 ${live.tool}` : "\u6307\u6325\u8005\u6B63\u5728\u8C03\u5EA6\u2026") : "\u7B49\u5F85\u4F60\u5728\u4E0B\u65B9\u786E\u8BA4\u8BA1\u5212\u540E\u5F00\u59CB\u6D3E\u53D1";
+  const badge = isFresh ? live.phase === "tool" ? `\u6307\u6325\u8005 \xB7 ${live.tool || "\u5DE5\u5177\u8C03\u7528"}` : "\u6307\u6325\u8005\u5904\u7406\u4E2D" : "\u7B49\u5F85\u786E\u8BA4\u8BA1\u5212";
+  return h(
+    "div",
+    {
+      className: "concerto-commander-live",
+      role: "status",
+      "data-concerto-commander-live": "true"
+    },
+    h(
+      "span",
+      { className: "concerto-live-dot", "data-state": isFresh ? "running" : "idle" },
+      h("span", { className: "concerto-live-dot-pip" }),
+      badge
+    ),
+    h("span", { className: "concerto-commander-live-text", title: text }, text),
+    activeCount > 0 && h("span", { className: "concerto-tag concerto-num" }, `${activeCount} \u9879\u5E76\u884C\u4E2D`)
+  );
+}
+function LiveNowRunningPanel({
+  sessionId,
+  activeExecutions = [],
+  tasks = [],
+  members = [],
+  pending = [],
+  canAct = false,
+  onJumpTask,
+  onApprove,
+  onAnswer,
+  onCancel,
+  onQuickAsk
+}) {
+  const [nowMs, setNowMs] = import_react25.default.useState(() => Date.now());
+  import_react25.default.useEffect(() => {
+    if (activeExecutions.length === 0) return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), 1e3);
+    return () => clearInterval(timer);
+  }, [activeExecutions.length]);
+  if (activeExecutions.length === 0) return null;
+  const taskById = new Map(tasks.map((t) => [t.taskId, t]));
+  const memberById = new Map(members.map((m) => [m.id, m]));
+  const pendingByExec = new Map(pending.filter((r) => r.executionId).map((r) => [r.executionId, r]));
+  return h(
+    "section",
+    {
+      className: "concerto-live-now",
+      "data-concerto-live-now": "true",
+      "aria-label": "\u6B64\u523B\u6B63\u5728\u6267\u884C\u7684\u6210\u5458"
+    },
+    h(
+      "div",
+      { className: "concerto-live-now-bar" },
+      h(
+        "span",
+        { className: "concerto-live-dot", "data-state": "running" },
+        h("span", { className: "concerto-live-dot-pip" }),
+        `\u6B64\u523B\u8FD0\u884C\u4E2D\uFF08${activeExecutions.length}\uFF09`
+      ),
+      h("span", { className: "concerto-quiet" }, "\u5B9E\u65F6\u663E\u793A\u6210\u5458\u6700\u65B0\u5DE5\u5177\u8C03\u7528\u3001\u547D\u4EE4\u3001\u6539\u52A8\u6587\u4EF6\u4E0E\u6D41\u5F0F\u8F93\u51FA")
+    ),
+    h(
+      "div",
+      { className: "concerto-live-now-list" },
+      activeExecutions.map((exec) => h(LiveNowExecutionCard, {
+        key: exec.executionId,
+        sessionId,
+        exec,
+        task: taskById.get(exec.taskId) || null,
+        member: memberById.get(exec.memberId) || null,
+        pendingRequest: pendingByExec.get(exec.executionId) || null,
+        nowMs,
+        canAct,
+        onJumpTask,
+        onApprove,
+        onAnswer,
+        onCancel,
+        onQuickAsk
+      }))
+    )
+  );
+}
+function LivePulseFeed({ events = [], onJumpTask }) {
+  const interesting = import_react25.default.useMemo(() => {
+    const list = Array.isArray(events) ? events : [];
+    return list.filter((e) => e && e.type && e.type !== "output.delta").slice(-6).reverse();
+  }, [events]);
+  if (interesting.length === 0) return null;
+  return h(
+    "details",
+    { className: "concerto-set-fold concerto-pulse-feed", open: true, "data-concerto-pulse-feed": "true" },
+    h("summary", null, `\u5B9E\u65F6\u8109\u640F \xB7 \u6700\u8FD1 ${interesting.length} \u6761\u52A8\u6001`),
+    h(
+      "ul",
+      { className: "concerto-pulse-list" },
+      interesting.map((ev) => {
+        const tm = ev.recordedAt ? new Date(ev.recordedAt).toLocaleTimeString([], { hour12: false }) : "";
+        const who = ev.actor?.id || ev.payload?.memberId || "Concerto";
+        const lbl = EVENT_LABEL[ev.type] || ev.type;
+        const detail = ev.payload?.title || ev.payload?.summary || ev.payload?.reason || ev.payload?.command || "";
+        return h(
+          "li",
+          { key: ev.eventId || `${ev.recordedAt}-${ev.type}`, className: "concerto-pulse-item" },
+          h("span", { className: "concerto-pulse-time concerto-num" }, tm),
+          h("strong", { className: "concerto-pulse-who" }, who),
+          h("span", { className: "concerto-pulse-lbl" }, lbl),
+          ev.taskId && h("button", {
+            type: "button",
+            className: "concerto-chip concerto-id",
+            onClick: () => onJumpTask?.(ev.taskId)
+          }, ev.taskId),
+          detail && h("span", { className: "concerto-pulse-detail", title: String(detail) }, String(detail).slice(0, 80))
+        );
+      })
+    )
+  );
+}
+function ApprovalRulesDialog({ sessionId, rules, disabled = false, onClose, onUpdated }) {
+  const [autoReadonly, setAutoReadonly] = import_react25.default.useState(Boolean(rules?.autoApproveReadonly));
+  const [whitelist, setWhitelist] = import_react25.default.useState(Array.isArray(rules?.commandWhitelist) ? rules.commandWhitelist : []);
+  const [draft, setDraft] = import_react25.default.useState("");
+  const [saving, setSaving] = import_react25.default.useState(false);
+  const [err, setErr] = import_react25.default.useState("");
+  async function save(patch) {
+    setSaving(true);
+    setErr("");
+    try {
+      const res = await request("/runs/approval-rules", {
+        method: "POST",
+        body: JSON.stringify({ sessionId, ...patch })
+      });
+      if (res?.approvalRules) {
+        setAutoReadonly(Boolean(res.approvalRules.autoApproveReadonly));
+        setWhitelist(Array.isArray(res.approvalRules.commandWhitelist) ? res.approvalRules.commandWhitelist : []);
+      }
+      onUpdated?.();
+    } catch (error) {
+      setErr(error?.message || "\u4FDD\u5B58\u5BA1\u6279\u7B56\u7565\u5931\u8D25");
+    } finally {
+      setSaving(false);
+    }
+  }
+  return h(
+    InspectorDialog,
+    { title: "\u{1F6E1}\uFE0F \u5BA1\u6279\u7B56\u7565\u4E0E\u547D\u4EE4\u767D\u540D\u5355", onClose },
+    h(
+      "div",
+      { className: "concerto-drawer-body", style: { display: "flex", flexDirection: "column", gap: 10 }, "data-concerto-approval-rules": "true" },
+      h(
+        "label",
+        { className: "concerto-set-check" },
+        h("input", {
+          type: "checkbox",
+          checked: autoReadonly,
+          disabled: disabled || saving,
+          onChange: (e) => save({ autoApproveReadonly: e.target.checked })
+        }),
+        h("span", null, "\u5B89\u5168\u53EA\u8BFB\u547D\u4EE4\u81EA\u52A8\u653E\u884C\uFF08\u81EA\u52A8\u6279\u51C6 git status/diff/log\u3001ls/rg/find\u3001npm test/pytest/tsc \u7B49\u53EA\u8BFB\u6216\u6D4B\u8BD5\u547D\u4EE4\uFF0C\u62E6\u622A\u542B\u7BA1\u9053/\u91CD\u5B9A\u5411/\u5220\u9664\u7684\u5371\u9669\u547D\u4EE4\uFF09")
+      ),
+      h(
+        "div",
+        { style: { display: "flex", flexDirection: "column", gap: 6 } },
+        h("strong", { style: { fontSize: "var(--cc-fs-meta)" } }, `\u672C\u6B21\u8FD0\u884C\u547D\u4EE4\u767D\u540D\u5355\uFF08${whitelist.length}\uFF09`),
+        h(
+          "form",
+          {
+            style: { display: "flex", gap: 6 },
+            onSubmit: (e) => {
+              e.preventDefault();
+              if (!draft.trim()) return;
+              const prefix = draft.trim();
+              setDraft("");
+              save({ addPrefix: prefix });
+            }
+          },
+          h("input", {
+            className: "concerto-input concerto-id",
+            style: { flex: 1 },
+            disabled: disabled || saving,
+            value: draft,
+            placeholder: "\u8F93\u5165\u547D\u4EE4\u524D\u7F00\uFF0C\u4F8B\u5982 npm run lint / cargo check",
+            onChange: (e) => setDraft(e.target.value)
+          }),
+          h("button", { type: "submit", className: "concerto-btn concerto-btn--primary", disabled: disabled || saving || !draft.trim() }, "\u6DFB\u52A0")
+        ),
+        whitelist.length === 0 ? h("p", { className: "concerto-quiet" }, "\u6682\u65E0\u81EA\u5B9A\u4E49\u767D\u540D\u5355\u524D\u7F00\u3002\u4E5F\u53EF\u5728\u5BA1\u6279\u5F39\u7A97\u70B9\u51FB\u300C\u59CB\u7EC8\u5141\u8BB8\u300D\u4E00\u952E\u6DFB\u52A0\u3002") : h(
+          "div",
+          { style: { display: "flex", flexWrap: "wrap", gap: 6 } },
+          whitelist.map((prefix) => h(
+            "span",
+            { key: prefix, className: "concerto-chip concerto-id", style: { display: "inline-flex", alignItems: "center", gap: 4 } },
+            prefix,
+            h("button", {
+              type: "button",
+              className: "concerto-link",
+              disabled: disabled || saving,
+              "aria-label": `\u79FB\u9664\u767D\u540D\u5355 ${prefix}`,
+              onClick: () => save({ removePrefix: prefix })
+            }, "\xD7")
+          ))
+        )
+      ),
+      err && h("p", { role: "alert", className: "concerto-field-error" }, err)
+    )
+  );
+}
+function WorktreeCloseoutPanel({ sessionId, worktreeCount, disabled = false, onMerged, onRequestResolve }) {
+  const [inspectData, setInspectData] = import_react25.default.useState(null);
+  const [loading, setLoading] = import_react25.default.useState(false);
+  const [merging, setMerging] = import_react25.default.useState(false);
+  const [mergeResult, setMergeResult] = import_react25.default.useState(null);
+  const [resolveNotice, setResolveNotice] = import_react25.default.useState("");
+  const [err, setErr] = import_react25.default.useState("");
+  const runInspect = import_react25.default.useCallback(async () => {
+    setLoading(true);
+    setErr("");
+    try {
+      const res = await request(`/worktree/batch-inspect?sessionId=${encodeURIComponent(sessionId)}`);
+      setInspectData(res);
+    } catch (error) {
+      setErr(error?.message || "\u9884\u68C0 Worktree \u5931\u8D25");
+    } finally {
+      setLoading(false);
+    }
+  }, [sessionId]);
+  import_react25.default.useEffect(() => {
+    runInspect();
+  }, [runInspect, worktreeCount]);
+  async function runBatchMerge(verifyAfterMerge = false) {
+    setMerging(true);
+    setErr("");
+    setMergeResult(null);
+    try {
+      const res = await request("/worktree/batch-merge", {
+        method: "POST",
+        body: JSON.stringify({ sessionId, cleanupAfterMerge: true, verifyAfterMerge })
+      });
+      setMergeResult(res);
+      await runInspect();
+      onMerged?.();
+    } catch (error) {
+      setErr(error?.message || "\u6279\u91CF\u5408\u5E76\u5931\u8D25");
+    } finally {
+      setMerging(false);
+    }
+  }
+  if (!inspectData || inspectData.mergeableCount === 0) return null;
+  return h(
+    "section",
+    {
+      className: "concerto-acc-box",
+      "data-concerto-worktree-closeout": "true",
+      style: { display: "flex", flexDirection: "column", gap: 8, marginBottom: 10 }
+    },
+    h(
+      "div",
+      { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" } },
+      h("strong", { style: { fontSize: "var(--cc-fs-meta)" } }, `\u{1F33F} Worktree \u7EDF\u4E00\u6536\u53E3\u9762\u677F\uFF08${inspectData.mergeableCount} \u4E2A\u5F85\u5408\u5E76\u5206\u652F\uFF09`),
+      h(
+        "div",
+        { style: { display: "flex", gap: 6, flexWrap: "wrap" } },
+        h("button", { type: "button", className: "concerto-btn", disabled: loading || merging, onClick: runInspect }, loading ? "\u9884\u68C0\u4E2D\u2026" : "\u91CD\u65B0\u9884\u68C0"),
+        inspectData.verificationCommand && h("button", {
+          type: "button",
+          className: "concerto-btn",
+          disabled: disabled || merging,
+          title: `\u5408\u5E76\u540E\u7ACB\u5373\u5728\u4E3B\u4ED3\u5E93\u8FD0\u884C\u9A8C\u8BC1\u547D\u4EE4\uFF1A${inspectData.verificationCommand}`,
+          onClick: () => runBatchMerge(true)
+        }, merging ? "\u5408\u5E76\u9A8C\u8BC1\u4E2D\u2026" : "\u{1F9EA} \u5408\u5E76\u5E76\u8DD1\u9A8C\u8BC1"),
+        h(
+          "button",
+          { type: "button", className: "concerto-btn concerto-btn--primary", disabled: disabled || merging, onClick: () => runBatchMerge(false) },
+          merging ? "\u5408\u5E76\u4E2D\u2026" : "\u{1F680} \u4E00\u952E\u6279\u91CF\u5408\u5E76\u5E76\u6E05\u7406"
+        )
+      )
+    ),
+    inspectData.overlaps?.length > 0 && h("div", {
+      role: "status",
+      style: { fontSize: "var(--cc-fs-caption)", color: "var(--cc-state-attention)" }
+    }, `\u26A0\uFE0F \u68C0\u6D4B\u5230 ${inspectData.overlaps.length} \u4E2A\u4EA4\u53C9\u4FEE\u6539\u6587\u4EF6\uFF1A${inspectData.overlaps.map((o) => `${o.file} (${o.taskIds.join(" / ")})`).join("\u3001")}\uFF0C\u6279\u91CF\u5408\u5E76\u9047\u51B2\u7A81\u65F6\u4F1A\u81EA\u52A8\u4E2D\u6B62\u4FDD\u62A4\u4E3B\u5206\u652F\u3002`),
+    h(
+      "div",
+      { style: { display: "flex", flexDirection: "column", gap: 4 } },
+      inspectData.items.filter((i) => i.exists).map((item) => h(
+        "div",
+        {
+          key: item.taskId,
+          style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, fontSize: "var(--cc-fs-caption)", padding: "4px 8px", borderRadius: "var(--cc-radius-ctrl)", background: "var(--cc-card-nested-bg)" }
+        },
+        h(
+          "span",
+          null,
+          h("strong", null, item.taskId),
+          " ",
+          item.title,
+          " ",
+          h("code", null, item.branch || ""),
+          item.stackedFromTaskId && h("span", { className: "concerto-tag", style: { marginLeft: 6 } }, `\u57FA\u4E8E ${item.stackedFromTaskId} \u53E0\u5206\u652F`)
+        ),
+        h(
+          "span",
+          { style: { color: item.conflictRisk === "overlap" ? "var(--cc-state-attention)" : "var(--cc-state-done)" } },
+          item.conflictRisk === "overlap" ? `\u26A0\uFE0F ${item.fileCount} \u6587\u4EF6\uFF08\u6709\u4EA4\u53C9\uFF09` : `\u2713 ${item.fileCount} \u6587\u4EF6\u53EF\u5408\u5E76`
+        )
+      ))
+    ),
+    mergeResult && h(
+      "div",
+      { role: "status", className: "concerto-quiet", style: { display: "flex", flexDirection: "column", gap: 4 } },
+      h("span", null, mergeResult.ok ? `\u2705 \u5DF2\u6210\u529F\u5408\u5E76${mergeResult.verification ? "\u5E76\u901A\u8FC7\u9A8C\u8BC1\u95E8\u7981" : "\u5E76\u6E05\u7406"} ${mergeResult.mergedCount} \u4E2A Worktree \u5206\u652F\u3002` : mergeResult.verification && !mergeResult.verification.ok ? `\u26A0\uFE0F \u5DF2\u5408\u5E76 ${mergeResult.mergedCount} \u4E2A\u5206\u652F\uFF0C\u4F46\u9A8C\u8BC1\u95E8\u7981\u672A\u901A\u8FC7\uFF08${mergeResult.verification.command}\uFF0Cexit ${mergeResult.verification.exitCode}\uFF0C\u4FDD\u7559 Worktree \u4F9B\u6392\u67E5\uFF09\u3002` : `\u5DF2\u5408\u5E76 ${mergeResult.mergedCount} \u4E2A\uFF0C\u5728 ${mergeResult.failedTaskId} \u5904\u505C\u6B62\uFF1A${mergeResult.results?.at(-1)?.detail || "\u5B58\u5728\u51B2\u7A81"}`),
+      mergeResult.verification?.output && h(
+        "details",
+        null,
+        h("summary", { style: { cursor: "pointer" } }, "\u67E5\u770B\u9A8C\u8BC1\u8F93\u51FA"),
+        h("pre", { className: "concerto-live-now-log concerto-live-now-log--expanded" }, mergeResult.verification.output)
+      ),
+      !mergeResult.ok && onRequestResolve && h(
+        "div",
+        { style: { display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginTop: 4 } },
+        h("button", {
+          type: "button",
+          className: "concerto-btn",
+          disabled: disabled || merging,
+          onClick: async () => {
+            setResolveNotice("");
+            try {
+              await onRequestResolve(mergeResult, inspectData);
+              setResolveNotice("\u5DF2\u628A\u51B2\u7A81/\u62A5\u9519\u8BE6\u60C5\u53D1\u9001\u7ED9\u6307\u6325\u8005\u5B89\u6392\u6210\u5458\u4FEE\u590D");
+            } catch (error) {
+              setErr(error?.message || "\u53D1\u9001\u5931\u8D25");
+            }
+          }
+        }, mergeResult.failedTaskId ? `\u{1F504} \u6D3E\u7ED9\u56E2\u961F\u89E3\u51B3 ${mergeResult.failedTaskId} \u5408\u5E76\u51B2\u7A81` : "\u{1F504} \u6D3E\u7ED9\u56E2\u961F\u4FEE\u590D\u9A8C\u8BC1\u5931\u8D25"),
+        resolveNotice && h("span", { className: "concerto-quiet" }, resolveNotice)
+      )
+    ),
+    err && h("p", { role: "alert", className: "concerto-field-error" }, err)
+  );
+}
+function CommandPaletteDialog({
+  tasks = [],
+  members = [],
+  viewObjects = [],
+  dispatchPaused = false,
+  notifyPrefs = { sound: false, desktop: false },
+  canAct = false,
+  onClose,
+  onChangeTab,
+  onJumpTask,
+  onOpenMember,
+  onJumpObject,
+  onOpenMemory,
+  onOpenApprovalRules,
+  onOpenReport,
+  onTogglePause,
+  onToggleSound,
+  onToggleDesktop,
+  onRefresh,
+  onSuggest
+}) {
+  const [query, setQuery] = import_react25.default.useState("");
+  const [activeIdx, setActiveIdx] = import_react25.default.useState(0);
+  const inputRef = import_react25.default.useRef(null);
+  import_react25.default.useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+  const items = import_react25.default.useMemo(() => {
+    const q2 = query.trim().toLowerCase();
+    const all = [
+      { id: "act-overview", label: "\u5207\u6362\u5230 \u6982\u89C8\u9875\u7B7E", hint: "\u5BFC\u822A", run: () => onChangeTab("overview") },
+      { id: "act-tasks", label: "\u5207\u6362\u5230 \u4EFB\u52A1\u770B\u677F", hint: "\u5BFC\u822A", run: () => onChangeTab("tasks") },
+      { id: "act-artifacts", label: "\u5207\u6362\u5230 \u6210\u679C\u4EA7\u7269\u9875\u7B7E", hint: "\u5BFC\u822A", run: () => onChangeTab("artifacts") },
+      { id: "act-memory", label: "\u{1F9E0} \u6253\u5F00\u56E2\u961F\u8BB0\u5FC6\u4E0E\u7ECF\u9A8C\u5E93", hint: "\u8BB0\u5FC6", run: onOpenMemory },
+      { id: "act-approval", label: "\u{1F6E1}\uFE0F \u6253\u5F00\u5BA1\u6279\u7B56\u7565\u4E0E\u767D\u540D\u5355", hint: "\u5B89\u5168", run: onOpenApprovalRules },
+      { id: "act-report", label: "\u{1F4CB} \u5BFC\u51FA\u7ED3\u9879\u4EA4\u4ED8\u590D\u76D8\u5355", hint: "\u62A5\u544A", run: onOpenReport },
+      ...canAct ? [{ id: "act-pause", label: dispatchPaused ? "\u25B6 \u6062\u590D\u4EFB\u52A1\u6D3E\u53D1" : "\u23F8 \u6682\u505C\u4EFB\u52A1\u6D3E\u53D1", hint: "\u63A7\u5236", run: onTogglePause }] : [],
+      { id: "act-sound", label: notifyPrefs.sound ? "\u{1F515} \u5173\u95ED\u4E50\u56E2\u63D0\u793A\u97F3" : "\u{1F514} \u5F00\u542F\u4E50\u56E2\u63D0\u793A\u97F3", hint: "\u901A\u77E5", run: () => {
+        onToggleSound();
+        onClose();
+      } },
+      { id: "act-desktop", label: notifyPrefs.desktop ? "\u{1F5A5} \u5173\u95ED\u684C\u9762\u7CFB\u7EDF\u901A\u77E5" : "\u{1F5A5} \u5F00\u542F\u684C\u9762\u7CFB\u7EDF\u901A\u77E5", hint: "\u901A\u77E5", run: () => {
+        onToggleDesktop();
+        onClose();
+      } },
+      { id: "act-refresh", label: "\u27F3 \u5237\u65B0\u56E2\u961F\u5FEB\u7167", hint: "\u64CD\u4F5C", run: onRefresh },
+      ...members.map((m) => ({
+        id: `mem-${m.id}`,
+        label: `\u67E5\u770B\u6210\u5458 ${m.name || m.id} (${m.roleKind})`,
+        hint: "\u6210\u5458",
+        run: () => onOpenMember(m.id)
+      })),
+      ...tasks.map((t) => ({
+        id: `task-${t.taskId}`,
+        label: `${t.taskId} \xB7 ${t.title}`,
+        hint: STATE_META[t.viewState || t.state]?.label || t.state,
+        run: () => onJumpTask(t.taskId)
+      })),
+      ...viewObjects.map((o) => ({
+        id: `obj-${o.id}`,
+        label: `${o.title || o.id} (${o.type}:${o.id})`,
+        hint: "\u4EA7\u7269",
+        run: () => onJumpObject(o)
+      }))
+    ];
+    const filtered = q2 ? all.filter((item) => item.label.toLowerCase().includes(q2) || item.hint.toLowerCase().includes(q2)) : all.slice(0, 14);
+    if (q2 && canAct) {
+      filtered.push({
+        id: "act-suggest",
+        label: `\u{1F4AC} \u4F5C\u4E3A\u5EFA\u8BAE\u53D1\u7ED9\u6307\u6325\u8005\uFF1A\u300C${query.trim()}\u300D`,
+        hint: "\u63D2\u8BDD",
+        run: () => onSuggest(query.trim())
+      });
+    }
+    return filtered;
+  }, [query, tasks, members, viewObjects, dispatchPaused, notifyPrefs, canAct]);
+  import_react25.default.useEffect(() => {
+    setActiveIdx(0);
+  }, [query]);
+  const onKeyDown = (e) => {
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      setActiveIdx((i) => Math.min(items.length - 1, i + 1));
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      setActiveIdx((i) => Math.max(0, i - 1));
+    } else if (e.key === "Enter" && items[activeIdx]) {
+      e.preventDefault();
+      items[activeIdx].run();
+    }
+  };
+  return h(
+    InspectorDialog,
+    { title: "\u2318K Concerto \u547D\u4EE4\u9762\u677F", onClose },
+    h(
+      "div",
+      { className: "concerto-drawer-body", style: { display: "flex", flexDirection: "column", gap: 10 }, "data-concerto-command-palette": "true", onKeyDown },
+      h("input", {
+        ref: inputRef,
+        className: "concerto-input",
+        value: query,
+        placeholder: "\u8F93\u5165\u4EFB\u52A1\u3001\u6210\u5458\u3001\u4EA7\u7269\u540D\uFF0C\u6216\u76F4\u63A5\u8F93\u5165\u5EFA\u8BAE\u56DE\u8F66\u53D1\u7ED9\u6307\u6325\u8005\u2026",
+        onChange: (e) => setQuery(e.target.value)
+      }),
+      h(
+        "div",
+        { className: "concerto-palette-list", role: "listbox" },
+        items.length === 0 ? h("p", { className: "concerto-quiet" }, "\u65E0\u5339\u914D\u547D\u4EE4") : items.map((item, idx) => h(
+          "button",
+          {
+            key: item.id,
+            type: "button",
+            role: "option",
+            "aria-selected": idx === activeIdx,
+            "data-active": idx === activeIdx ? "true" : void 0,
+            className: "concerto-palette-item",
+            onMouseEnter: () => setActiveIdx(idx),
+            onClick: () => item.run()
+          },
+          h("span", null, item.label),
+          h("span", { className: "concerto-tag" }, item.hint)
+        ))
+      )
+    )
   );
 }
 
@@ -12821,24 +16497,6 @@ var ARTIFACT_TYPE_OPTIONS = [
   { value: "html", label: "HTML \u5361\u7247" }
 ];
 var BENTO_SPAN = { s: 4, m: 6, l: 12 };
-var HERO_COMPACT_ENTER_TOP = 96;
-var HERO_COMPACT_EXIT_TOP = 32;
-var HERO_COMPACT_MIN_HEADROOM = 16;
-var HERO_COMPACT_FALLBACK_HEIGHT = 60;
-function computeNextHeroCompact({ currentCompact, scrollTop, scrollHeight, clientHeight, expandedHeight, compactHeight }) {
-  if (currentCompact) {
-    return scrollTop > HERO_COMPACT_EXIT_TOP;
-  }
-  if (scrollTop <= HERO_COMPACT_ENTER_TOP) return false;
-  if (clientHeight > 0 && scrollHeight > clientHeight && expandedHeight > 0) {
-    const shrinkDelta = Math.max(0, expandedHeight - (compactHeight || HERO_COMPACT_FALLBACK_HEIGHT));
-    const postCollapseMaxScroll = scrollHeight - clientHeight - shrinkDelta;
-    if (postCollapseMaxScroll < HERO_COMPACT_EXIT_TOP + HERO_COMPACT_MIN_HEADROOM) {
-      return false;
-    }
-  }
-  return true;
-}
 function balanceBentoSpans(sizes, preserveSize = []) {
   const spans = sizes.map((s) => BENTO_SPAN[s] || 6);
   let rowUsed = 0;
@@ -13035,7 +16693,7 @@ function parseCommanderBriefing(summary, stats, attentionItems, dispatchPaused) 
     if (stats.review > 0) nextStep = `\u4F18\u5148\u9A8C\u6536 ${stats.review} \u9879\u5DF2\u63D0\u4EA4\u7ED3\u679C\u7684\u4EFB\u52A1\u3002`;
     else if (stats.pending > 0) nextStep = dispatchPaused ? `\u6062\u590D\u6D3E\u53D1\u540E\u7EE7\u7EED\u5904\u7406 ${stats.pending} \u9879\u5F85\u6D3E\u53D1\u4EFB\u52A1\u3002` : `\u6D3E\u53D1\u6216\u7EE7\u7EED\u63A8\u8FDB ${stats.pending} \u9879\u5F85\u6D3E\u53D1\u4EFB\u52A1\u3002`;
     else if (stats.run > 0) nextStep = "\u5173\u6CE8\u6267\u884C\u4E2D\u7684\u6210\u5458\u4EA7\u51FA\u5E76\u6309\u9700\u68C0\u9605\u4EA7\u7269\u3002";
-    else nextStep = stats.total === 0 ? "\u5728\u5E95\u90E8\u8F93\u5165\u6846\u4E0B\u8FBE\u5177\u4F53\u76EE\u6807\u3002" : "\u5168\u90E8\u4EFB\u52A1\u5DF2\u6536\u53E3\uFF0C\u53EF\u5F52\u6863\u6216\u5F00\u542F\u4E0B\u4E00\u9636\u6BB5\u3002";
+    else nextStep = stats.total === 0 ? "\u70B9\u300C\u{1F4AC} \u63D2\u8BDD\u300D\u5411\u6307\u6325\u8005\u4E0B\u8FBE\u5177\u4F53\u76EE\u6807\u3002" : "\u5168\u90E8\u4EFB\u52A1\u5DF2\u6536\u53E3\uFF0C\u53EF\u5F52\u6863\u6216\u5F00\u542F\u4E0B\u4E00\u9636\u6BB5\u3002";
   }
   return { progress, issues, nextStep, extraText: extraLines.join("\n").trim() };
 }
@@ -13063,45 +16721,45 @@ function ConcertoTeamView({ sessionId, openView }) {
   useTeamCss();
   const { info, error, refresh } = useTeamSession(sessionId);
   const snapshot = info?.snapshot;
-  const initialView = import_react21.default.useMemo(() => readSessionViewState(sessionId), [sessionId]);
-  const containerRef = import_react21.default.useRef(null);
-  const taskRefs = import_react21.default.useRef(/* @__PURE__ */ new Map());
-  const taskCardRefs = import_react21.default.useRef(/* @__PURE__ */ new Map());
-  const boardColumnRefs = import_react21.default.useRef(/* @__PURE__ */ new Map());
-  const boardScrollRef = import_react21.default.useRef(null);
-  const restoredScrollRef = import_react21.default.useRef(false);
-  const compactRef = import_react21.default.useRef(false);
-  const expandedHeroHeightRef = import_react21.default.useRef(0);
-  const compactHeroHeightRef = import_react21.default.useRef(0);
-  const lastCommand = import_react21.default.useRef(null);
-  const tabsId = import_react21.default.useId();
-  const pinRequestRef = import_react21.default.useRef(null);
-  const [drawerState, setDrawerState] = import_react21.default.useState({ memberId: "", tab: "messages", returnTaskId: "" });
-  const [inspectorStack, setInspectorStack] = import_react21.default.useState([]);
-  const [activeTab, setActiveTab] = import_react21.default.useState(initialView.activeTab || "overview");
-  const [selectedTaskId, setSelectedTaskId] = import_react21.default.useState(initialView.selectedTaskId || "");
-  const [inspectorWide, setInspectorWide] = import_react21.default.useState(false);
-  const [artifactFilters, setArtifactFilters] = import_react21.default.useState(initialView.artifactFilters || { taskId: "all", memberId: "all", type: "all" });
-  const [savedFilterBeforeJump, setSavedFilterBeforeJump] = import_react21.default.useState(null);
-  const [jumpOrigin, setJumpOrigin] = import_react21.default.useState(null);
-  const [compact, setCompact] = import_react21.default.useState(false);
-  const [attentionOpen, setAttentionOpen] = import_react21.default.useState(false);
-  const [activeBoardColumn, setActiveBoardColumn] = import_react21.default.useState("pending");
-  const [optimisticUserPins, setOptimisticUserPins] = import_react21.default.useState(null);
-  const [pinningRef, setPinningRef] = import_react21.default.useState("");
-  const [pinFailure, setPinFailure] = import_react21.default.useState(null);
-  const [highlightTaskId, setHighlightTaskId] = import_react21.default.useState("");
-  const [highlightObjectId, setHighlightObjectId] = import_react21.default.useState("");
-  const [pinnedPreview, setPinnedPreview] = import_react21.default.useState(null);
-  const [filePreview, setFilePreview] = import_react21.default.useState(null);
-  const [reportModal, setReportModal] = import_react21.default.useState(null);
-  const [memoryOpen, setMemoryOpen] = import_react21.default.useState(false);
-  const [approvalRulesOpen, setApprovalRulesOpen] = import_react21.default.useState(false);
-  const [paletteOpen, setPaletteOpen] = import_react21.default.useState(false);
-  const [notifyPrefs, setNotifyPrefs] = import_react21.default.useState(() => readNotifyPrefs());
-  const [draggingTaskId, setDraggingTaskId] = import_react21.default.useState("");
-  const [dropOverTaskId, setDropOverTaskId] = import_react21.default.useState("");
-  const [pendingOrder, setPendingOrder] = import_react21.default.useState(() => {
+  const initialView = import_react26.default.useMemo(() => readSessionViewState(sessionId), [sessionId]);
+  const containerRef = import_react26.default.useRef(null);
+  const taskRefs = import_react26.default.useRef(/* @__PURE__ */ new Map());
+  const taskCardRefs = import_react26.default.useRef(/* @__PURE__ */ new Map());
+  const boardColumnRefs = import_react26.default.useRef(/* @__PURE__ */ new Map());
+  const boardScrollRef = import_react26.default.useRef(null);
+  const restoredScrollRef = import_react26.default.useRef(false);
+  const lastCommand = import_react26.default.useRef(null);
+  const tabsId = import_react26.default.useId();
+  const pinRequestRef = import_react26.default.useRef(null);
+  const [drawerState, setDrawerState] = import_react26.default.useState({ memberId: "", tab: "messages", returnTaskId: "" });
+  const [inspectorStack, setInspectorStack] = import_react26.default.useState([]);
+  const [activeTab, setActiveTab] = import_react26.default.useState(initialView.activeTab || "overview");
+  const [selectedTaskId, setSelectedTaskId] = import_react26.default.useState(initialView.selectedTaskId || "");
+  const [mapSelectedTaskId, setMapSelectedTaskId] = import_react26.default.useState("");
+  const [inspectorWide, setInspectorWide] = import_react26.default.useState(false);
+  const [artifactFilters, setArtifactFilters] = import_react26.default.useState(initialView.artifactFilters || { taskId: "all", memberId: "all", type: "all" });
+  const [savedFilterBeforeJump, setSavedFilterBeforeJump] = import_react26.default.useState(null);
+  const [jumpOrigin, setJumpOrigin] = import_react26.default.useState(null);
+  const [attentionOpen, setAttentionOpen] = import_react26.default.useState(false);
+  const [activeBoardColumn, setActiveBoardColumn] = import_react26.default.useState("pending");
+  const [optimisticUserPins, setOptimisticUserPins] = import_react26.default.useState(null);
+  const [pinningRef, setPinningRef] = import_react26.default.useState("");
+  const [pinFailure, setPinFailure] = import_react26.default.useState(null);
+  const [highlightTaskId, setHighlightTaskId] = import_react26.default.useState("");
+  const [highlightObjectId, setHighlightObjectId] = import_react26.default.useState("");
+  const [pinnedPreview, setPinnedPreview] = import_react26.default.useState(null);
+  const [filePreview, setFilePreview] = import_react26.default.useState(null);
+  const [reportModal, setReportModal] = import_react26.default.useState(null);
+  const [memoryOpen, setMemoryOpen] = import_react26.default.useState(false);
+  const [approvalRulesOpen, setApprovalRulesOpen] = import_react26.default.useState(false);
+  const [paletteOpen, setPaletteOpen] = import_react26.default.useState(false);
+  const [quickAsk, setQuickAsk] = import_react26.default.useState(null);
+  const [uiNotice, setUiNotice] = import_react26.default.useState("");
+  const uiNoticeTimerRef = import_react26.default.useRef(null);
+  const [notifyPrefs, setNotifyPrefs] = import_react26.default.useState(() => readNotifyPrefs());
+  const [draggingTaskId, setDraggingTaskId] = import_react26.default.useState("");
+  const [dropOverTaskId, setDropOverTaskId] = import_react26.default.useState("");
+  const [pendingOrder, setPendingOrder] = import_react26.default.useState(() => {
     try {
       const raw = typeof localStorage !== "undefined" ? localStorage.getItem(`concerto:pending-order:${sessionId}`) : "";
       const arr = raw ? JSON.parse(raw) : [];
@@ -13110,27 +16768,87 @@ function ConcertoTeamView({ sessionId, openView }) {
       return [];
     }
   });
-  const prevPendingIdsRef = import_react21.default.useRef(null);
-  const prevGoalDoneRef = import_react21.default.useRef(null);
-  import_react21.default.useEffect(() => {
+  const prevPendingIdsRef = import_react26.default.useRef(null);
+  const prevGoalDoneRef = import_react26.default.useRef(null);
+  const quickAskSeqRef = import_react26.default.useRef(0);
+  const selectionRosterRef = import_react26.default.useRef({ tasks: [], members: [], executions: [] });
+  const showUiNotice = import_react26.default.useCallback((text) => {
+    if (!text) return;
+    if (uiNoticeTimerRef.current) clearTimeout(uiNoticeTimerRef.current);
+    setUiNotice(text);
+    uiNoticeTimerRef.current = setTimeout(() => {
+      uiNoticeTimerRef.current = null;
+      setUiNotice("");
+    }, 3e3);
+  }, []);
+  import_react26.default.useEffect(() => () => {
+    if (uiNoticeTimerRef.current) clearTimeout(uiNoticeTimerRef.current);
+  }, []);
+  const openQuickAsk = import_react26.default.useCallback((context = {}) => {
+    quickAskSeqRef.current += 1;
+    setQuickAsk({ context: context && typeof context === "object" ? context : {}, seq: quickAskSeqRef.current });
+  }, []);
+  const closeQuickAsk = import_react26.default.useCallback(() => setQuickAsk(null), []);
+  const findActiveExec = import_react26.default.useCallback((taskId, roster2 = selectionRosterRef.current) => {
+    const ACTIVE = ["running", "waiting_input", "waiting_approval"];
+    if (!taskId) return null;
+    return [...roster2.executions || []].reverse().find((item) => item.taskId === taskId && ACTIVE.includes(item.state)) || null;
+  }, []);
+  const openTaskQuickAsk = import_react26.default.useCallback((task, extra = {}) => {
+    const exec = extra.activeExecution || findActiveExec(task?.taskId);
+    openQuickAsk({
+      taskId: task?.taskId || extra.taskId || "",
+      taskTitle: task?.title || "",
+      memberId: task?.memberId || exec?.memberId || "",
+      executionId: exec?.executionId || extra.executionId || "",
+      sourceLabel: extra.sourceLabel || "\u4EFB\u52A1\u5361\u7247",
+      ...exec ? { activeExecution: { executionId: exec.executionId, memberId: exec.memberId || "", taskId: task?.taskId || "", state: exec.state || "" }, targetMode: "member" } : {},
+      ...extra
+    });
+  }, [findActiveExec, openQuickAsk]);
+  const askSelection = import_react26.default.useCallback((selection) => {
+    const roster2 = selectionRosterRef.current;
+    const exec = selection?.executionId ? roster2.executions.find((e) => e.executionId === selection.executionId) || null : null;
+    const taskId = selection?.taskId || exec?.taskId || "";
+    const task = taskId ? roster2.tasks.find((t) => t.taskId === taskId) || null : null;
+    openQuickAsk({
+      taskId,
+      taskTitle: task?.title || "",
+      memberId: task?.memberId || exec?.memberId || "",
+      executionId: selection?.executionId || "",
+      quote: selection?.text || "",
+      sourceLabel: "\u5212\u9009\u5F15\u7528",
+      ...exec ? { activeExecution: { executionId: exec.executionId, memberId: exec.memberId || "", taskId: exec.taskId || taskId, state: exec.state || "" }, targetMode: "member" } : {}
+    });
+  }, [openQuickAsk]);
+  const selectionAsk = useSelectionAsk({ onAsk: askSelection });
+  import_react26.default.useEffect(() => {
     if (typeof window === "undefined") return void 0;
     const onKeyDown = (e) => {
       if ((e.ctrlKey || e.metaKey) && String(e.key || "").toLowerCase() === "k") {
         e.preventDefault();
         setPaletteOpen((v) => !v);
+        return;
+      }
+      if (e.key === "/" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const target = e.target;
+        const tag = String(target?.tagName || "").toLowerCase();
+        if (tag === "input" || tag === "textarea" || tag === "select" || target?.isContentEditable) return;
+        e.preventDefault();
+        openQuickAsk({});
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
-  const toggleSoundNotify = import_react21.default.useCallback(() => {
+  }, [openQuickAsk]);
+  const toggleSoundNotify = import_react26.default.useCallback(() => {
     setNotifyPrefs((prev) => {
       const next = writeNotifyPrefs({ ...prev, sound: !prev.sound });
       if (next.sound) playConcertoChime("complete");
       return next;
     });
   }, []);
-  const toggleDesktopNotify = import_react21.default.useCallback(async () => {
+  const toggleDesktopNotify = import_react26.default.useCallback(async () => {
     if (!notifyPrefs.desktop) {
       const perm = await requestDesktopNotificationPermission();
       if (perm !== "granted") {
@@ -13140,7 +16858,7 @@ function ConcertoTeamView({ sessionId, openView }) {
     }
     setNotifyPrefs((prev) => writeNotifyPrefs({ ...prev, desktop: !prev.desktop }));
   }, [notifyPrefs.desktop]);
-  const reorderPendingTask = import_react21.default.useCallback((dragId, targetId, allPendingIds) => {
+  const reorderPendingTask = import_react26.default.useCallback((dragId, targetId, allPendingIds) => {
     if (!dragId || !targetId || dragId === targetId) return;
     const base = [.../* @__PURE__ */ new Set([...pendingOrder.filter((id) => allPendingIds.includes(id)), ...allPendingIds])];
     const fromIdx = base.indexOf(dragId);
@@ -13154,7 +16872,7 @@ function ConcertoTeamView({ sessionId, openView }) {
     } catch {
     }
   }, [pendingOrder, sessionId]);
-  import_react21.default.useEffect(() => {
+  import_react26.default.useEffect(() => {
     const snap = info?.snapshot;
     if (!snap) return;
     const curPending = pendingRequests(snap);
@@ -13185,7 +16903,7 @@ function ConcertoTeamView({ sessionId, openView }) {
       }
     }
   }, [info, notifyPrefs]);
-  const openCloseoutReport = import_react21.default.useCallback(async () => {
+  const openCloseoutReport = import_react26.default.useCallback(async () => {
     setReportModal({ loading: true, error: "", markdown: "", filename: "concerto-report.md", copied: false });
     try {
       const res = await request(`/runs/report?sessionId=${encodeURIComponent(sessionId)}`);
@@ -13201,38 +16919,35 @@ function ConcertoTeamView({ sessionId, openView }) {
       setReportModal({ loading: false, error: error2?.message || "\u751F\u6210\u7ED3\u9879\u4EA4\u4ED8\u5355\u5931\u8D25", markdown: "", filename: "concerto-report.md", copied: false });
     }
   }, [sessionId]);
-  const [busy, setBusy] = import_react21.default.useState(false);
-  const [actionError, setActionError] = import_react21.default.useState("");
-  const [runLimitsOpen, setRunLimitsOpen] = import_react21.default.useState(false);
-  const [runLimitsError, setRunLimitsError] = import_react21.default.useState("");
+  const [busy, setBusy] = import_react26.default.useState(false);
+  const [actionError, setActionError] = import_react26.default.useState("");
+  const [runLimitsOpen, setRunLimitsOpen] = import_react26.default.useState(false);
+  const [runLimitsError, setRunLimitsError] = import_react26.default.useState("");
   const hostTheme = useHostTheme();
   const isLight = hostTheme.isLight;
   const effectiveTheme = hostTheme.colorScheme;
-  const snapshotViewObjectsRef = import_react21.default.useRef([]);
+  const snapshotViewObjectsRef = import_react26.default.useRef([]);
   snapshotViewObjectsRef.current = Array.isArray(snapshot?.viewObjects) ? snapshot.viewObjects : [];
-  const artifactFiltersRef = import_react21.default.useRef(artifactFilters);
+  const artifactFiltersRef = import_react26.default.useRef(artifactFilters);
   artifactFiltersRef.current = artifactFilters;
-  const activeTabRef = import_react21.default.useRef(activeTab);
+  const activeTabRef = import_react26.default.useRef(activeTab);
   activeTabRef.current = activeTab;
-  const selectedTaskIdRef = import_react21.default.useRef(selectedTaskId);
+  const selectedTaskIdRef = import_react26.default.useRef(selectedTaskId);
   selectedTaskIdRef.current = selectedTaskId;
-  const drawerStateRef = import_react21.default.useRef(drawerState);
+  const drawerStateRef = import_react26.default.useRef(drawerState);
   drawerStateRef.current = drawerState;
-  const inspectorStackRef = import_react21.default.useRef(inspectorStack);
+  const inspectorStackRef = import_react26.default.useRef(inspectorStack);
   inspectorStackRef.current = inspectorStack;
-  import_react21.default.useEffect(() => {
+  import_react26.default.useEffect(() => {
     const vs = readSessionViewState(sessionId);
     setDrawerState({ memberId: "", tab: "messages", returnTaskId: "" });
     setInspectorStack([]);
     setActiveTab(vs.activeTab || "overview");
     setSelectedTaskId(vs.selectedTaskId || "");
+    setMapSelectedTaskId("");
     setArtifactFilters(vs.artifactFilters || { taskId: "all", memberId: "all", type: "all" });
     setSavedFilterBeforeJump(null);
     setJumpOrigin(null);
-    compactRef.current = false;
-    expandedHeroHeightRef.current = 0;
-    compactHeroHeightRef.current = 0;
-    setCompact(false);
     setOptimisticUserPins(null);
     setPinningRef("");
     setPinFailure(null);
@@ -13241,17 +16956,22 @@ function ConcertoTeamView({ sessionId, openView }) {
     setHighlightObjectId("");
     setPinnedPreview(null);
     setActionError("");
+    setUiNotice("");
+    if (uiNoticeTimerRef.current) {
+      clearTimeout(uiNoticeTimerRef.current);
+      uiNoticeTimerRef.current = null;
+    }
     setRunLimitsOpen(false);
     setRunLimitsError("");
     restoredScrollRef.current = false;
     lastCommand.current = null;
   }, [sessionId]);
-  import_react21.default.useEffect(() => {
+  import_react26.default.useEffect(() => {
     if (optimisticUserPins && JSON.stringify(snapshot?.userPinnedRefs || []) === JSON.stringify(optimisticUserPins)) {
       setOptimisticUserPins(null);
     }
   }, [snapshot?.userPinnedRefs, optimisticUserPins]);
-  import_react21.default.useEffect(() => {
+  import_react26.default.useEffect(() => {
     const consumePending = () => {
       const pending2 = consumeMemberDrawerOpen(sessionId);
       if (pending2?.memberId) {
@@ -13263,50 +16983,23 @@ function ConcertoTeamView({ sessionId, openView }) {
       if (targetSessionId === sessionId) consumePending();
     });
   }, [sessionId]);
-  import_react21.default.useLayoutEffect(() => {
+  import_react26.default.useLayoutEffect(() => {
     if (restoredScrollRef.current || !snapshot || !containerRef.current) return;
     const el = containerRef.current;
     const savedTop = readSessionViewState(sessionId).scrollTop;
     if (typeof savedTop === "number" && savedTop > 0) {
-      const header = el.querySelector("header");
-      if (header && header.getAttribute("data-compact") !== "true") {
-        const headerHeight = header.getBoundingClientRect().height;
-        if (headerHeight > 0) expandedHeroHeightRef.current = headerHeight;
-      }
       el.scrollTop = savedTop;
-      const isCompact = computeNextHeroCompact({
-        currentCompact: false,
-        scrollTop: el.scrollTop,
-        scrollHeight: el.scrollHeight,
-        clientHeight: el.clientHeight,
-        expandedHeight: expandedHeroHeightRef.current,
-        compactHeight: compactHeroHeightRef.current
-      });
-      compactRef.current = isCompact;
-      setCompact(isCompact);
     }
     restoredScrollRef.current = true;
   }, [sessionId, snapshot]);
-  import_react21.default.useLayoutEffect(() => {
+  import_react26.default.useLayoutEffect(() => {
     const root = containerRef.current;
     const header = root?.querySelector("header");
     if (!header) return;
     const update = () => {
       const headerHeight = header.getBoundingClientRect().height;
-      if (headerHeight > 0) {
-        if (header.getAttribute("data-compact") === "true") {
-          compactHeroHeightRef.current = headerHeight;
-        } else {
-          expandedHeroHeightRef.current = headerHeight;
-        }
-      }
-      root.style.setProperty("--cc-sticky-height", `${headerHeight + 16}px`);
+      root.style.setProperty("--cc-sticky-height", `${headerHeight + 12}px`);
       setInspectorWide(root.clientWidth >= 1100);
-      if (compactRef.current && root.scrollTop <= HERO_COMPACT_EXIT_TOP) {
-        compactRef.current = false;
-        setAttentionOpen(false);
-        setCompact(false);
-      }
     };
     update();
     const observer = new ResizeObserver(update);
@@ -13314,7 +17007,7 @@ function ConcertoTeamView({ sessionId, openView }) {
     observer.observe(root);
     return () => observer.disconnect();
   }, [sessionId, Boolean(snapshot)]);
-  import_react21.default.useEffect(() => {
+  import_react26.default.useEffect(() => {
     const root = boardScrollRef.current;
     if (activeTab !== "tasks" || !root || typeof IntersectionObserver === "undefined") return;
     const observer = new IntersectionObserver((entries) => {
@@ -13324,14 +17017,14 @@ function ConcertoTeamView({ sessionId, openView }) {
     for (const element of boardColumnRefs.current.values()) observer.observe(element);
     return () => observer.disconnect();
   }, [activeTab, snapshot?.tasks?.length, selectedTaskId, inspectorWide]);
-  const closeAttention = import_react21.default.useCallback(() => setAttentionOpen(false), []);
-  const changeTab = import_react21.default.useCallback((tab, keepJumpOrigin = false) => {
+  const closeAttention = import_react26.default.useCallback(() => setAttentionOpen(false), []);
+  const changeTab = import_react26.default.useCallback((tab, keepJumpOrigin = false) => {
     setAttentionOpen(false);
     if (!keepJumpOrigin) setJumpOrigin(null);
     setActiveTab(tab);
     writeSessionViewState(sessionId, { activeTab: tab });
   }, [sessionId]);
-  const updateFilters = import_react21.default.useCallback((patch) => {
+  const updateFilters = import_react26.default.useCallback((patch) => {
     setSavedFilterBeforeJump(null);
     setArtifactFilters((prev) => {
       const next = { ...prev, ...patch };
@@ -13339,14 +17032,14 @@ function ConcertoTeamView({ sessionId, openView }) {
       return next;
     });
   }, [sessionId]);
-  const restoreSavedFilters = import_react21.default.useCallback(() => {
+  const restoreSavedFilters = import_react26.default.useCallback(() => {
     if (!savedFilterBeforeJump?.filters) return;
     const prevFilters = { ...savedFilterBeforeJump.filters };
     setSavedFilterBeforeJump(null);
     setArtifactFilters(prevFilters);
     writeSessionViewState(sessionId, { artifactFilters: prevFilters });
   }, [sessionId, savedFilterBeforeJump]);
-  const goInspectorBack = import_react21.default.useCallback(() => {
+  const goInspectorBack = import_react26.default.useCallback(() => {
     const stack = [...inspectorStackRef.current];
     const previous = stack.pop();
     if (!previous) return false;
@@ -13368,7 +17061,7 @@ function ConcertoTeamView({ sessionId, openView }) {
     });
     return true;
   }, [sessionId]);
-  const openMemberDrawer = import_react21.default.useCallback((memberId, tab = "messages") => {
+  const openMemberDrawer = import_react26.default.useCallback((memberId, tab = "messages") => {
     if (!memberId) return;
     setAttentionOpen(false);
     const visibleTaskId = activeTabRef.current === "tasks" ? selectedTaskIdRef.current : "";
@@ -13386,14 +17079,15 @@ function ConcertoTeamView({ sessionId, openView }) {
     }
     setDrawerState({ memberId, tab, returnTaskId: "" });
   }, [sessionId]);
-  const closeMemberDrawer = import_react21.default.useCallback((restore = true) => {
+  const closeMemberDrawer = import_react26.default.useCallback((restore = true) => {
     if (restore && goInspectorBack()) return;
     setDrawerState({ memberId: "", tab: "messages", returnTaskId: "" });
     if (restore) setInspectorStack([]);
   }, [goInspectorBack]);
-  const closeTaskInspector = import_react21.default.useCallback(() => {
+  const closeTaskInspector = import_react26.default.useCallback(() => {
     const taskId = selectedTaskIdRef.current;
     setSelectedTaskId("");
+    setMapSelectedTaskId("");
     setInspectorStack([]);
     writeSessionViewState(sessionId, { selectedTaskId: "" });
     requestAnimationFrame(() => {
@@ -13401,7 +17095,7 @@ function ConcertoTeamView({ sessionId, openView }) {
       taskCardRefs.current.get(taskId)?.focus({ preventScroll: true });
     });
   }, [sessionId]);
-  const returnToJumpOrigin = import_react21.default.useCallback(() => {
+  const returnToJumpOrigin = import_react26.default.useCallback(() => {
     if (!jumpOrigin) return;
     const origin = jumpOrigin;
     setJumpOrigin(null);
@@ -13419,7 +17113,7 @@ function ConcertoTeamView({ sessionId, openView }) {
       openMemberDrawer(origin.memberId, "tasks");
     }
   }, [jumpOrigin, sessionId, openMemberDrawer, tabsId]);
-  const jumpToTask = import_react21.default.useCallback((taskId, origin = null) => {
+  const jumpToTask = import_react26.default.useCallback((taskId, origin = null) => {
     if (!taskId) return;
     setAttentionOpen(false);
     const curTab = activeTabRef.current;
@@ -13461,7 +17155,7 @@ function ConcertoTeamView({ sessionId, openView }) {
       setHighlightTaskId((cur) => cur === taskId ? "" : cur);
     }, 2400);
   }, [sessionId, closeTaskInspector]);
-  const jumpToStageObject = import_react21.default.useCallback((refOrObj, origin = null) => {
+  const jumpToStageObject = import_react26.default.useCallback((refOrObj, origin = null) => {
     setAttentionOpen(false);
     if (!refOrObj || !refOrObj.id) {
       changeTab("artifacts");
@@ -13583,27 +17277,7 @@ function ConcertoTeamView({ sessionId, openView }) {
     }
   }
   function handleContainerScroll(e) {
-    const el = e.currentTarget;
-    const top = el.scrollTop;
-    writeSessionViewState(sessionId, { scrollTop: top });
-    const header = el.querySelector("header");
-    if (header && header.getAttribute("data-compact") !== "true") {
-      const headerHeight = header.getBoundingClientRect().height;
-      if (headerHeight > 0) expandedHeroHeightRef.current = headerHeight;
-    }
-    const nextCompact = computeNextHeroCompact({
-      currentCompact: compactRef.current,
-      scrollTop: top,
-      scrollHeight: el.scrollHeight,
-      clientHeight: el.clientHeight,
-      expandedHeight: expandedHeroHeightRef.current,
-      compactHeight: compactHeroHeightRef.current
-    });
-    if (nextCompact !== compactRef.current) {
-      compactRef.current = nextCompact;
-      setAttentionOpen(false);
-      setCompact(nextCompact);
-    }
+    writeSessionViewState(sessionId, { scrollTop: e.currentTarget.scrollTop });
   }
   if (!info || !snapshot) {
     return h(
@@ -13646,18 +17320,19 @@ function ConcertoTeamView({ sessionId, openView }) {
       lastCommand.current = { signature, id: crypto.randomUUID() };
     }
     try {
-      await fetch("/concerto" + path, {
+      const body = await fetch("/concerto" + path, {
         method: "POST",
         headers: { "content-type": "application/json" },
         credentials: "same-origin",
         body: JSON.stringify({ ...input, sessionId, commandId: lastCommand.current.id })
       }).then(async (res) => {
         const text = await res.text();
-        const body = text === "" ? null : JSON.parse(text);
-        if (!res.ok) throw new Error(body?.detail || String(res.status));
-        return body;
+        const parsed = text === "" ? null : JSON.parse(text);
+        if (!res.ok) throw new Error(parsed?.detail || String(res.status));
+        return parsed;
       });
       lastCommand.current = null;
+      showUiNotice(describeAgentWakeNotice(body?.agentWake));
       refresh();
       return true;
     } catch (err) {
@@ -13680,6 +17355,7 @@ function ConcertoTeamView({ sessionId, openView }) {
   const members = roster(snapshot);
   const tasks = Array.isArray(snapshot.tasks) ? snapshot.tasks : [];
   const executions = Array.isArray(snapshot.executions) ? snapshot.executions : [];
+  selectionRosterRef.current = { tasks, members, executions };
   const events = Array.isArray(snapshot.events) ? snapshot.events : [];
   const viewObjects = Array.isArray(snapshot.viewObjects) ? snapshot.viewObjects : [];
   const requiredViews = Array.isArray(snapshot.requiredViews) ? snapshot.requiredViews : [];
@@ -13769,12 +17445,33 @@ function ConcertoTeamView({ sessionId, openView }) {
             className: "concerto-chip",
             onClick: () => openMemberDrawer(task.memberId, "tasks")
           }, task.memberId),
+          (() => {
+            const latestSteer = Array.isArray(task.steers) && task.steers.length > 0 ? task.steers[task.steers.length - 1] : null;
+            const chip = describeSteerStatus(latestSteer);
+            if (!chip) return null;
+            return h("span", {
+              className: "concerto-steer-chip",
+              "data-state": chip.state,
+              "data-concerto-steer-chip": latestSteer?.steerId || "",
+              title: latestSteer?.text || "\u7528\u6237\u4E2D\u9014\u63D2\u8BDD"
+            }, chip.label);
+          })(),
           h(
             "span",
             { className: "concerto-id", style: { color: "var(--dsw-alias-label-tertiary)" } },
             task.taskId + " \xB7 \u7B2C " + task.attempt + " \u6B21" + (latestNote ? " \xB7 " + latestNote.slice(0, 60) : "")
           )
         ),
+        h("button", {
+          type: "button",
+          className: "concerto-btn concerto-btn--ghost",
+          "data-concerto-quick-ask-trigger": "task-detail",
+          title: "\u9488\u5BF9\u8BE5\u4EFB\u52A1\u63D2\u8BDD\uFF1A\u9ED8\u8BA4\u76F4\u8FBE\u6267\u884C\u4E2D\u6210\u5458",
+          onClick: (event) => {
+            event.stopPropagation();
+            openTaskQuickAsk(task, { sourceLabel: "\u4EFB\u52A1\u8BE6\u60C5" });
+          }
+        }, "\u{1F4AC} \u63D2\u8BDD"),
         h("button", {
           type: "button",
           autoFocus: isDialog,
@@ -13804,19 +17501,31 @@ function ConcertoTeamView({ sessionId, openView }) {
           disabled: !canAct,
           onSubmit: (input) => command("/executions/adjudicate", input)
         })),
-        pendingTask && !task.raceGroup && members.filter((m) => m.roleKind === "worker").length >= 2 && h(RaceLauncherBar, {
-          sessionId,
-          taskId: task.taskId,
-          workers: members.filter((m) => m.roleKind === "worker"),
-          disabled: !canAct || planBlocksDispatch || dispatchPaused,
-          onStarted: () => refresh()
-        }),
         canUnblock && h(UnblockTaskForm, {
           key: task.taskId,
           task,
           disabled: !canAct,
           onSubmit: (input) => command("/tasks/unblock", input)
         }),
+        (canUnblock || pendingTask && (task.attempt > 0 || task.review?.verdict === "fail" || task.lastVerification?.ok === false)) && (() => {
+          const altWorkers = members.filter((m) => m.roleKind === "worker" && m.id !== task.memberId);
+          if (altWorkers.length === 0) return null;
+          return h(
+            "div",
+            {
+              className: "concerto-failover-bar",
+              "data-concerto-failover": task.taskId
+            },
+            h("span", { className: "concerto-quiet" }, "\u{1F504} \u6362\u4EBA\u63A5\u529B\u4FEE\u590D\uFF08\u81EA\u52A8\u643A\u5E26\u62A5\u9519\u65E5\u5FD7\u4E0E Diff\uFF09\uFF1A"),
+            altWorkers.map((alt) => h("button", {
+              key: alt.id,
+              type: "button",
+              className: "concerto-btn",
+              disabled: !canAct,
+              onClick: () => command("/tasks/failover", { taskId: task.taskId, memberId: alt.id })
+            }, `\u8F6C\u6D3E\u7ED9 ${alt.id}`))
+          );
+        })(),
         pendingTask && task.worktreeWarning && h(
           "section",
           {
@@ -13847,7 +17556,7 @@ function ConcertoTeamView({ sessionId, openView }) {
             h("button", {
               type: "button",
               className: "concerto-btn concerto-btn--primary",
-              disabled: !canAct || dispatchPaused || planBlocksDispatch || Boolean(task.dispatchBudget?.blockedReason) || active.length > 0 || unknownExecs.length > 0,
+              disabled: !canAct || dispatchPaused || planBlocksDispatch || Boolean(task.dispatchBudget?.blockedReason) || unknownExecs.length > 0,
               onClick: () => command("/tasks/dispatch", { taskId: task.taskId, worktreeMode: "isolated_clean", callerKind: "ui" })
             }, "\u6309\u5E72\u51C0 Worktree \u6D3E\u53D1\uFF08\u4E0D\u590D\u5236\u672A\u63D0\u4EA4\u6587\u4EF6\uFF09"),
             h("button", {
@@ -13867,7 +17576,7 @@ function ConcertoTeamView({ sessionId, openView }) {
         pendingTask && h("button", {
           type: "button",
           className: "concerto-btn concerto-btn--primary",
-          disabled: !canAct || dispatchPaused || planBlocksDispatch || Boolean(task.dispatchBudget?.blockedReason) || active.length > 0 || unknownExecs.length > 0,
+          disabled: !canAct || dispatchPaused || planBlocksDispatch || Boolean(task.dispatchBudget?.blockedReason) || unknownExecs.length > 0,
           onClick: () => command("/tasks/dispatch", { taskId: task.taskId, callerKind: "ui" })
         }, "\u6D3E\u53D1\u4EFB\u52A1"),
         task.state === "review" && task.result && !task.reviewPolicy?.requiresReview && h("p", {
@@ -14150,7 +17859,7 @@ function ConcertoTeamView({ sessionId, openView }) {
     );
   }
   function renderHeroStatus() {
-    const connection = error ? compact ? "\u8FDE\u63A5\u4E2D\u65AD" : "\u8FDE\u63A5\u4E2D\u65AD \xB7 \u4FDD\u7559\u4E0A\u6B21\u5FEB\u7167" : "\u5B9E\u65F6\u540C\u6B65";
+    const connection = error ? "\u8FDE\u63A5\u4E2D\u65AD" : "\u5B9E\u65F6\u540C\u6B65";
     return h("span", {
       className: "concerto-live-dot",
       "data-offline": error ? "true" : void 0,
@@ -14374,34 +18083,100 @@ function ConcertoTeamView({ sessionId, openView }) {
       style: hostTheme.cssVars,
       "aria-label": "Concerto \u56E2\u961F\u4E3B\u9875"
     },
-    // ① 常驻顶部（sticky + scroll compact）
+    // ① 极薄单行固定顶栏（不随滚动塌缩跳变，绝不遮挡中间内容）
     h(
       "header",
-      { className: "concerto-hero", "data-concerto-section": "header", "data-compact": compact ? "true" : void 0 },
-      !compact && h(
-        import_react21.default.Fragment,
-        null,
+      { className: "concerto-hero concerto-hero--slim", "data-concerto-section": "header", "data-compact": "true" },
+      h(
+        "div",
+        { className: "concerto-hero-compact" },
         h(
           "div",
-          { className: "concerto-hero-top" },
-          h(
-            "div",
-            { className: "concerto-hero-heading" },
-            h(
-              "div",
-              { className: "concerto-hero-title" },
-              h("h2", { title: info.teamName }, info.teamName),
-              renderHeroStatus()
-            ),
-            teamGoal && h("p", { className: "concerto-hero-goal", title: teamGoal }, teamGoal)
-          ),
-          h(
-            "div",
-            { className: "concerto-hero-actions" },
-            renderAttentionControl(),
-            renderHeroActionsMenu()
-          )
+          { className: "concerto-hero-compact-title" },
+          h("strong", { title: info.teamName }, info.teamName),
+          renderHeroStatus()
         ),
+        h(
+          "div",
+          { className: "concerto-hero-compact-actions" },
+          renderPrimaryTabs("concerto-compact-tabbar"),
+          h("button", {
+            type: "button",
+            className: "concerto-btn concerto-btn--ghost",
+            "data-concerto-quick-ask-trigger": "global",
+            title: "\u5411\u6307\u6325\u8005\u63D2\u8BDD\uFF08\u6309 / \u5FEB\u901F\u547C\u51FA\uFF09",
+            onClick: () => openQuickAsk({})
+          }, "\u{1F4AC} \u63D2\u8BDD"),
+          renderAttentionControl(),
+          renderHeroActionsMenu(),
+          h(
+            "div",
+            { className: "concerto-compact-roster", "data-concerto-compact-roster": "true", "data-concerto-section": activeTab === "overview" ? void 0 : "roster", "aria-label": "\u9876\u680F\u5FEB\u6377\u6210\u5458" },
+            members.map((member) => h("button", {
+              key: member.id,
+              type: "button",
+              className: "concerto-compact-member",
+              "aria-label": `\u67E5\u770B\u6210\u5458 ${member.id}`,
+              "aria-pressed": drawerState.memberId === member.id,
+              title: member.id,
+              onClick: () => openMemberDrawer(member.id, "messages")
+            }, h(MemberGlyph, { member, state: memberState(snapshot, member), size: 24 })))
+          )
+        )
+      )
+    ),
+    // 正常文档流顶部横幅区（随页面自然滚动，不吸顶挡视野）
+    h(
+      "div",
+      { className: "concerto-flow-top" },
+      uiNotice && h("p", {
+        className: "concerto-ui-notice",
+        role: "status",
+        "data-concerto-ui-notice": "true"
+      }, uiNotice),
+      actionError && h("p", { role: "alert", className: "concerto-field-error" }, actionError),
+      renderPlanConfirmation(),
+      snapshot?.goalCompletion && h(CloseoutReportBar, {
+        sessionId,
+        goalCompletion: snapshot.goalCompletion,
+        onPreview: openCloseoutReport
+      }),
+      pinningRef && h("p", { role: "status", className: "concerto-quiet" }, "\u6B63\u5728\u4FDD\u5B58\u7F6E\u9876\u2026"),
+      pinFailure && h(
+        "div",
+        { role: "alert", className: "concerto-feedback" },
+        h("span", null, pinFailure.message),
+        h("button", { type: "button", className: "concerto-btn", onClick: () => handleTogglePin(pinFailure.object, pinFailure.desiredPinned) }, "\u91CD\u8BD5\u4FDD\u5B58")
+      ),
+      h(CommanderLiveBar, {
+        sessionId,
+        commanderStatus: snapshot?.commanderStatus || null,
+        activeCount: active.length,
+        planGate,
+        goalCompletion: snapshot?.goalCompletion || null
+      }),
+      activeTab !== "artifacts" && h(LiveNowRunningPanel, {
+        sessionId,
+        activeExecutions: active,
+        tasks,
+        members,
+        pending,
+        canAct,
+        onJumpTask: (tid) => jumpToTask(tid),
+        onApprove: (reqItem, decision) => command("/requests/respond", { requestId: reqItem.requestId, answer: { decision } }),
+        onAnswer: (reqItem, answer) => command("/requests/respond", { requestId: reqItem.requestId, answer }),
+        onCancel: (exec) => command("/tasks/cancel", { taskId: exec.taskId, executionId: exec.executionId }),
+        onQuickAsk: (payload) => openQuickAsk(payload)
+      })
+    ),
+    // ② 概览页签
+    activeTab === "overview" && h(
+      "div",
+      { ...tabPanelProps(tabsId, "overview"), className: "concerto-tab-content", "data-concerto-tabpanel": "overview" },
+      h(
+        "section",
+        { className: "concerto-overview-stage-card", "aria-label": "\u56E2\u961F\u76EE\u6807\u4E0E\u5B9E\u65F6\u821E\u53F0" },
+        teamGoal && h("p", { className: "concerto-hero-goal", title: teamGoal }, teamGoal),
         stats.total > 0 && h(
           "div",
           { className: "concerto-hero-status" },
@@ -14439,7 +18214,6 @@ function ConcertoTeamView({ sessionId, openView }) {
             }, text, " ", h("b", null, String(count))))
           )
         ),
-        // 实时演奏乐团舞台（指挥者居中 + 点对点协作光脉 + 悬浮气泡 + 拖拽派发 + 验收通过轻跳）
         h(LiveOrchestraStage, {
           members,
           snapshot,
@@ -14447,86 +18221,54 @@ function ConcertoTeamView({ sessionId, openView }) {
           pending,
           capByMemberId,
           selectedMemberId: drawerState.memberId,
+          deriveMemberActivity,
           onOpenMember: (mid) => openMemberDrawer(mid, "messages"),
           onDropTask: canAct ? (taskId, memberId) => {
             setDraggingTaskId("");
             command("/tasks/dispatch", { taskId, memberId, callerKind: "ui" });
           } : null
-        }),
-        snapshot?.runMetrics && (snapshot.runMetrics.elapsedMs > 0 || snapshot.runMetrics.estimatedTokens > 0 || snapshot.runMetrics.byMember?.length > 0) && h(RunMetricsRadar, {
-          metrics: snapshot.runMetrics
-        }),
-        renderPrimaryTabs()
+        })
       ),
-      compact && h(
-        "div",
-        { className: "concerto-hero-compact" },
-        h(
+      // 执行地图：概览内原地可检查、可审批、可插话，不需要切到 tasks 页签。
+      tasks.length > 0 && (() => {
+        const mapSelectedTask = mapSelectedTaskId ? tasks.find((task) => task.taskId === mapSelectedTaskId) : null;
+        return h(
           "div",
-          { className: "concerto-hero-compact-title" },
-          h("strong", { title: info.teamName }, info.teamName),
-          renderHeroStatus()
-        ),
-        h(
-          "div",
-          { className: "concerto-hero-compact-actions" },
-          renderPrimaryTabs("concerto-compact-tabbar"),
-          renderAttentionControl(),
-          renderHeroActionsMenu(),
-          h(
-            "div",
-            { className: "concerto-compact-roster", "data-concerto-section": "roster", "aria-label": "\u4E50\u56E2\u6210\u5458" },
-            members.map((member) => h("button", {
-              key: member.id,
-              type: "button",
-              className: "concerto-compact-member",
-              "aria-label": `\u67E5\u770B\u6210\u5458 ${member.id}`,
-              "aria-pressed": drawerState.memberId === member.id,
-              title: member.id,
-              onClick: () => openMemberDrawer(member.id, "messages")
-            }, h(MemberGlyph, { member, state: memberState(snapshot, member), size: 24 })))
-          )
-        )
-      ),
-      actionError && h("p", { role: "alert", className: "concerto-field-error" }, actionError),
-      renderPlanConfirmation(),
-      snapshot?.goalCompletion && h(CloseoutReportBar, {
-        sessionId,
-        goalCompletion: snapshot.goalCompletion,
-        onPreview: openCloseoutReport
-      }),
-      ["api", "external"].includes(snapshot?.metadata?.commander?.source) ? h(NonHostedCommanderBar, {
-        sessionId,
-        commander: snapshot.metadata.commander,
-        disabled: !canAct,
-        onSent: () => refresh()
-      }) : !snapshot?.goalCompletion && h(LiveSuggestionBar, {
-        sessionId,
-        disabled: !canAct,
-        onSent: () => refresh()
-      }),
-      pinningRef && h("p", { role: "status", className: "concerto-quiet" }, "\u6B63\u5728\u4FDD\u5B58\u7F6E\u9876\u2026"),
-      pinFailure && h(
-        "div",
-        { role: "alert", className: "concerto-feedback" },
-        h("span", null, pinFailure.message),
-        h("button", { type: "button", className: "concerto-btn", onClick: () => handleTogglePin(pinFailure.object, pinFailure.desiredPinned) }, "\u91CD\u8BD5\u4FDD\u5B58")
-      )
-    ),
-    // ② 概览页签
-    activeTab === "overview" && h(
-      "div",
-      { ...tabPanelProps(tabsId, "overview"), className: "concerto-tab-content", "data-concerto-tabpanel": "overview" },
-      tasks.filter((t) => t.raceGroup?.role === "parent").map((parentTask) => h(RaceCompareBoard, {
-        key: parentTask.raceGroup.raceId,
-        sessionId,
-        parentTask,
-        tasks,
-        members,
-        disabled: !canAct,
-        onOpenFilePreview: openFilePreview,
-        onPicked: () => refresh()
-      })),
+          {
+            className: "concerto-map-workspace",
+            "data-has-inspector": mapSelectedTask && inspectorWide ? "true" : void 0
+          },
+          h(ExecutionMap, {
+            sessionId,
+            snapshot,
+            selectedTaskId: mapSelectedTaskId,
+            inspectorWide,
+            canAct,
+            onSelectTask: (taskId) => setMapSelectedTaskId((prev) => prev === taskId ? "" : taskId),
+            onQuickAskTask: (task) => openTaskQuickAsk(task, { sourceLabel: "\u6267\u884C\u5730\u56FE", activeExecution: task.activeExecution }),
+            onQuickAskGlobal: () => openQuickAsk({}),
+            onApprove: (reqItem, decision) => command("/requests/respond", { requestId: reqItem.requestId, answer: { decision } }),
+            onFailover: (node) => setMapSelectedTaskId(node.id)
+          }),
+          mapSelectedTask && inspectorWide && h("aside", {
+            className: "concerto-task-inspector concerto-task-inspector--inline",
+            "aria-label": `\u4EFB\u52A1\u8BE6\u60C5\uFF1A${mapSelectedTask.title}`,
+            "data-concerto-section": "execution-map-detail",
+            onKeyDown: (event) => {
+              if (event.key === "Escape") {
+                event.stopPropagation();
+                setMapSelectedTaskId("");
+              }
+            }
+          }, renderTaskDetailModule(mapSelectedTask)),
+          mapSelectedTask && !inspectorWide && h(TaskInspectorDialog, {
+            key: `map-${mapSelectedTask.taskId}`,
+            title: mapSelectedTask.title,
+            onClose: closeTaskInspector
+          }, renderTaskDetailModule(mapSelectedTask, true))
+        );
+      })(),
+      h(LivePulseFeed, { events: snapshot.events ?? snapshot.recentEvents ?? [], onJumpTask: (tid) => jumpToTask(tid) }),
       (() => {
         const wtTasks = tasks.filter((t) => t.worktree?.path);
         if (wtTasks.length < 2 && !(snapshot?.goalCompletion && wtTasks.length >= 1)) return null;
@@ -14534,7 +18276,14 @@ function ConcertoTeamView({ sessionId, openView }) {
           sessionId,
           worktreeCount: wtTasks.length,
           disabled: !canAct,
-          onMerged: () => refresh()
+          onMerged: () => refresh(),
+          onRequestResolve: canAct ? async (mergeRes, inspect) => {
+            const text = mergeRes.failedTaskId ? `\u6279\u91CF\u5408\u5E76 Worktree \u5728 ${mergeRes.failedTaskId} \u9047\u5230 Git \u51B2\u7A81\uFF08${mergeRes.results?.at(-1)?.detail || "conflict"}\uFF09\u3002\u8BF7\u6D3E\u53D1\u4E00\u4F4D\u5177\u5907\u7F16\u7801\u80FD\u529B\u7684\u6210\u5458\u89E3\u51B3\u8BE5\u5206\u652F\u51B2\u7A81\u5E76\u9A8C\u8BC1\u901A\u8FC7\u3002` : `\u6279\u91CF\u5408\u5E76 Worktree \u540E\u9A8C\u8BC1\u95E8\u7981\u672A\u901A\u8FC7\uFF08\u547D\u4EE4\uFF1A${mergeRes.verification?.command || inspect?.verificationCommand || ""}\uFF0Cexit ${mergeRes.verification?.exitCode}\uFF09\u3002\u62A5\u9519\u65E5\u5FD7\u7247\u6BB5\uFF1A
+${String(mergeRes.verification?.output || "").slice(-1e3)}
+\u8BF7\u6D3E\u53D1\u6210\u5458\u5B9A\u4F4D\u5E76\u4FEE\u590D\u540E\u91CD\u8DD1\u9A8C\u8BC1\u3002`;
+            await request("/runs/suggest", { method: "POST", body: JSON.stringify({ sessionId, taskId: mergeRes.failedTaskId || null, text }) });
+            refresh();
+          } : null
         });
       })(),
       stats.total > 0 && unreadyCaps.length > 0 && h(
@@ -14565,7 +18314,12 @@ function ConcertoTeamView({ sessionId, openView }) {
             { className: "concerto-empty-guide-examples", "aria-label": "\u76EE\u6807\u793A\u4F8B" },
             ["\u62C6\u89E3\u4E00\u6B21\u7248\u672C\u5347\u7EA7\u5E76\u9A8C\u8BC1\u7ED3\u679C", "\u534F\u8C03\u6210\u5458\u5B8C\u6210\u63A5\u53E3\u5951\u7EA6\u4E0E\u6D4B\u8BD5", "\u6C47\u603B\u98CE\u9669\u3001\u8BC1\u636E\u548C\u4E0B\u4E00\u6B65\u8BA1\u5212"].map((example) => h("span", { key: example, className: "concerto-chip" }, example))
           ),
-          openView && h("button", { type: "button", className: "concerto-btn concerto-btn--primary", onClick: () => openView("chat") }, "\u524D\u5F80\u5E95\u90E8\u8F93\u5165\u6846\u4E0B\u8FBE\u76EE\u6807")
+          h("button", {
+            type: "button",
+            className: "concerto-btn concerto-btn--primary",
+            "data-concerto-quick-ask-trigger": "empty-guide",
+            onClick: () => openQuickAsk({})
+          }, "\u{1F4AC} \u5411\u6307\u6325\u8005\u4E0B\u8FBE\u76EE\u6807")
         )
       ),
       stats.total > 0 && h(
@@ -14644,19 +18398,26 @@ function ConcertoTeamView({ sessionId, openView }) {
             onClick: () => changeTab("tasks")
           }, "\u67E5\u770B\u5168\u90E8\u4EFB\u52A1 \u2192")
         ),
-        keyTasks.length === 0 ? h(EmptyState2, { icon: "\u{1F9ED}", text: "\u6682\u65E0\u4EFB\u52A1\uFF0C\u53EF\u901A\u8FC7\u5E95\u90E8\u8F93\u5165\u6846\u5411\u6307\u6325\u8005\u4E0B\u8FBE\u76EE\u6807\u3002" }) : h(
+        keyTasks.length === 0 ? h(EmptyState2, { icon: "\u{1F9ED}", text: "\u6682\u65E0\u4EFB\u52A1\uFF0C\u70B9\u300C\u{1F4AC} \u63D2\u8BDD\u300D\u5373\u53EF\u5411\u6307\u6325\u8005\u4E0B\u8FBE\u76EE\u6807\u3002" }) : h(
           "div",
           { className: "concerto-key-tasks" },
           keyTasks.map((tk) => {
             const meta = STATE_META[tk.viewState] || STATE_META[tk.state] || STATE_META.pending;
             return h(
-              "button",
+              "div",
               {
                 key: tk.taskId,
-                type: "button",
+                role: "button",
+                tabIndex: 0,
                 className: "concerto-key-task-row",
                 "data-concerto-key-task": tk.taskId,
-                onClick: () => jumpToTask(tk.taskId)
+                onClick: () => jumpToTask(tk.taskId),
+                onKeyDown: (event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    jumpToTask(tk.taskId);
+                  }
+                }
               },
               h(
                 "span",
@@ -14669,7 +18430,18 @@ function ConcertoTeamView({ sessionId, openView }) {
                 "span",
                 { className: "concerto-key-task-side" },
                 h(StateChip, { status: tk.viewState || tk.state, text: meta.label }),
-                h("span", { className: "concerto-id" }, tk.taskId)
+                h("span", { className: "concerto-id" }, tk.taskId),
+                h("button", {
+                  type: "button",
+                  className: "concerto-btn concerto-btn--ghost concerto-quick-ask-mini",
+                  "data-concerto-quick-ask-trigger": "key-task",
+                  title: `\u5BF9 ${tk.taskId} \u63D2\u8BDD`,
+                  onClick: (event) => {
+                    event.stopPropagation();
+                    openTaskQuickAsk(tk, { sourceLabel: "\u91CD\u70B9\u4EFB\u52A1" });
+                  },
+                  onKeyDown: (event) => event.stopPropagation()
+                }, "\u{1F4AC}")
               )
             );
           })
@@ -14808,8 +18580,8 @@ function ConcertoTeamView({ sessionId, openView }) {
           onClick: () => setAttentionOpen(true)
         }, `${taskAttentionCount} \u9879\u5F85\u5904\u7406${stats.block > 0 ? ` \xB7 ${stats.block} \u9879\u963B\u585E` : ""}`)
       ),
-      tasks.length === 0 ? h(EmptyState2, { icon: "\u{1F9ED}", text: "\u6682\u65E0\u4EFB\u52A1\uFF0C\u53EF\u901A\u8FC7\u5E95\u90E8\u8F93\u5165\u6846\u5411\u6307\u6325\u8005\u63D0\u51FA\u76EE\u6807\u3002" }) : h(
-        import_react21.default.Fragment,
+      tasks.length === 0 ? h(EmptyState2, { icon: "\u{1F9ED}", text: "\u6682\u65E0\u4EFB\u52A1\uFF0C\u70B9\u300C\u{1F4AC} \u63D2\u8BDD\u300D\u5373\u53EF\u5411\u6307\u6325\u8005\u63D0\u51FA\u76EE\u6807\u3002" }) : h(
+        import_react26.default.Fragment,
         null,
         h(
           "div",
@@ -14976,7 +18748,21 @@ function ConcertoTeamView({ sessionId, openView }) {
                           }) : h("span", { className: "concerto-empty-avatar", "aria-hidden": "true" }),
                           h("span", null, member?.name || task.memberId || "\u5F85\u5206\u914D")
                         ),
-                        h("span", { className: "concerto-id concerto-kcard-id" }, task.taskId)
+                        h(
+                          "span",
+                          { className: "concerto-kcard-foot-end" },
+                          h("span", { className: "concerto-id concerto-kcard-id" }, task.taskId),
+                          h("button", {
+                            type: "button",
+                            className: "concerto-btn concerto-btn--ghost concerto-quick-ask-mini",
+                            "data-concerto-quick-ask-trigger": "kanban",
+                            title: `\u5BF9 ${task.taskId} \u63D2\u8BDD`,
+                            onClick: (event) => {
+                              event.stopPropagation();
+                              openTaskQuickAsk(task, { sourceLabel: "\u770B\u677F\u5361\u7247" });
+                            }
+                          }, "\u{1F4AC}")
+                        )
                       )
                     ));
                   }))
@@ -15193,7 +18979,7 @@ function ConcertoTeamView({ sessionId, openView }) {
         filePreview.loading && h("p", { className: "concerto-quiet" }, "\u8BFB\u53D6\u6587\u4EF6\u4E2D\u2026"),
         filePreview.error && h("p", { role: "alert", className: "concerto-field-error" }, filePreview.error),
         !filePreview.loading && !filePreview.error && h(
-          import_react21.default.Fragment,
+          import_react26.default.Fragment,
           null,
           h("div", { className: "concerto-quiet" }, `${filePreview.sizeBytes} \u5B57\u8282${filePreview.truncated ? "\uFF08\u4EC5\u663E\u793A\u524D 48 KiB\uFF09" : ""}`),
           h("pre", { style: { margin: 0, maxHeight: "60vh", overflow: "auto", padding: 12, borderRadius: "var(--cc-radius-ctrl)", background: "var(--cc-card-nested-bg)", fontFamily: "var(--cc-font-mono)", fontSize: "var(--cc-fs-code)", whiteSpace: "pre-wrap" } }, filePreview.content)
@@ -15349,1354 +19135,65 @@ function ConcertoTeamView({ sessionId, openView }) {
       returnTaskId: inspectorStack.at(-1)?.id || "",
       onBack: goInspectorBack,
       isLight
-    })
-  );
-}
-function NonHostedCommanderBar({ sessionId, commander, disabled = false, onSent }) {
-  const [text, setText] = import_react21.default.useState("");
-  const [sending, setSending] = import_react21.default.useState(false);
-  const [reply, setReply] = import_react21.default.useState("");
-  const [err, setErr] = import_react21.default.useState("");
-  const labelText = commander?.source === "api" ? `\u81EA\u5B9A\u4E49 API \u6307\u6325\u8005\uFF08${commander.model || "API"}\uFF09` : `\u5916\u90E8 Agent \u6307\u6325\u8005\uFF08${commander?.connector || "external"}\uFF09`;
-  async function onSubmit(event) {
-    event?.preventDefault?.();
-    if (!text.trim() || sending || disabled) return;
-    setSending(true);
-    setErr("");
-    setReply("");
-    try {
-      const res = await request("/commander/prompt", {
-        method: "POST",
-        body: JSON.stringify({ sessionId, prompt: text.trim() })
-      });
-      setText("");
-      if (res?.text) setReply(res.text);
-      onSent?.();
-    } catch (error) {
-      setErr(error.message || "\u53D1\u9001\u5931\u8D25");
-    } finally {
-      setSending(false);
-    }
-  }
-  return h(
-    "form",
-    {
-      className: "concerto-attn-card",
-      style: { marginTop: 8, display: "flex", flexDirection: "column", gap: 6 },
-      "data-concerto-nonhosted-commander-bar": "true",
-      onSubmit
-    },
-    h(
-      "div",
-      { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 } },
-      h("strong", { style: { fontSize: "var(--cc-fs-meta)" } }, labelText),
-      sending && h("span", { className: "concerto-quiet" }, "\u6307\u6325\u8005\u6267\u884C\u4E2D\u2026")
-    ),
-    h(
-      "div",
-      { style: { display: "flex", gap: 8 } },
-      h("input", {
-        className: "concerto-input",
-        style: { flex: 1 },
-        disabled: disabled || sending,
-        value: text,
-        placeholder: "\u76F4\u63A5\u5411\u5916\u90E8/API \u6307\u6325\u8005\u4E0B\u8FBE\u4EFB\u52A1\u6216\u8FFD\u95EE\u2026",
-        onChange: (e) => setText(e.target.value)
-      }),
-      h("button", {
-        type: "submit",
-        className: "concerto-btn concerto-btn--primary",
-        disabled: disabled || sending || !text.trim()
-      }, sending ? "\u6267\u884C\u4E2D\u2026" : "\u53D1\u9001\u6307\u4EE4")
-    ),
-    err && h("div", { role: "alert", className: "concerto-field-error" }, err),
-    reply && h("div", { style: { fontSize: "var(--cc-fs-meta)", whiteSpace: "pre-wrap", color: "var(--cc-text-secondary)" } }, reply)
-  );
-}
-function LiveSuggestionBar({ sessionId, disabled = false, onSent }) {
-  const [text, setText] = import_react21.default.useState("");
-  const [sending, setSending] = import_react21.default.useState(false);
-  const [notice, setNotice] = import_react21.default.useState("");
-  const [err, setErr] = import_react21.default.useState("");
-  async function onSubmit(event) {
-    event?.preventDefault?.();
-    if (!text.trim() || sending || disabled) return;
-    setSending(true);
-    setErr("");
-    setNotice("");
-    try {
-      await request("/runs/suggest", {
-        method: "POST",
-        body: JSON.stringify({ sessionId, text: text.trim(), commandId: `suggest-${crypto.randomUUID()}` })
-      });
-      setText("");
-      setNotice("\u5DF2\u53D1\u9001\u7ED9\u6307\u6325\u8005\u961F\u5217");
-      onSent?.();
-    } catch (error) {
-      setErr(error.message || "\u53D1\u9001\u5EFA\u8BAE\u5931\u8D25");
-    } finally {
-      setSending(false);
-    }
-  }
-  return h(
-    "form",
-    {
-      style: { marginTop: 8, display: "flex", flexDirection: "column", gap: 4 },
-      "data-concerto-live-suggestion-bar": "true",
-      onSubmit
-    },
-    h(
-      "div",
-      { style: { display: "flex", gap: 8, alignItems: "center" } },
-      h("input", {
-        className: "concerto-input",
-        style: { flex: 1 },
-        disabled: disabled || sending,
-        value: text,
-        "aria-label": "\u7ED9\u8FD0\u884C\u4E2D\u7684\u6307\u6325\u8005\u63D0\u5EFA\u8BAE",
-        placeholder: "\u56E2\u961F\u8FD0\u884C\u4E2D\u968F\u65F6\u63D2\u8BDD / \u7ED9\u6307\u6325\u8005\u8865\u5145\u5EFA\u8BAE\u2026",
-        onChange: (e) => {
-          setText(e.target.value);
-          if (notice) setNotice("");
-        }
-      }),
-      h("button", {
-        type: "submit",
-        className: "concerto-btn",
-        disabled: disabled || sending || !text.trim()
-      }, sending ? "\u53D1\u9001\u4E2D\u2026" : "\u63D0\u5EFA\u8BAE")
-    ),
-    err && h("div", { role: "alert", className: "concerto-field-error" }, err),
-    notice && h("div", { role: "status", className: "concerto-quiet" }, notice)
-  );
-}
-function WorktreeActionBar({ sessionId, taskId, worktree, disabled = false }) {
-  const [busy, setBusy] = import_react21.default.useState("");
-  const [diffResult, setDiffResult] = import_react21.default.useState(null);
-  const [statusMsg, setStatusMsg] = import_react21.default.useState("");
-  const [errMsg, setErrMsg] = import_react21.default.useState("");
-  async function runAction(kind) {
-    setBusy(kind);
-    setErrMsg("");
-    setStatusMsg("");
-    try {
-      const res = await request(`/worktree/${kind}`, {
-        method: "POST",
-        body: JSON.stringify({ sessionId, taskId })
-      });
-      if (kind === "diff") {
-        setDiffResult(res);
-      } else if (kind === "merge") {
-        setStatusMsg(res.noop ? res.detail : `\u5DF2\u5408\u5E76\u5230\u4E3B\u5206\u652F\uFF08${String(res.mergedCommit || "").slice(0, 7)}\uFF09`);
-      } else if (kind === "cleanup") {
-        setDiffResult(null);
-        setStatusMsg("\u4E34\u65F6 Worktree \u5DF2\u6E05\u7406");
-      }
-    } catch (error) {
-      setErrMsg(error.message || "\u64CD\u4F5C\u5931\u8D25");
-    } finally {
-      setBusy("");
-    }
-  }
-  return h(
-    "div",
-    { style: { fontSize: "var(--cc-fs-caption)", marginBottom: 8, display: "flex", flexDirection: "column", gap: 6, color: "var(--cc-text-secondary)" }, "data-concerto-worktree-actions": taskId },
-    h(
-      "div",
-      { style: { overflowWrap: "anywhere" } },
-      h("strong", null, "Git Worktree \u9694\u79BB\uFF1A"),
-      h("code", null, `${worktree.branch || ""} @ ${String(worktree.baseCommit || "").slice(0, 7)}${worktree.headCommit && worktree.headCommit !== worktree.baseCommit ? `..${String(worktree.headCommit).slice(0, 7)}` : ""}`),
-      worktree.repositoryRoot && `\uFF08\u6E90\u4ED3\u5E93\uFF1A${worktree.repositoryRoot}\uFF09`
-    ),
-    h(
-      "div",
-      { style: { display: "flex", flexWrap: "wrap", gap: 6 } },
-      h("button", { type: "button", className: "concerto-btn", disabled: disabled || Boolean(busy), onClick: () => runAction("diff") }, busy === "diff" ? "\u8BFB\u53D6\u4E2D\u2026" : "\u67E5\u770B Diff"),
-      h("button", { type: "button", className: "concerto-btn concerto-btn--primary", disabled: disabled || Boolean(busy), onClick: () => runAction("merge") }, busy === "merge" ? "\u5408\u5E76\u4E2D\u2026" : "\u5408\u5E76\u5230\u4E3B\u5206\u652F"),
-      h("button", { type: "button", className: "concerto-btn concerto-btn--danger", disabled: disabled || Boolean(busy), onClick: () => runAction("cleanup") }, busy === "cleanup" ? "\u6E05\u7406\u4E2D\u2026" : "\u6E05\u7406 Worktree")
-    ),
-    statusMsg && h("div", { role: "status", className: "concerto-quiet" }, statusMsg),
-    errMsg && h("div", { role: "alert", className: "concerto-field-error" }, errMsg),
-    diffResult && h(
-      "details",
-      { open: true, className: "concerto-set-fold" },
-      h("summary", null, `Diff \u9884\u89C8${diffResult.untrackedFiles?.length ? `\uFF08\u542B ${diffResult.untrackedFiles.length} \u4E2A\u672A\u8DDF\u8E2A\u6587\u4EF6\uFF09` : ""}`),
-      diffResult.stat && h("pre", { style: { margin: "4px 0", whiteSpace: "pre-wrap", fontFamily: "var(--cc-font-mono)", fontSize: "var(--cc-fs-code)" } }, diffResult.stat),
-      h(UnifiedDiffViewer, {
-        diff: diffResult.diff || "",
-        emptyText: diffResult.untrackedFiles?.length ? `\u672A\u8DDF\u8E2A\u6587\u4EF6\uFF1A${diffResult.untrackedFiles.join("\u3001")}` : "\u65E0\u6539\u52A8"
-      })
-    )
-  );
-}
-function RaceLauncherBar({ sessionId, taskId, workers = [], disabled = false, onStarted }) {
-  const [open, setOpen] = import_react21.default.useState(false);
-  const [memberA, setMemberA] = import_react21.default.useState(workers[0]?.id || "");
-  const [memberB, setMemberB] = import_react21.default.useState(workers[1]?.id || workers[0]?.id || "");
-  const [busy, setBusy] = import_react21.default.useState(false);
-  const [err, setErr] = import_react21.default.useState("");
-  async function onStart() {
-    if (!memberA || !memberB || memberA === memberB) {
-      setErr("\u8BF7\u9009\u62E9\u4E24\u4F4D\u4E0D\u540C\u7684\u6267\u884C\u8005\u8FDB\u884C\u8D5B\u9A6C");
-      return;
-    }
-    setBusy(true);
-    setErr("");
-    try {
-      await request("/tasks/race", {
-        method: "POST",
-        body: JSON.stringify({ sessionId, taskId, memberA, memberB, commandId: `race-${taskId}-${crypto.randomUUID()}` })
-      });
-      setOpen(false);
-      onStarted?.();
-    } catch (error) {
-      setErr(error.message || "\u542F\u52A8\u8D5B\u9A6C\u5931\u8D25");
-    } finally {
-      setBusy(false);
-    }
-  }
-  return h(
-    "div",
-    { className: "concerto-acc-box", style: { width: "100%" }, "data-concerto-race-launcher": taskId },
-    !open ? h(
-      "div",
-      { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8, flexWrap: "wrap" } },
-      h("span", { style: { fontSize: "var(--cc-fs-meta)" } }, "\u{1F3C1} \u60F3\u5BF9\u6BD4\u4E0D\u540C Agent \u7684\u89E3\u6CD5\uFF1F\u53EF\u4E34\u65F6\u53D1\u8D77\u4E00\u6B21\u53CC\u89E3\u8D5B\u9A6C\uFF08\u72EC\u7ACB Worktree \u5E76\u884C\uFF09\u3002"),
-      h("button", { type: "button", className: "concerto-btn", disabled, onClick: () => setOpen(true) }, "\u542F\u52A8\u53CC\u89E3\u8D5B\u9A6C (A/B)")
-    ) : h(
-      "div",
-      { style: { display: "flex", flexDirection: "column", gap: 8 } },
-      h("strong", { style: { fontSize: "var(--cc-fs-meta)" } }, "\u{1F3C1} \u9009\u62E9\u4E24\u4F4D\u53C2\u8D5B\u6210\u5458\uFF08\u5404\u81EA\u72EC\u7ACB Worktree \u5E76\u884C\u6267\u884C\uFF09"),
+    }),
+    // 支柱 1：按需呼出的上下文小对话框（固定浮层，不阻塞画布滚动）与划选追问浮标。
+    // 必须 portal 到 document.body：团队视图带 `container-type: inline-size`（layout containment），
+    // 会成为 fixed 后代的包含块，浮层留在视图内就会跟着内部滚动而不是贴住视口。
+    (quickAsk || selectionAsk.bubble) && typeof document !== "undefined" && document.body ? (0, import_react_dom3.createPortal)(
       h(
-        "div",
-        { style: { display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" } },
-        h(
-          "label",
-          { style: { display: "flex", alignItems: "center", gap: 4, fontSize: "var(--cc-fs-caption)" } },
-          "\u65B9\u6848 A",
-          h(
-            "select",
-            { className: "concerto-input", disabled: busy, value: memberA, onChange: (e) => setMemberA(e.target.value) },
-            workers.map((w) => h("option", { key: w.id, value: w.id }, `${w.id}${w.connector ? ` (${w.connector})` : ""}`))
-          )
-        ),
-        h("span", { className: "concerto-quiet" }, "VS"),
-        h(
-          "label",
-          { style: { display: "flex", alignItems: "center", gap: 4, fontSize: "var(--cc-fs-caption)" } },
-          "\u65B9\u6848 B",
-          h(
-            "select",
-            { className: "concerto-input", disabled: busy, value: memberB, onChange: (e) => setMemberB(e.target.value) },
-            workers.map((w) => h("option", { key: w.id, value: w.id }, `${w.id}${w.connector ? ` (${w.connector})` : ""}`))
-          )
-        ),
-        h("button", { type: "button", className: "concerto-btn concerto-btn--primary", disabled: busy || disabled, onClick: onStart }, busy ? "\u542F\u52A8\u4E2D\u2026" : "\u5F00\u59CB\u8D5B\u9A6C"),
-        h("button", { type: "button", className: "concerto-btn concerto-btn--ghost", disabled: busy, onClick: () => setOpen(false) }, "\u53D6\u6D88")
-      ),
-      err && h("div", { role: "alert", className: "concerto-field-error" }, err)
-    )
-  );
-}
-function RaceCompareBoard({ sessionId, parentTask, tasks = [], members = [], disabled = false, onOpenFilePreview, onPicked }) {
-  const [busyId, setBusyId] = import_react21.default.useState("");
-  const [mergeWinner, setMergeWinner] = import_react21.default.useState(false);
-  const [err, setErr] = import_react21.default.useState("");
-  const race = parentTask.raceGroup;
-  const candidates = (race?.candidates ?? []).map((c) => ({
-    ...c,
-    task: tasks.find((t) => t.taskId === c.taskId) || null,
-    member: members.find((m) => m.id === c.memberId) || { id: c.memberId, roleKind: "worker" }
-  }));
-  async function pick(winnerTaskId) {
-    setBusyId(winnerTaskId);
-    setErr("");
-    try {
-      await request("/tasks/race/pick", {
-        method: "POST",
-        body: JSON.stringify({
+        import_react26.default.Fragment,
+        null,
+        quickAsk && h(QuickAskPopover, {
+          key: `quick-ask-${quickAsk.seq}`,
           sessionId,
-          raceId: race.raceId,
-          winnerTaskId,
-          mergeWinner,
-          commandId: `race-pick-${race.raceId}-${winnerTaskId}`
-        })
-      });
-      onPicked?.();
-    } catch (error) {
-      setErr(error.message || "\u91C7\u7EB3\u65B9\u6848\u5931\u8D25");
-    } finally {
-      setBusyId("");
-    }
-  }
-  return h(
-    "section",
-    { className: "concerto-attn-card", style: { marginBottom: 12, display: "flex", flexDirection: "column", gap: 8 }, "data-concerto-race-board": race.raceId },
-    h(
-      "div",
-      { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" } },
-      h("strong", null, `\u{1F3C1} \u5F02\u6784\u53CC\u89E3\u8D5B\u9A6C \xB7 ${parentTask.title}`),
-      h("span", { className: "concerto-chip" }, race.status === "resolved" ? `\u5DF2\u91C7\u7EB3\u80DC\u8005 ${race.winnerTaskId}` : "\u53CC\u65B9\u6848\u5E76\u884C\u5BF9\u6BD4\u4E2D")
-    ),
-    race.status !== "resolved" && h(
-      "label",
-      { className: "concerto-set-check" },
-      h("input", { type: "checkbox", checked: mergeWinner, onChange: (e) => setMergeWinner(e.target.checked) }),
-      h("span", null, "\u91C7\u7EB3\u65F6\u987A\u4FBF\u5C06\u80DC\u8005\u7684 Git Worktree \u5408\u5E76\u56DE\u4E3B\u5206\u652F\uFF08\u672A\u5165\u9009\u65B9\u6848\u7684\u4E34\u65F6\u76EE\u5F55\u4F1A\u81EA\u52A8\u6E05\u7406\uFF09")
-    ),
-    h(
-      "div",
-      { className: "concerto-race-grid" },
-      candidates.map(({ label: lbl, task: ct2, member }) => {
-        const isWinner = race.winnerTaskId === ct2?.taskId;
-        const meta = STATE_META[ct2?.viewState || ct2?.state || "pending"] || STATE_META.pending;
-        const fileRefs = Array.isArray(ct2?.result?.artifactRefs) ? ct2.result.artifactRefs.filter((r) => typeof r === "string" && !/^(table|checklist|mindmap|diagram|board|html):|^event-|^view-/i.test(r)) : [];
-        return h(
-          "div",
-          { key: lbl, className: "concerto-race-col", "data-winner": isWinner ? "true" : void 0 },
-          h(
-            "div",
-            { style: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: 6 } },
-            h(
-              "div",
-              { style: { display: "flex", alignItems: "center", gap: 6 } },
-              h(MemberGlyph, { member, state: ct2?.state || "idle", size: 28 }),
-              h("strong", { style: { fontSize: "var(--cc-fs-meta)" } }, `\u65B9\u6848 ${lbl} \xB7 ${member.id}`)
-            ),
-            h(StateChip, { status: ct2?.viewState || ct2?.state || "pending", text: isWinner ? "\u{1F3C6} \u5DF2\u91C7\u7EB3" : meta.label })
-          ),
-          ct2?.result?.summary ? h("p", { style: { margin: 0, fontSize: "var(--cc-fs-caption)", color: "var(--cc-text-secondary)", whiteSpace: "pre-wrap" } }, ct2.result.summary) : h("p", { style: { margin: 0, fontSize: "var(--cc-fs-caption)", color: "var(--cc-text-muted)" } }, "\u7B49\u5F85\u8BE5\u6210\u5458\u63D0\u4EA4\u7ED3\u679C\u2026"),
-          fileRefs.length > 0 && h(
-            "div",
-            { style: { display: "flex", flexWrap: "wrap", gap: 4 } },
-            fileRefs.map((ref) => h("button", { key: ref, type: "button", className: "concerto-chip", onClick: () => onOpenFilePreview?.(ref, ct2.taskId) }, `\u{1F4C4} ${ref}`))
-          ),
-          ct2?.worktree && h(WorktreeActionBar, { sessionId, taskId: ct2.taskId, worktree: ct2.worktree, disabled }),
-          race.status !== "resolved" && ct2 && h("button", {
-            type: "button",
-            className: "concerto-btn concerto-btn--primary",
-            disabled: disabled || Boolean(busyId) || ct2.state === "cancelled",
-            onClick: () => pick(ct2.taskId)
-          }, busyId === ct2.taskId ? "\u91C7\u7EB3\u4E2D\u2026" : `\u{1F3C6} \u91C7\u7EB3\u65B9\u6848 ${lbl}`)
-        );
-      })
-    ),
-    err && h("div", { role: "alert", className: "concerto-field-error" }, err)
-  );
-}
-function CloseoutReportBar({ sessionId, goalCompletion, onPreview }) {
-  const [busy, setBusy] = import_react21.default.useState("");
-  const [notice, setNotice] = import_react21.default.useState("");
-  async function quickAction(kind) {
-    setBusy(kind);
-    setNotice("");
-    try {
-      const res = await request(`/runs/report?sessionId=${encodeURIComponent(sessionId)}`);
-      if (kind === "copy") {
-        await navigator.clipboard?.writeText?.(res.markdown || "");
-        setNotice("\u5DF2\u590D\u5236 Markdown \u7ED3\u9879\u4EA4\u4ED8\u5355\u5230\u526A\u8D34\u677F");
-      } else {
-        downloadTextFile(res.filename || "concerto-report.md", res.markdown || "", "text/markdown;charset=utf-8");
-        setNotice(`\u5DF2\u5BFC\u51FA ${res.filename || "concerto-report.md"}`);
-      }
-    } catch (error) {
-      setNotice(error?.message || "\u5BFC\u51FA\u5931\u8D25");
-    } finally {
-      setBusy("");
-    }
-  }
-  return h(
-    "div",
-    {
-      "data-concerto-closeout-report-bar": "true",
-      style: {
-        marginTop: 8,
-        padding: "8px 12px",
-        borderRadius: "var(--cc-radius-ctrl)",
-        border: "1px solid var(--cc-state-done)",
-        background: "var(--cc-card-nested-bg)",
-        display: "flex",
-        alignItems: "center",
-        justifyContent: "space-between",
-        gap: 8,
-        flexWrap: "wrap"
-      }
-    },
-    h(
-      "div",
-      { style: { fontSize: "var(--cc-fs-meta)", display: "flex", flexDirection: "column", gap: 2 } },
-      h("strong", null, "\u{1F389} \u76EE\u6807\u5DF2\u7ED3\u9879 \xB7 \u4E00\u952E\u751F\u6210\u4EA4\u4ED8\u590D\u76D8\u5355"),
-      notice && h("span", { role: "status", className: "concerto-quiet" }, notice)
-    ),
-    h(
-      "div",
-      { style: { display: "flex", gap: 6, flexWrap: "wrap" } },
-      h("button", {
-        type: "button",
-        className: "concerto-btn concerto-btn--primary",
-        disabled: Boolean(busy),
-        onClick: () => quickAction("copy")
-      }, busy === "copy" ? "\u6C47\u603B\u4E2D\u2026" : "\u{1F4CB} \u590D\u5236\u590D\u76D8\u5355"),
-      h("button", {
-        type: "button",
-        className: "concerto-btn",
-        disabled: Boolean(busy),
-        onClick: () => quickAction("download")
-      }, busy === "download" ? "\u5BFC\u51FA\u4E2D\u2026" : "\u2B07 \u5BFC\u51FA .md"),
-      h("button", {
-        type: "button",
-        className: "concerto-btn concerto-btn--ghost",
-        disabled: Boolean(busy),
-        onClick: () => onPreview?.()
-      }, "\u9884\u89C8")
-    )
-  );
-}
-function TeamMemoryDialog({ sessionId, disabled = false, onClose, onChanged }) {
-  const [tab, setTab] = import_react21.default.useState("skills");
-  const [loading, setLoading] = import_react21.default.useState(true);
-  const [data, setData] = import_react21.default.useState({ projectId: "", skills: [], experiences: [] });
-  const [err, setErr] = import_react21.default.useState("");
-  const [notice, setNotice] = import_react21.default.useState("");
-  const [editingSkill, setEditingSkill] = import_react21.default.useState(null);
-  const [editingExp, setEditingExp] = import_react21.default.useState(null);
-  const [saving, setSaving] = import_react21.default.useState(false);
-  const fileInputRef = import_react21.default.useRef(null);
-  const load = import_react21.default.useCallback(async () => {
-    setLoading(true);
-    setErr("");
-    try {
-      const res = await request(`/memory?sessionId=${encodeURIComponent(sessionId)}`);
-      setData({
-        projectId: res.projectId || "",
-        skills: Array.isArray(res.skills) ? res.skills : [],
-        experiences: Array.isArray(res.experiences) ? res.experiences : []
-      });
-    } catch (error) {
-      setErr(error?.message || "\u8BFB\u53D6\u56E2\u961F\u8BB0\u5FC6\u5931\u8D25");
-    } finally {
-      setLoading(false);
-    }
-  }, [sessionId]);
-  import_react21.default.useEffect(() => {
-    load();
-  }, [load]);
-  async function saveSkill(e) {
-    e.preventDefault();
-    if (!editingSkill?.title?.trim() || !editingSkill?.body?.trim()) return;
-    setSaving(true);
-    setErr("");
-    try {
-      await request("/memory/skill", {
-        method: "POST",
-        body: JSON.stringify({ sessionId, ...editingSkill })
-      });
-      setEditingSkill(null);
-      setNotice("\u5DF2\u4FDD\u5B58\u9879\u76EE\u89C4\u8303");
-      await load();
-      onChanged?.();
-    } catch (error) {
-      setErr(error?.message || "\u4FDD\u5B58\u89C4\u8303\u5931\u8D25");
-    } finally {
-      setSaving(false);
-    }
-  }
-  async function removeSkill(skillId) {
-    setSaving(true);
-    setErr("");
-    try {
-      await request("/memory/skill/delete", {
-        method: "POST",
-        body: JSON.stringify({ sessionId, skillId })
-      });
-      setNotice("\u5DF2\u5220\u9664\u89C4\u8303");
-      await load();
-      onChanged?.();
-    } catch (error) {
-      setErr(error?.message || "\u5220\u9664\u89C4\u8303\u5931\u8D25");
-    } finally {
-      setSaving(false);
-    }
-  }
-  async function saveExp(e) {
-    e.preventDefault();
-    if (!editingExp?.summary?.trim()) return;
-    setSaving(true);
-    setErr("");
-    try {
-      await request("/memory/experience", {
-        method: "POST",
-        body: JSON.stringify({ sessionId, ...editingExp })
-      });
-      setEditingExp(null);
-      setNotice("\u5DF2\u4FDD\u5B58\u8E29\u5751\u7ECF\u9A8C");
-      await load();
-      onChanged?.();
-    } catch (error) {
-      setErr(error?.message || "\u4FDD\u5B58\u7ECF\u9A8C\u5931\u8D25");
-    } finally {
-      setSaving(false);
-    }
-  }
-  async function removeExp(id) {
-    setSaving(true);
-    setErr("");
-    try {
-      await request("/memory/experience/delete", {
-        method: "POST",
-        body: JSON.stringify({ sessionId, id })
-      });
-      setNotice("\u5DF2\u79FB\u9664\u7ECF\u9A8C\u8BB0\u5F55");
-      await load();
-      onChanged?.();
-    } catch (error) {
-      setErr(error?.message || "\u79FB\u9664\u7ECF\u9A8C\u5931\u8D25");
-    } finally {
-      setSaving(false);
-    }
-  }
-  function exportMemoryJson() {
-    const payload = {
-      format: "concerto-team-memory/v1",
-      exportedAt: (/* @__PURE__ */ new Date()).toISOString(),
-      projectId: data.projectId,
-      skills: data.skills,
-      experiences: data.experiences
-    };
-    const slug = String(data.projectId || "project").replace(/[^a-zA-Z0-9._-]+/g, "-").slice(0, 40);
-    downloadTextFile(`concerto-memory-${slug}.json`, JSON.stringify(payload, null, 2), "application/json;charset=utf-8");
-    setNotice("\u5DF2\u5BFC\u51FA\u56E2\u961F\u8BB0\u5FC6\u5305\uFF0C\u53EF\u5728\u65B0\u9879\u76EE\u4E2D\u70B9\u51FB\u300C\u5BFC\u5165\u300D\u76F4\u63A5\u590D\u7528");
-  }
-  async function onImportFile(event) {
-    const file = event.target.files?.[0];
-    event.target.value = "";
-    if (!file) return;
-    setSaving(true);
-    setErr("");
-    try {
-      const parsed = JSON.parse(await file.text());
-      const res = await request("/memory/import", {
-        method: "POST",
-        body: JSON.stringify({
-          sessionId,
-          skills: Array.isArray(parsed?.skills) ? parsed.skills : [],
-          experiences: Array.isArray(parsed?.experiences) ? parsed.experiences : []
-        })
-      });
-      setNotice(`\u5DF2\u5BFC\u5165 ${res.importedSkills ?? 0} \u6761\u9879\u76EE\u89C4\u8303\u3001${res.importedExperiences ?? 0} \u6761\u8E29\u5751\u7ECF\u9A8C`);
-      await load();
-      onChanged?.();
-    } catch (error) {
-      setErr(error?.message || "\u5BFC\u5165\u5931\u8D25\uFF1A\u8BF7\u786E\u8BA4\u662F\u6709\u6548\u7684 Concerto \u56E2\u961F\u8BB0\u5FC6 JSON \u6587\u4EF6");
-    } finally {
-      setSaving(false);
-    }
-  }
-  return h(
-    InspectorDialog,
-    { title: "\u{1F9E0} \u56E2\u961F\u8BB0\u5FC6\u4E0E\u7ECF\u9A8C\u5E93", onClose },
-    h(
-      "div",
-      { className: "concerto-drawer-body", style: { display: "flex", flexDirection: "column", gap: 10 }, "data-concerto-team-memory": "true" },
-      h(
-        "div",
-        { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" } },
-        h(
-          "div",
-          { style: { display: "flex", gap: 6 } },
-          h("button", {
-            type: "button",
-            className: tab === "skills" ? "concerto-btn concerto-btn--primary" : "concerto-btn",
-            onClick: () => setTab("skills")
-          }, `\u9879\u76EE\u89C4\u8303 / Skill (${data.skills.length})`),
-          h("button", {
-            type: "button",
-            className: tab === "experiences" ? "concerto-btn concerto-btn--primary" : "concerto-btn",
-            onClick: () => setTab("experiences")
-          }, `\u8E29\u5751\u7ECF\u9A8C (${data.experiences.length})`)
-        ),
-        h(
-          "div",
-          { style: { display: "flex", gap: 6, flexWrap: "wrap" } },
-          h("button", { type: "button", className: "concerto-btn", disabled: loading || data.skills.length === 0 && data.experiences.length === 0, onClick: exportMemoryJson }, "\u2B07 \u5BFC\u51FA\u5E26\u5230\u65B0\u9879\u76EE"),
-          h("button", { type: "button", className: "concerto-btn", disabled: disabled || saving, onClick: () => fileInputRef.current?.click() }, "\u2B06 \u5BFC\u5165\u8BB0\u5FC6"),
-          h("input", { ref: fileInputRef, type: "file", accept: ".json,application/json", style: { display: "none" }, onChange: onImportFile })
-        )
-      ),
-      err && h("p", { role: "alert", className: "concerto-field-error" }, err),
-      notice && h("p", { role: "status", className: "concerto-quiet" }, notice),
-      loading && h("p", { className: "concerto-quiet" }, "\u6B63\u5728\u8BFB\u53D6\u56E2\u961F\u8BB0\u5FC6\u2026"),
-      !loading && tab === "skills" && h(
-        "div",
-        { style: { display: "flex", flexDirection: "column", gap: 8 } },
-        !editingSkill && h(
-          "div",
-          { style: { display: "flex", justifyContent: "flex-end" } },
-          h("button", {
-            type: "button",
-            className: "concerto-btn",
-            disabled: disabled || saving,
-            onClick: () => setEditingSkill({ id: "", title: "", whenToUse: "", body: "" })
-          }, "+ \u65B0\u589E\u9879\u76EE\u89C4\u8303")
-        ),
-        editingSkill && h(
-          "form",
-          { onSubmit: saveSkill, className: "concerto-acc-box", style: { display: "flex", flexDirection: "column", gap: 6 } },
-          h("strong", { style: { fontSize: "var(--cc-fs-meta)" } }, editingSkill.id ? `\u7F16\u8F91\u89C4\u8303\uFF1A${editingSkill.id}` : "\u65B0\u589E\u9879\u76EE\u89C4\u8303 / Skill"),
-          h("input", { className: "concerto-input", placeholder: "\u89C4\u8303\u6807\u9898\uFF08\u4F8B\u5982\uFF1AAPI \u9519\u8BEF\u7801\u4E0E\u9274\u6743\u7EA6\u5B9A\uFF09", value: editingSkill.title, onChange: (e) => setEditingSkill({ ...editingSkill, title: e.target.value }) }),
-          h("input", { className: "concerto-input", placeholder: "\u9002\u7528\u573A\u666F\uFF08\u53EF\u9009\uFF0C\u4F8B\u5982\uFF1A\u65B0\u589E\u6216\u4FEE\u6539\u8DEF\u7531\u65F6\uFF09", value: editingSkill.whenToUse, onChange: (e) => setEditingSkill({ ...editingSkill, whenToUse: e.target.value }) }),
-          h("textarea", { className: "concerto-input", rows: 4, placeholder: "\u5177\u4F53\u89C4\u8303\u5185\u5BB9\uFF08\u5C06\u81EA\u52A8\u5728\u540E\u7EED\u4EFB\u52A1\u6D3E\u53D1\u65F6\u6CE8\u5165\u7ED9\u56E2\u961F\u6210\u5458\uFF09\u2026", value: editingSkill.body, onChange: (e) => setEditingSkill({ ...editingSkill, body: e.target.value }) }),
-          h(
-            "div",
-            { style: { display: "flex", gap: 6 } },
-            h("button", { type: "submit", className: "concerto-btn concerto-btn--primary", disabled: saving || !editingSkill.title.trim() || !editingSkill.body.trim() }, saving ? "\u4FDD\u5B58\u4E2D\u2026" : "\u4FDD\u5B58\u89C4\u8303"),
-            h("button", { type: "button", className: "concerto-btn concerto-btn--ghost", onClick: () => setEditingSkill(null) }, "\u53D6\u6D88")
-          )
-        ),
-        data.skills.length === 0 && !editingSkill ? h("p", { className: "concerto-quiet" }, "\u6682\u65E0\u9879\u76EE\u89C4\u8303\u3002\u56E2\u961F\u7ED3\u9879\u6C89\u6DC0\u7684 Skill \u6216\u4F60\u624B\u52A8\u6DFB\u52A0\u7684\u89C4\u8303\u90FD\u4F1A\u5C55\u793A\u5728\u8FD9\u91CC\u3002") : data.skills.map((sk) => h(
-          "div",
-          { key: sk.id, className: "concerto-acc-box", style: { display: "flex", flexDirection: "column", gap: 4 } },
-          h(
-            "div",
-            { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 } },
-            h("strong", { style: { fontSize: "var(--cc-fs-meta)" } }, sk.title, " ", h("span", { className: "concerto-tag" }, `v${sk.version}`)),
-            h(
-              "div",
-              { style: { display: "flex", gap: 4 } },
-              h("button", { type: "button", className: "concerto-link", disabled: disabled || saving, onClick: () => setEditingSkill({ id: sk.id, title: sk.title, whenToUse: sk.whenToUse || "", body: sk.body || "" }) }, "\u7F16\u8F91"),
-              h("button", { type: "button", className: "concerto-link", disabled: disabled || saving, onClick: () => removeSkill(sk.id) }, "\u5220\u9664")
-            )
-          ),
-          sk.whenToUse && h("div", { style: { fontSize: "var(--cc-fs-caption)", color: "var(--cc-text-muted)" } }, `\u9002\u7528\uFF1A${sk.whenToUse}`),
-          h("pre", { style: { margin: 0, whiteSpace: "pre-wrap", wordBreak: "break-word", fontSize: "var(--cc-fs-caption)", color: "var(--cc-text-secondary)" } }, sk.body)
-        ))
-      ),
-      !loading && tab === "experiences" && h(
-        "div",
-        { style: { display: "flex", flexDirection: "column", gap: 8 } },
-        !editingExp && h(
-          "div",
-          { style: { display: "flex", justifyContent: "flex-end" } },
-          h("button", {
-            type: "button",
-            className: "concerto-btn",
-            disabled: disabled || saving,
-            onClick: () => setEditingExp({ id: "", kind: "lesson", summary: "", detail: "" })
-          }, "+ \u8BB0\u5F55\u8E29\u5751\u7ECF\u9A8C")
-        ),
-        editingExp && h(
-          "form",
-          { onSubmit: saveExp, className: "concerto-acc-box", style: { display: "flex", flexDirection: "column", gap: 6 } },
-          h("strong", { style: { fontSize: "var(--cc-fs-meta)" } }, editingExp.id ? "\u7F16\u8F91\u8E29\u5751\u7ECF\u9A8C" : "\u65B0\u589E\u8E29\u5751\u7ECF\u9A8C"),
-          h("input", { className: "concerto-input", placeholder: "\u4E00\u53E5\u8BDD\u7ED3\u8BBA\uFF08\u4F8B\u5982\uFF1APowerShell 5.1 \u4E0D\u652F\u6301 &&\uFF0C\u9700\u7528 ; \u8FDE\u63A5\uFF09", value: editingExp.summary, onChange: (e) => setEditingExp({ ...editingExp, summary: e.target.value }) }),
-          h("textarea", { className: "concerto-input", rows: 3, placeholder: "\u8865\u5145\u80CC\u666F\u6216\u9A8C\u8BC1\u8BC1\u636E\uFF08\u53EF\u9009\uFF09\u2026", value: editingExp.detail, onChange: (e) => setEditingExp({ ...editingExp, detail: e.target.value }) }),
-          h(
-            "div",
-            { style: { display: "flex", gap: 6 } },
-            h("button", { type: "submit", className: "concerto-btn concerto-btn--primary", disabled: saving || !editingExp.summary.trim() }, saving ? "\u4FDD\u5B58\u4E2D\u2026" : "\u4FDD\u5B58\u7ECF\u9A8C"),
-            h("button", { type: "button", className: "concerto-btn concerto-btn--ghost", onClick: () => setEditingExp(null) }, "\u53D6\u6D88")
-          )
-        ),
-        data.experiences.length === 0 && !editingExp ? h("p", { className: "concerto-quiet" }, "\u6682\u65E0\u8E29\u5751\u7ECF\u9A8C\u8BB0\u5F55\u3002\u6267\u884C\u8FC7\u7A0B\u4E2D\u9A8C\u8BC1\u8FC7\u7684\u7ECF\u9A8C\u6216\u624B\u52A8\u8BB0\u5F55\u90FD\u4F1A\u96C6\u4E2D\u5728\u6B64\u3002") : data.experiences.map((exp) => h(
-          "div",
-          { key: exp.id, className: "concerto-acc-box", style: { display: "flex", flexDirection: "column", gap: 4 } },
-          h(
-            "div",
-            { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 } },
-            h("strong", { style: { fontSize: "var(--cc-fs-meta)" } }, exp.verified ? "\u2705 " : "\u{1F4DD} ", exp.summary),
-            h(
-              "div",
-              { style: { display: "flex", gap: 4 } },
-              h("button", { type: "button", className: "concerto-link", disabled: disabled || saving, onClick: () => setEditingExp({ id: exp.id, kind: exp.kind || "lesson", summary: exp.summary, detail: exp.detail || "" }) }, "\u7F16\u8F91"),
-              h("button", { type: "button", className: "concerto-link", disabled: disabled || saving, onClick: () => removeExp(exp.id) }, "\u5220\u9664")
-            )
-          ),
-          exp.detail && h("div", { style: { fontSize: "var(--cc-fs-caption)", color: "var(--cc-text-secondary)", whiteSpace: "pre-wrap" } }, exp.detail)
-        ))
-      )
-    )
-  );
-}
-function LiveOrchestraStage({ members = [], snapshot, tasks = [], pending = [], capByMemberId, selectedMemberId, onOpenMember, onDropTask = null }) {
-  const stageRef = import_react21.default.useRef(null);
-  const nodeRefs = import_react21.default.useRef(/* @__PURE__ */ new Map());
-  const [coords, setCoords] = import_react21.default.useState({ width: 0, height: 0, points: {} });
-  const seenCompletedRef = import_react21.default.useRef(null);
-  const [celebrating, setCelebrating] = import_react21.default.useState(() => /* @__PURE__ */ new Set());
-  const [dropTargetMember, setDropTargetMember] = import_react21.default.useState("");
-  const cmdMember = members.find((m) => m.roleKind === "commander") || null;
-  const workerMembers = members.filter((m) => m.roleKind === "worker");
-  const reviewerMembers = members.filter((m) => m.roleKind === "reviewer");
-  import_react21.default.useEffect(() => {
-    const completedIds = new Set(tasks.filter((t) => t.state === "completed").map((t) => t.taskId));
-    if (seenCompletedRef.current === null) {
-      seenCompletedRef.current = completedIds;
-      return;
-    }
-    const newlyDone = tasks.filter((t) => t.state === "completed" && !seenCompletedRef.current.has(t.taskId));
-    seenCompletedRef.current = completedIds;
-    if (newlyDone.length === 0) return;
-    const execs2 = Array.isArray(snapshot?.executions) ? snapshot.executions : [];
-    const winners = /* @__PURE__ */ new Set();
-    for (const t of newlyDone) {
-      if (t.memberId) winners.add(t.memberId);
-      const lastExec = [...execs2].reverse().find((e) => e.taskId === t.taskId && e.memberId);
-      if (lastExec?.memberId) winners.add(lastExec.memberId);
-    }
-    if (winners.size === 0) return;
-    setCelebrating((prev) => /* @__PURE__ */ new Set([...prev, ...winners]));
-    const timer = setTimeout(() => {
-      setCelebrating((prev) => {
-        const next = new Set(prev);
-        for (const id of winners) next.delete(id);
-        return next;
-      });
-    }, 1800);
-    return () => clearTimeout(timer);
-  }, [tasks, snapshot?.executions]);
-  const measure = import_react21.default.useCallback(() => {
-    const stageEl = stageRef.current;
-    if (!stageEl) return;
-    const sr2 = stageEl.getBoundingClientRect();
-    if (!sr2.width || !sr2.height) return;
-    const pts = {};
-    for (const [id, el] of nodeRefs.current.entries()) {
-      if (!el) continue;
-      const r = el.getBoundingClientRect();
-      pts[id] = {
-        x: r.left - sr2.left + r.width / 2,
-        y: r.top - sr2.top + r.height / 2,
-        top: r.top - sr2.top,
-        bottom: r.bottom - sr2.top
-      };
-    }
-    setCoords({ width: sr2.width, height: sr2.height, points: pts });
-  }, []);
-  import_react21.default.useLayoutEffect(() => {
-    measure();
-    const stageEl = stageRef.current;
-    if (!stageEl || typeof ResizeObserver !== "function") return;
-    const ro = new ResizeObserver(() => measure());
-    ro.observe(stageEl);
-    return () => ro.disconnect();
-  }, [measure, members.length, tasks.length]);
-  const renderSprite = (member) => {
-    const st2 = memberState(snapshot, member);
-    const memberPending = pending.filter((r) => r.memberId === member.id);
-    const count = memberPending.length;
-    const capInfo = capByMemberId.get(member.id);
-    const capBadge = capInfo ? formatCapabilitySummary(capInfo).badge : "";
-    const liveActivity = deriveMemberActivity(member, snapshot);
-    const actLine = liveActivity || capInfo?.persona || capBadge;
-    const isHopping = celebrating.has(member.id);
-    const canReceiveDrop = Boolean(onDropTask && member.roleKind === "worker");
-    let bubbleText = "";
-    let bubbleTone = "active";
-    if (isHopping) {
-      bubbleText = "\u2713 \u5DF2\u4EA4\u4ED8";
-      bubbleTone = "done";
-    } else if (memberPending.length > 0) {
-      bubbleText = memberPending[0].kind === "approval" ? "\u7B49\u5F85\u4F60\u786E\u8BA4\u6743\u9650" : "\u5411\u4F60\u63D0\u95EE\u4E2D\u2026";
-      bubbleTone = "attention";
-    } else if (st2 === "running" || st2 === "review") {
-      const shortAct = liveActivity ? liveActivity.replace(/^[^·]+·\s*/, "").slice(0, 22) : "";
-      bubbleText = shortAct || (st2 === "review" ? "\u5BA1\u67E5\u4EA4\u4ED8\u4E2D\u2026" : "\u6B63\u5728\u6267\u884C\u4E2D\u2026");
-      bubbleTone = "active";
-    }
-    return h(
-      "div",
-      {
-        key: member.id,
-        ref: (el) => {
-          if (el) nodeRefs.current.set(member.id, el);
-          else nodeRefs.current.delete(member.id);
-        },
-        className: `concerto-live-node-wrap${isHopping ? " concerto-live-node--celebrate" : ""}${dropTargetMember === member.id ? " concerto-live-node--drop-target" : ""}`,
-        "data-concerto-stage-member": member.id,
-        onDragOver: canReceiveDrop ? (e) => {
-          e.preventDefault();
-          if (dropTargetMember !== member.id) setDropTargetMember(member.id);
-        } : void 0,
-        onDragLeave: canReceiveDrop ? () => {
-          if (dropTargetMember === member.id) setDropTargetMember("");
-        } : void 0,
-        onDrop: canReceiveDrop ? (e) => {
-          e.preventDefault();
-          const taskId = e.dataTransfer?.getData("text/concerto-task-id") || "";
-          setDropTargetMember("");
-          if (taskId) onDropTask(taskId, member.id);
-        } : void 0
-      },
-      bubbleText && h("div", {
-        className: "concerto-speech-bubble",
-        "data-tone": bubbleTone,
-        "data-concerto-speech-bubble": member.id
-      }, bubbleText),
-      h(MemberSprite, {
-        member,
-        state: st2,
-        activityLine: actLine,
-        count,
-        selected: selectedMemberId === member.id,
-        onClick: () => onOpenMember?.(member.id)
-      })
-    );
-  };
-  if (!cmdMember || workerMembers.length === 0 && reviewerMembers.length === 0) {
-    return h(
-      "div",
-      { className: "concerto-roster-strip", "data-concerto-section": "roster", "aria-label": "\u4E50\u56E2\u6210\u5458" },
-      members.map(renderSprite)
-    );
-  }
-  const activePulses = [];
-  const seenPulseKeys = /* @__PURE__ */ new Set();
-  const addPulse = (fromId, toId, kind) => {
-    const key = `${fromId}->${toId}:${kind}`;
-    if (!fromId || !toId || fromId === toId || seenPulseKeys.has(key)) return;
-    seenPulseKeys.add(key);
-    activePulses.push({ key, fromId, toId, kind });
-  };
-  const execs = Array.isArray(snapshot?.executions) ? snapshot.executions : [];
-  for (const w of workerMembers) {
-    if (["running", "waiting_input", "waiting_approval"].includes(memberState(snapshot, w))) {
-      addPulse(cmdMember.id, w.id, "dispatch");
-    }
-  }
-  for (const t of tasks) {
-    if (t.state === "review") {
-      const workerExec = [...execs].reverse().find((e) => e.taskId === t.taskId && e.kind !== "reviewer" && e.memberId);
-      const revExec = t.reviewExecutionId ? execs.find((e) => e.executionId === t.reviewExecutionId) : [...execs].reverse().find((e) => e.taskId === t.taskId && e.kind === "reviewer" && e.memberId);
-      const fromWorker = workerExec?.memberId || t.memberId;
-      const toReviewer = revExec?.memberId || reviewerMembers[0]?.id;
-      if (fromWorker && toReviewer) {
-        addPulse(fromWorker, toReviewer, "handoff");
-      } else if (toReviewer) {
-        addPulse(cmdMember.id, toReviewer, "handoff");
-      }
-    }
-  }
-  const makeCurve = (a, b, kind) => {
-    if (!a || !b) return "";
-    if (kind === "handoff") {
-      const midX = (a.x + b.x) / 2;
-      const liftY = Math.min(a.y, b.y) - 24;
-      return `M ${a.x.toFixed(1)} ${a.y.toFixed(1)} Q ${midX.toFixed(1)} ${liftY.toFixed(1)}, ${b.x.toFixed(1)} ${b.y.toFixed(1)}`;
-    }
-    const startY = a.bottom ?? a.y;
-    const endY = b.top ?? b.y;
-    const midY = (startY + endY) / 2;
-    return `M ${a.x.toFixed(1)} ${startY.toFixed(1)} C ${a.x.toFixed(1)} ${midY.toFixed(1)}, ${b.x.toFixed(1)} ${midY.toFixed(1)}, ${b.x.toFixed(1)} ${endY.toFixed(1)}`;
-  };
-  const cmdPt = coords.points[cmdMember.id];
-  return h(
-    "div",
-    {
-      ref: stageRef,
-      className: "concerto-live-stage",
-      "data-concerto-section": "roster",
-      "data-concerto-live-stage": "true",
-      "aria-label": "\u4E50\u56E2\u5B9E\u65F6\u6F14\u594F\u821E\u53F0"
-    },
-    coords.width > 0 && coords.height > 0 && h(
-      "svg",
-      {
-        className: "concerto-live-stage-overlay",
-        viewBox: `0 0 ${coords.width} ${coords.height}`,
-        "aria-hidden": true
-      },
-      // 静态拓扑参考线（指挥者 -> 各成员）
-      cmdPt && [...workerMembers, ...reviewerMembers].map((m) => {
-        const pt2 = coords.points[m.id];
-        const d = makeCurve(cmdPt, pt2, "idle");
-        return d ? h("path", { key: `idle-${m.id}`, className: "concerto-stage-arc--idle", d }) : null;
-      }),
-      // 实时点对点协作光脉 + 滑动光点
-      activePulses.map((p) => {
-        const a = coords.points[p.fromId];
-        const b = coords.points[p.toId];
-        const d = makeCurve(a, b, p.kind);
-        if (!d) return null;
-        const pathId = `concerto-pulse-${p.key.replace(/[^a-zA-Z0-9_-]/g, "_")}`;
-        return h(
-          "g",
-          { key: p.key, "data-concerto-pulse": p.kind, "data-pulse-from": p.fromId, "data-pulse-to": p.toId },
-          h("path", {
-            id: pathId,
-            className: p.kind === "handoff" ? "concerto-stage-arc--handoff" : "concerto-stage-arc--dispatch",
-            d
-          }),
-          h("circle", {
-            r: 3.5,
-            className: p.kind === "handoff" ? "concerto-stage-pulse-dot--handoff" : "concerto-stage-pulse-dot"
-          }, h("animateMotion", { dur: p.kind === "handoff" ? "1.4s" : "1.6s", repeatCount: "indefinite", path: d }))
-        );
-      })
-    ),
-    h("div", { className: "concerto-live-stage-row" }, renderSprite(cmdMember)),
-    h(
-      "div",
-      { className: "concerto-live-stage-wings" },
-      workerMembers.length > 0 && h("div", { className: "concerto-live-stage-wing" }, workerMembers.map(renderSprite)),
-      reviewerMembers.length > 0 && h("div", { className: "concerto-live-stage-wing" }, reviewerMembers.map(renderSprite))
-    )
-  );
-}
-function formatRadarDuration(ms) {
-  if (!Number.isFinite(ms) || ms <= 0) return "0s";
-  const sec = Math.round(ms / 1e3);
-  if (sec < 60) return `${sec}s`;
-  const min = Math.floor(sec / 60);
-  const rem = sec % 60;
-  return rem > 0 ? `${min}m ${rem}s` : `${min}m`;
-}
-function RunMetricsRadar({ metrics }) {
-  if (!metrics) return null;
-  const isHot = metrics.elapsedMs > 20 * 60 * 1e3 || metrics.totalReworks >= 3;
-  return h(
-    "div",
-    {
-      "data-concerto-metrics-radar": "true",
-      style: {
-        marginTop: 6,
-        padding: "6px 10px",
-        borderRadius: "var(--cc-radius-ctrl)",
-        border: `1px solid ${isHot ? "var(--cc-state-attention)" : "var(--cc-border-subtle)"}`,
-        background: "var(--cc-card-nested-bg)",
-        display: "flex",
-        flexWrap: "wrap",
-        alignItems: "center",
-        gap: "6px 12px",
-        fontSize: "var(--cc-fs-caption)",
-        color: "var(--cc-text-secondary)"
-      }
-    },
-    h("span", { className: "concerto-num" }, `\u23F1 \u8017\u65F6 ${formatRadarDuration(metrics.elapsedMs)}`),
-    h("span", { className: "concerto-num" }, `\u{1FA99} \u4F30\u7B97 ~${(metrics.estimatedTokens || 0).toLocaleString()} tok`),
-    h(
-      "span",
-      { className: "concerto-num", style: metrics.totalReworks >= 3 ? { color: "var(--cc-state-attention)", fontWeight: "var(--cc-fw-strong)" } : void 0 },
-      `\u{1F501} \u8FD4\u5DE5 ${metrics.totalReworks || 0} \u6B21`
-    ),
-    Array.isArray(metrics.byMember) && metrics.byMember.slice(0, 4).map((m) => h("span", {
-      key: m.memberId,
-      className: "concerto-chip concerto-num",
-      title: `${m.memberId}: \u8017\u65F6 ${formatRadarDuration(m.durationMs)} \xB7 \u4F30\u7B97 ~${m.estimatedTokens} tok \xB7 \u8FD4\u5DE5 ${m.reworks} \u6B21`
-    }, `${m.memberId} \xB7 ${formatRadarDuration(m.durationMs)}`))
-  );
-}
-function LiveExecutionTerminal({ sessionId, taskId, executionId, isRunning = false }) {
-  const [open, setOpen] = import_react21.default.useState(isRunning);
-  const [text, setText] = import_react21.default.useState("");
-  const [commands, setCommands] = import_react21.default.useState([]);
-  const [files, setFiles] = import_react21.default.useState([]);
-  const [loading, setLoading] = import_react21.default.useState(false);
-  const preRef = import_react21.default.useRef(null);
-  import_react21.default.useEffect(() => {
-    if (!open || !sessionId || !executionId) return;
-    let active = true;
-    setLoading(true);
-    request(`/executions/stream?sessionId=${encodeURIComponent(sessionId)}&executionId=${encodeURIComponent(executionId)}`).then((res) => {
-      if (!active || !res?.stream) return;
-      setText(res.stream.text || "");
-      setCommands(Array.isArray(res.stream.commands) ? res.stream.commands : []);
-      setFiles(Array.isArray(res.stream.files) ? res.stream.files : []);
-    }).catch(() => {
-    }).finally(() => {
-      if (active) setLoading(false);
-    });
-    const unsub = subscribeExecutionStream(sessionId, (ev) => {
-      if (ev?.executionId !== executionId) return;
-      if (typeof ev.text === "string" && ev.text) {
-        setText((prev) => {
-          const next = prev + ev.text;
-          return next.length > 16384 ? next.slice(next.length - 16384) : next;
-        });
-      }
-    });
-    return () => {
-      active = false;
-      unsub();
-    };
-  }, [open, sessionId, executionId]);
-  import_react21.default.useEffect(() => {
-    if (preRef.current) preRef.current.scrollTop = preRef.current.scrollHeight;
-  }, [text]);
-  return h(
-    "div",
-    {
-      "data-concerto-live-terminal": executionId,
-      style: { marginBottom: 8 }
-    },
-    h("button", {
-      type: "button",
-      className: "concerto-btn",
-      onClick: () => setOpen((v) => !v)
-    }, open ? "\u6536\u8D77\u5B9E\u65F6\u8F93\u51FA\u6D41" : isRunning ? "\u{1F4FA} \u67E5\u770B\u5B9E\u65F6\u8F93\u51FA\u6D41\uFF08\u8FD0\u884C\u4E2D\uFF09" : "\u{1F4FA} \u67E5\u770B\u6267\u884C\u7EC8\u7AEF\u8F93\u51FA"),
-    open && h(
-      "div",
-      {
-        className: "concerto-acc-box",
-        style: { marginTop: 6, padding: "8px 10px", display: "flex", flexDirection: "column", gap: 6 }
-      },
-      commands.length > 0 && h(
-        "div",
-        { style: { display: "flex", flexWrap: "wrap", gap: 4, fontSize: "var(--cc-fs-caption)" } },
-        h("strong", null, "\u6700\u8FD1\u547D\u4EE4\uFF1A"),
-        commands.slice(-4).map((c, idx) => h(
-          "span",
-          { key: idx, className: "concerto-chip concerto-id" },
-          `${c.exitCode === 0 ? "\u2713" : "\xB7"} ${c.command.slice(0, 48)}`
-        ))
-      ),
-      files.length > 0 && h(
-        "div",
-        { style: { display: "flex", flexWrap: "wrap", gap: 4, fontSize: "var(--cc-fs-caption)" } },
-        h("strong", null, "\u6539\u52A8\u6587\u4EF6\uFF1A"),
-        files.slice(-6).map((f) => h("span", { key: f, className: "concerto-chip concerto-id" }, f))
-      ),
-      h("pre", {
-        ref: preRef,
-        style: {
-          margin: 0,
-          maxHeight: 220,
-          overflow: "auto",
-          padding: 8,
-          borderRadius: "var(--cc-radius-ctrl)",
-          background: "var(--cc-card-nested-bg)",
-          fontFamily: "var(--cc-font-mono)",
-          fontSize: "var(--cc-fs-code)",
-          whiteSpace: "pre-wrap",
-          wordBreak: "break-word"
-        }
-      }, loading && !text ? "\u6B63\u5728\u8FDE\u63A5\u5B9E\u65F6\u8F93\u51FA\u6D41\u2026" : text || "\u6682\u65E0\u589E\u91CF\u8F93\u51FA\uFF0C\u7B49\u5F85\u6210\u5458\u8F93\u51FA\u6D41\u2026")
-    )
-  );
-}
-function ApprovalRulesDialog({ sessionId, rules, disabled = false, onClose, onUpdated }) {
-  const [autoReadonly, setAutoReadonly] = import_react21.default.useState(Boolean(rules?.autoApproveReadonly));
-  const [whitelist, setWhitelist] = import_react21.default.useState(Array.isArray(rules?.commandWhitelist) ? rules.commandWhitelist : []);
-  const [draft, setDraft] = import_react21.default.useState("");
-  const [saving, setSaving] = import_react21.default.useState(false);
-  const [err, setErr] = import_react21.default.useState("");
-  async function save(patch) {
-    setSaving(true);
-    setErr("");
-    try {
-      const res = await request("/runs/approval-rules", {
-        method: "POST",
-        body: JSON.stringify({ sessionId, ...patch })
-      });
-      if (res?.approvalRules) {
-        setAutoReadonly(Boolean(res.approvalRules.autoApproveReadonly));
-        setWhitelist(Array.isArray(res.approvalRules.commandWhitelist) ? res.approvalRules.commandWhitelist : []);
-      }
-      onUpdated?.();
-    } catch (error) {
-      setErr(error?.message || "\u4FDD\u5B58\u5BA1\u6279\u7B56\u7565\u5931\u8D25");
-    } finally {
-      setSaving(false);
-    }
-  }
-  return h(
-    InspectorDialog,
-    { title: "\u{1F6E1}\uFE0F \u5BA1\u6279\u7B56\u7565\u4E0E\u547D\u4EE4\u767D\u540D\u5355", onClose },
-    h(
-      "div",
-      { className: "concerto-drawer-body", style: { display: "flex", flexDirection: "column", gap: 10 }, "data-concerto-approval-rules": "true" },
-      h(
-        "label",
-        { className: "concerto-set-check" },
-        h("input", {
-          type: "checkbox",
-          checked: autoReadonly,
-          disabled: disabled || saving,
-          onChange: (e) => save({ autoApproveReadonly: e.target.checked })
+          context: quickAsk.context,
+          activeExecution: quickAsk.context?.activeExecution || null,
+          defaultTargetMode: quickAsk.context?.targetMode || "commander",
+          themeVars: hostTheme.cssVars,
+          onClose: closeQuickAsk,
+          onSent: () => refresh()
         }),
-        h("span", null, "\u5B89\u5168\u53EA\u8BFB\u547D\u4EE4\u81EA\u52A8\u653E\u884C\uFF08\u81EA\u52A8\u6279\u51C6 git status/diff/log\u3001ls/rg/find\u3001npm test/pytest/tsc \u7B49\u53EA\u8BFB\u6216\u6D4B\u8BD5\u547D\u4EE4\uFF0C\u62E6\u622A\u542B\u7BA1\u9053/\u91CD\u5B9A\u5411/\u5220\u9664\u7684\u5371\u9669\u547D\u4EE4\uFF09")
+        selectionAsk.bubble && h("button", {
+          type: "button",
+          className: "concerto-surface concerto-selection-ask",
+          "data-concerto-selection-ask": "true",
+          style: { ...hostTheme.cssVars, left: selectionAsk.bubble.left, top: selectionAsk.bubble.top },
+          title: "\u628A\u9009\u4E2D\u7684\u5185\u5BB9\u4F5C\u4E3A\u5F15\u7528\uFF0C\u5411\u6307\u6325\u8005\u8FFD\u95EE",
+          onMouseDown: (event) => event.preventDefault(),
+          onClick: () => selectionAsk.accept()
+        }, "\u{1F4AC} \u8FFD\u95EE\u9009\u4E2D\u5185\u5BB9")
       ),
-      h(
-        "div",
-        { style: { display: "flex", flexDirection: "column", gap: 6 } },
-        h("strong", { style: { fontSize: "var(--cc-fs-meta)" } }, `\u672C\u6B21\u8FD0\u884C\u547D\u4EE4\u767D\u540D\u5355\uFF08${whitelist.length}\uFF09`),
-        h(
-          "form",
-          {
-            style: { display: "flex", gap: 6 },
-            onSubmit: (e) => {
-              e.preventDefault();
-              if (!draft.trim()) return;
-              const prefix = draft.trim();
-              setDraft("");
-              save({ addPrefix: prefix });
-            }
-          },
-          h("input", {
-            className: "concerto-input concerto-id",
-            style: { flex: 1 },
-            disabled: disabled || saving,
-            value: draft,
-            placeholder: "\u8F93\u5165\u547D\u4EE4\u524D\u7F00\uFF0C\u4F8B\u5982 npm run lint / cargo check",
-            onChange: (e) => setDraft(e.target.value)
-          }),
-          h("button", { type: "submit", className: "concerto-btn concerto-btn--primary", disabled: disabled || saving || !draft.trim() }, "\u6DFB\u52A0")
-        ),
-        whitelist.length === 0 ? h("p", { className: "concerto-quiet" }, "\u6682\u65E0\u81EA\u5B9A\u4E49\u767D\u540D\u5355\u524D\u7F00\u3002\u4E5F\u53EF\u5728\u5BA1\u6279\u5F39\u7A97\u70B9\u51FB\u300C\u59CB\u7EC8\u5141\u8BB8\u300D\u4E00\u952E\u6DFB\u52A0\u3002") : h(
-          "div",
-          { style: { display: "flex", flexWrap: "wrap", gap: 6 } },
-          whitelist.map((prefix) => h(
-            "span",
-            { key: prefix, className: "concerto-chip concerto-id", style: { display: "inline-flex", alignItems: "center", gap: 4 } },
-            prefix,
-            h("button", {
-              type: "button",
-              className: "concerto-link",
-              disabled: disabled || saving,
-              "aria-label": `\u79FB\u9664\u767D\u540D\u5355 ${prefix}`,
-              onClick: () => save({ removePrefix: prefix })
-            }, "\xD7")
-          ))
-        )
-      ),
-      err && h("p", { role: "alert", className: "concerto-field-error" }, err)
-    )
-  );
-}
-function WorktreeCloseoutPanel({ sessionId, worktreeCount, disabled = false, onMerged }) {
-  const [inspectData, setInspectData] = import_react21.default.useState(null);
-  const [loading, setLoading] = import_react21.default.useState(false);
-  const [merging, setMerging] = import_react21.default.useState(false);
-  const [mergeResult, setMergeResult] = import_react21.default.useState(null);
-  const [err, setErr] = import_react21.default.useState("");
-  const runInspect = import_react21.default.useCallback(async () => {
-    setLoading(true);
-    setErr("");
-    try {
-      const res = await request(`/worktree/batch-inspect?sessionId=${encodeURIComponent(sessionId)}`);
-      setInspectData(res);
-    } catch (error) {
-      setErr(error?.message || "\u9884\u68C0 Worktree \u5931\u8D25");
-    } finally {
-      setLoading(false);
-    }
-  }, [sessionId]);
-  import_react21.default.useEffect(() => {
-    runInspect();
-  }, [runInspect, worktreeCount]);
-  async function runBatchMerge() {
-    setMerging(true);
-    setErr("");
-    setMergeResult(null);
-    try {
-      const res = await request("/worktree/batch-merge", {
-        method: "POST",
-        body: JSON.stringify({ sessionId, cleanupAfterMerge: true })
-      });
-      setMergeResult(res);
-      await runInspect();
-      onMerged?.();
-    } catch (error) {
-      setErr(error?.message || "\u6279\u91CF\u5408\u5E76\u5931\u8D25");
-    } finally {
-      setMerging(false);
-    }
-  }
-  if (!inspectData || inspectData.mergeableCount === 0) return null;
-  return h(
-    "section",
-    {
-      className: "concerto-acc-box",
-      "data-concerto-worktree-closeout": "true",
-      style: { display: "flex", flexDirection: "column", gap: 8, marginBottom: 10 }
-    },
-    h(
-      "div",
-      { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap" } },
-      h("strong", { style: { fontSize: "var(--cc-fs-meta)" } }, `\u{1F33F} Worktree \u7EDF\u4E00\u6536\u53E3\u9762\u677F\uFF08${inspectData.mergeableCount} \u4E2A\u5F85\u5408\u5E76\u5206\u652F\uFF09`),
-      h(
-        "div",
-        { style: { display: "flex", gap: 6 } },
-        h("button", { type: "button", className: "concerto-btn", disabled: loading || merging, onClick: runInspect }, loading ? "\u9884\u68C0\u4E2D\u2026" : "\u91CD\u65B0\u9884\u68C0"),
-        h(
-          "button",
-          { type: "button", className: "concerto-btn concerto-btn--primary", disabled: disabled || merging, onClick: runBatchMerge },
-          merging ? "\u5408\u5E76\u4E2D\u2026" : "\u{1F680} \u4E00\u952E\u6279\u91CF\u5408\u5E76\u5E76\u6E05\u7406"
-        )
-      )
-    ),
-    inspectData.overlaps?.length > 0 && h("div", {
-      role: "status",
-      style: { fontSize: "var(--cc-fs-caption)", color: "var(--cc-state-attention)" }
-    }, `\u26A0\uFE0F \u68C0\u6D4B\u5230 ${inspectData.overlaps.length} \u4E2A\u4EA4\u53C9\u4FEE\u6539\u6587\u4EF6\uFF1A${inspectData.overlaps.map((o) => `${o.file} (${o.taskIds.join(" / ")})`).join("\u3001")}\uFF0C\u6279\u91CF\u5408\u5E76\u9047\u51B2\u7A81\u65F6\u4F1A\u81EA\u52A8\u4E2D\u6B62\u4FDD\u62A4\u4E3B\u5206\u652F\u3002`),
-    h(
-      "div",
-      { style: { display: "flex", flexDirection: "column", gap: 4 } },
-      inspectData.items.filter((i) => i.exists).map((item) => h(
-        "div",
-        {
-          key: item.taskId,
-          style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, fontSize: "var(--cc-fs-caption)", padding: "4px 8px", borderRadius: "var(--cc-radius-ctrl)", background: "var(--cc-card-nested-bg)" }
-        },
-        h("span", null, h("strong", null, item.taskId), " ", item.title, " ", h("code", null, item.branch || "")),
-        h(
-          "span",
-          { style: { color: item.conflictRisk === "overlap" ? "var(--cc-state-attention)" : "var(--cc-state-done)" } },
-          item.conflictRisk === "overlap" ? `\u26A0\uFE0F ${item.fileCount} \u6587\u4EF6\uFF08\u6709\u4EA4\u53C9\uFF09` : `\u2713 ${item.fileCount} \u6587\u4EF6\u53EF\u5408\u5E76`
-        )
-      ))
-    ),
-    mergeResult && h(
-      "p",
-      { role: "status", className: "concerto-quiet" },
-      mergeResult.ok ? `\u2705 \u5DF2\u6210\u529F\u5408\u5E76\u5E76\u6E05\u7406 ${mergeResult.mergedCount} \u4E2A Worktree \u5206\u652F\u3002` : `\u5DF2\u5408\u5E76 ${mergeResult.mergedCount} \u4E2A\uFF0C\u5728 ${mergeResult.failedTaskId} \u5904\u505C\u6B62\uFF1A${mergeResult.results?.at(-1)?.detail || "\u5B58\u5728\u51B2\u7A81"}`
-    ),
-    err && h("p", { role: "alert", className: "concerto-field-error" }, err)
-  );
-}
-function CommandPaletteDialog({
-  tasks = [],
-  members = [],
-  viewObjects = [],
-  dispatchPaused = false,
-  notifyPrefs = { sound: false, desktop: false },
-  canAct = false,
-  onClose,
-  onChangeTab,
-  onJumpTask,
-  onOpenMember,
-  onJumpObject,
-  onOpenMemory,
-  onOpenApprovalRules,
-  onOpenReport,
-  onTogglePause,
-  onToggleSound,
-  onToggleDesktop,
-  onRefresh,
-  onSuggest
-}) {
-  const [query, setQuery] = import_react21.default.useState("");
-  const [activeIdx, setActiveIdx] = import_react21.default.useState(0);
-  const inputRef = import_react21.default.useRef(null);
-  import_react21.default.useEffect(() => {
-    inputRef.current?.focus();
-  }, []);
-  const items = import_react21.default.useMemo(() => {
-    const q2 = query.trim().toLowerCase();
-    const all = [
-      { id: "act-overview", label: "\u5207\u6362\u5230 \u6982\u89C8\u9875\u7B7E", hint: "\u5BFC\u822A", run: () => onChangeTab("overview") },
-      { id: "act-tasks", label: "\u5207\u6362\u5230 \u4EFB\u52A1\u770B\u677F", hint: "\u5BFC\u822A", run: () => onChangeTab("tasks") },
-      { id: "act-artifacts", label: "\u5207\u6362\u5230 \u6210\u679C\u4EA7\u7269\u9875\u7B7E", hint: "\u5BFC\u822A", run: () => onChangeTab("artifacts") },
-      { id: "act-memory", label: "\u{1F9E0} \u6253\u5F00\u56E2\u961F\u8BB0\u5FC6\u4E0E\u7ECF\u9A8C\u5E93", hint: "\u8BB0\u5FC6", run: onOpenMemory },
-      { id: "act-approval", label: "\u{1F6E1}\uFE0F \u6253\u5F00\u5BA1\u6279\u7B56\u7565\u4E0E\u767D\u540D\u5355", hint: "\u5B89\u5168", run: onOpenApprovalRules },
-      { id: "act-report", label: "\u{1F4CB} \u5BFC\u51FA\u7ED3\u9879\u4EA4\u4ED8\u590D\u76D8\u5355", hint: "\u62A5\u544A", run: onOpenReport },
-      ...canAct ? [{ id: "act-pause", label: dispatchPaused ? "\u25B6 \u6062\u590D\u4EFB\u52A1\u6D3E\u53D1" : "\u23F8 \u6682\u505C\u4EFB\u52A1\u6D3E\u53D1", hint: "\u63A7\u5236", run: onTogglePause }] : [],
-      { id: "act-sound", label: notifyPrefs.sound ? "\u{1F515} \u5173\u95ED\u4E50\u56E2\u63D0\u793A\u97F3" : "\u{1F514} \u5F00\u542F\u4E50\u56E2\u63D0\u793A\u97F3", hint: "\u901A\u77E5", run: () => {
-        onToggleSound();
-        onClose();
-      } },
-      { id: "act-desktop", label: notifyPrefs.desktop ? "\u{1F5A5} \u5173\u95ED\u684C\u9762\u7CFB\u7EDF\u901A\u77E5" : "\u{1F5A5} \u5F00\u542F\u684C\u9762\u7CFB\u7EDF\u901A\u77E5", hint: "\u901A\u77E5", run: () => {
-        onToggleDesktop();
-        onClose();
-      } },
-      { id: "act-refresh", label: "\u27F3 \u5237\u65B0\u56E2\u961F\u5FEB\u7167", hint: "\u64CD\u4F5C", run: onRefresh },
-      ...members.map((m) => ({
-        id: `mem-${m.id}`,
-        label: `\u67E5\u770B\u6210\u5458 ${m.name || m.id} (${m.roleKind})`,
-        hint: "\u6210\u5458",
-        run: () => onOpenMember(m.id)
-      })),
-      ...tasks.map((t) => ({
-        id: `task-${t.taskId}`,
-        label: `${t.taskId} \xB7 ${t.title}`,
-        hint: STATE_META[t.viewState || t.state]?.label || t.state,
-        run: () => onJumpTask(t.taskId)
-      })),
-      ...viewObjects.map((o) => ({
-        id: `obj-${o.id}`,
-        label: `${o.title || o.id} (${o.type}:${o.id})`,
-        hint: "\u4EA7\u7269",
-        run: () => onJumpObject(o)
-      }))
-    ];
-    const filtered = q2 ? all.filter((item) => item.label.toLowerCase().includes(q2) || item.hint.toLowerCase().includes(q2)) : all.slice(0, 14);
-    if (q2 && canAct) {
-      filtered.push({
-        id: "act-suggest",
-        label: `\u{1F4AC} \u4F5C\u4E3A\u5EFA\u8BAE\u53D1\u7ED9\u6307\u6325\u8005\uFF1A\u300C${query.trim()}\u300D`,
-        hint: "\u63D2\u8BDD",
-        run: () => onSuggest(query.trim())
-      });
-    }
-    return filtered;
-  }, [query, tasks, members, viewObjects, dispatchPaused, notifyPrefs, canAct]);
-  import_react21.default.useEffect(() => {
-    setActiveIdx(0);
-  }, [query]);
-  const onKeyDown = (e) => {
-    if (e.key === "ArrowDown") {
-      e.preventDefault();
-      setActiveIdx((i) => Math.min(items.length - 1, i + 1));
-    } else if (e.key === "ArrowUp") {
-      e.preventDefault();
-      setActiveIdx((i) => Math.max(0, i - 1));
-    } else if (e.key === "Enter" && items[activeIdx]) {
-      e.preventDefault();
-      items[activeIdx].run();
-    }
-  };
-  return h(
-    InspectorDialog,
-    { title: "\u2318K Concerto \u547D\u4EE4\u9762\u677F", onClose },
-    h(
-      "div",
-      { className: "concerto-drawer-body", style: { display: "flex", flexDirection: "column", gap: 10 }, "data-concerto-command-palette": "true", onKeyDown },
-      h("input", {
-        ref: inputRef,
-        className: "concerto-input",
-        value: query,
-        placeholder: "\u8F93\u5165\u4EFB\u52A1\u3001\u6210\u5458\u3001\u4EA7\u7269\u540D\uFF0C\u6216\u76F4\u63A5\u8F93\u5165\u5EFA\u8BAE\u56DE\u8F66\u53D1\u7ED9\u6307\u6325\u8005\u2026",
-        onChange: (e) => setQuery(e.target.value)
-      }),
-      h(
-        "div",
-        { className: "concerto-palette-list", role: "listbox" },
-        items.length === 0 ? h("p", { className: "concerto-quiet" }, "\u65E0\u5339\u914D\u547D\u4EE4") : items.map((item, idx) => h(
-          "button",
-          {
-            key: item.id,
-            type: "button",
-            role: "option",
-            "aria-selected": idx === activeIdx,
-            "data-active": idx === activeIdx ? "true" : void 0,
-            className: "concerto-palette-item",
-            onMouseEnter: () => setActiveIdx(idx),
-            onClick: () => item.run()
-          },
-          h("span", null, item.label),
-          h("span", { className: "concerto-tag" }, item.hint)
-        ))
-      )
-    )
+      document.body
+    ) : null
   );
 }
 
 // packages/dsh-concerto/src/client/components/ChatIntegration.js
-var import_react22 = __toESM(require_react(), 1);
-var import_react_dom3 = __toESM(require_react_dom(), 1);
+var import_react27 = __toESM(require_react(), 1);
+var import_react_dom4 = __toESM(require_react_dom(), 1);
 var TOOL_LABELS = {
   get_team_status: "\u8BFB\u53D6\u56E2\u961F\u72B6\u6001",
   submit_decision: "\u63D0\u4EA4\u56E2\u961F\u51B3\u7B56",
   dispatch_task: "\u6D3E\u53D1\u4EFB\u52A1",
+  dispatch_tasks_batch: "\u6279\u91CF\u5E76\u884C\u6D3E\u53D1",
   dispatch_review: "\u6D3E\u53D1\u72EC\u7ACB\u5BA1\u67E5",
+  search_project_context: "\u68C0\u7D22\u9879\u76EE\u7D22\u5F15",
+  search_experience: "\u68C0\u7D22\u9879\u76EE\u7ECF\u9A8C",
+  record_experience: "\u8BB0\u5F55\u9879\u76EE\u7ECF\u9A8C",
   list_skills: "\u67E5\u770B\u65B9\u6CD5\u7D22\u5F15",
   read_skill: "\u8BFB\u53D6\u65B9\u6CD5\u6B63\u6587",
   publish_project_skill: "\u53D1\u5E03\u9879\u76EE\u65B9\u6CD5",
+  offer_project_skill: "\u63D0\u8BAE\u6C89\u6DC0\u9879\u76EE\u65B9\u6CD5",
   manage_member_duties: "\u7BA1\u7406\u6210\u5458\u804C\u8D23",
   read_project_skill: "\u8BFB\u53D6\u9879\u76EE\u65B9\u6CD5",
   get_task: "\u8BFB\u53D6\u4EFB\u52A1\u8BE6\u60C5",
+  ask_task_question: "\u63D0\u4EA4\u4EFB\u52A1\u63D0\u95EE",
+  request_review_exemption: "\u7533\u8BF7\u514D\u5BA1\u8C41\u514D",
+  ask_member_question_user: "\u8F6C\u4EA4\u7528\u6237\u7B54\u590D",
   report_progress: "\u6C47\u62A5\u4EFB\u52A1\u8FDB\u5C55",
   submit_result: "\u63D0\u4EA4\u4EFB\u52A1\u4EA4\u4ED8",
   submit_review: "\u63D0\u4EA4\u9A8C\u6536\u7ED3\u8BBA",
+  manage_review_feedback: "\u8DDF\u8FDB\u5BA1\u67E5\u610F\u89C1",
   publish_view_object: "\u53D1\u5E03\u4EA7\u7269",
   patch_view_object: "\u5C40\u90E8\u66F4\u65B0\u4EA7\u7269",
   list_view_objects: "\u6D4F\u89C8\u4EA7\u7269\u5217\u8868",
@@ -16743,9 +19240,9 @@ function ConcertoDock({ sessionId }) {
   useTeamCss();
   const hostTheme = useHostTheme();
   const { info, error, loaded, refresh } = useTeamSession(sessionId);
-  const [teamTabAvailable, setTeamTabAvailable] = import_react22.default.useState(false);
+  const [teamTabAvailable, setTeamTabAvailable] = import_react27.default.useState(false);
   const snapshot = info?.snapshot;
-  import_react22.default.useEffect(() => {
+  import_react27.default.useEffect(() => {
     if (!loaded || typeof requestAnimationFrame === "undefined") return;
     const frame = requestAnimationFrame(() => {
       syncHostTeamTabVisibility(Boolean(info));
@@ -16758,25 +19255,25 @@ function ConcertoDock({ sessionId }) {
     });
     return () => cancelAnimationFrame(frame);
   }, [sessionId, loaded, Boolean(info)]);
-  const [actionError, setActionError] = import_react22.default.useState("");
-  const [busy, setBusy] = import_react22.default.useState(false);
-  const [open, setOpen] = import_react22.default.useState(false);
-  const [filter, setFilter] = import_react22.default.useState("");
-  const [selectedMember, setSelectedMember] = import_react22.default.useState("");
-  const button = import_react22.default.useRef(null);
-  const lastCommand = import_react22.default.useRef(null);
-  import_react22.default.useEffect(() => {
+  const [actionError, setActionError] = import_react27.default.useState("");
+  const [busy, setBusy] = import_react27.default.useState(false);
+  const [open, setOpen] = import_react27.default.useState(false);
+  const [filter, setFilter] = import_react27.default.useState("");
+  const [selectedMember, setSelectedMember] = import_react27.default.useState("");
+  const button = import_react27.default.useRef(null);
+  const lastCommand = import_react27.default.useRef(null);
+  import_react27.default.useEffect(() => {
     setOpen(false);
     setFilter("");
     setSelectedMember("");
     setActionError("");
     lastCommand.current = null;
   }, [sessionId]);
-  const close = import_react22.default.useCallback(() => {
+  const close = import_react27.default.useCallback(() => {
     setOpen(false);
     button.current?.focus?.();
   }, []);
-  import_react22.default.useEffect(() => {
+  import_react27.default.useEffect(() => {
     if (!open || typeof document === "undefined") return;
     const escape = (event) => {
       if (event.key === "Escape" && !document.querySelector(".concerto-surface:modal")) close();
@@ -16908,7 +19405,7 @@ function ConcertoDock({ sessionId }) {
       task.state === "pending" && h("button", {
         type: "button",
         className: "concerto-btn concerto-btn--primary",
-        disabled: !canAct || active.length > 0 || unknown.length > 0,
+        disabled: !canAct || unknown.length > 0,
         onClick: () => command("/tasks/dispatch", { taskId: task.taskId })
       }, "\u6D3E\u53D1\u4EFB\u52A1"),
       active.some((e) => e.executionId === task.executionId) && h("button", {
@@ -16963,7 +19460,7 @@ function ConcertoDock({ sessionId }) {
   const hasTeamViewOrTab = teamTabAvailable || typeof document !== "undefined" && (Boolean(document.querySelector("[data-concerto-team-view]")) || Boolean(findTeamTab()));
   if (hasTeamViewOrTab) return null;
   return h(
-    import_react22.default.Fragment,
+    import_react27.default.Fragment,
     null,
     h(
       "div",
@@ -16981,7 +19478,7 @@ function ConcertoDock({ sessionId }) {
       h("span", { role: "status", "aria-atomic": true }, error ? "\u8FDE\u63A5\u4E2D\u65AD \xB7 \u663E\u793A\u4E0A\u6B21\u72B6\u6001" : summary),
       h("button", { type: "button", className: "concerto-btn", onClick: refresh }, "\u5237\u65B0")
     ),
-    panel && typeof document !== "undefined" && document.body ? (0, import_react_dom3.createPortal)(panel, document.body) : null
+    panel && typeof document !== "undefined" && document.body ? (0, import_react_dom4.createPortal)(panel, document.body) : null
   );
 }
 var avatarFlows = typeof WeakMap !== "undefined" ? /* @__PURE__ */ new WeakMap() : null;
@@ -17053,8 +19550,8 @@ function bindMessageAvatars(flow, binding) {
   return () => manager.remove(binding);
 }
 function useMessageAvatars(anchor, turn, memberId, enabled) {
-  const [placement, setPlacement] = import_react22.default.useState({ mounts: [], latest: false, error: "" });
-  import_react22.default.useEffect(() => {
+  const [placement, setPlacement] = import_react27.default.useState({ mounts: [], latest: false, error: "" });
+  import_react27.default.useEffect(() => {
     if (!enabled || typeof document === "undefined") return;
     const flow = anchor.current?.closest('[data-slot="conversation.chat.flow"]');
     if (!flow || !Number.isInteger(turn)) {
@@ -17075,15 +19572,15 @@ function ConcertoTurnCard({ sessionId, turn }) {
   useTeamCss();
   const hostTheme = useHostTheme();
   const { info, error, refresh } = useTeamSession(sessionId);
-  const anchor = import_react22.default.useRef(null);
-  const card = import_react22.default.useRef(null);
-  const [opened, setOpened] = import_react22.default.useState(false);
-  const [selected, setSelected] = import_react22.default.useState("");
-  const [busy, setBusy] = import_react22.default.useState(false);
-  const [actionError, setActionError] = import_react22.default.useState("");
-  const lastCommand = import_react22.default.useRef(null);
+  const anchor = import_react27.default.useRef(null);
+  const card = import_react27.default.useRef(null);
+  const [opened, setOpened] = import_react27.default.useState(false);
+  const [selected, setSelected] = import_react27.default.useState("");
+  const [busy, setBusy] = import_react27.default.useState(false);
+  const [actionError, setActionError] = import_react27.default.useState("");
+  const lastCommand = import_react27.default.useRef(null);
   const snapshot = info?.snapshot;
-  import_react22.default.useEffect(() => {
+  import_react27.default.useEffect(() => {
     setOpened(false);
     setSelected("");
     setActionError("");
@@ -17128,7 +19625,7 @@ function ConcertoTurnCard({ sessionId, turn }) {
   return h(
     "div",
     { ref: anchor, className: "concerto-turn-anchor", "data-concerto-turn": turn.turn },
-    speaker && placement.mounts.map((mount, index) => (0, import_react_dom3.createPortal)(
+    speaker && placement.mounts.map((mount, index) => (0, import_react_dom4.createPortal)(
       h(
         "button",
         {

@@ -139,10 +139,29 @@ export function inspectGitWorkspace(cwd) {
   }
 }
 
-export function createGitWorktree({ repositoryRoot, baseCommit, taskId, executionId }) {
+export function createGitWorktree({
+  repositoryRoot,
+  baseCommit,
+  baseRef = null,
+  stackedFromTaskId = null,
+  stackedFromBranch = null,
+  taskId,
+  executionId,
+}) {
   const repoRoot = realDirPath(repositoryRoot)
   if (!repoRoot || !baseCommit) {
     return { ok: false, reason: 'worktree_create_failed', detail: 'repositoryRoot and baseCommit are required' }
+  }
+  let effectiveBase = baseCommit
+  let stacked = false
+  if (typeof baseRef === 'string' && baseRef.trim()) {
+    try {
+      const resolvedRef = runGit(repoRoot, ['rev-parse', '--verify', `${baseRef.trim()}^{commit}`]).trim()
+      if (resolvedRef) {
+        effectiveBase = resolvedRef
+        stacked = true
+      }
+    } catch { /* fall back to repository baseCommit if upstream commit is unavailable */ }
   }
   const branch = `concerto/${sanitizeGitSlug(taskId, 'task').slice(0, 40)}/${sanitizeGitSlug(executionId, 'exec').slice(-16)}`
   let parentDir = ''
@@ -150,7 +169,7 @@ export function createGitWorktree({ repositoryRoot, baseCommit, taskId, executio
     const tmpRoot = realpathSync(os.tmpdir())
     parentDir = realpathSync(mkdtempSync(join(tmpRoot, 'concerto-wt-')))
     const targetPath = join(parentDir, 'repo')
-    runGit(repoRoot, ['worktree', 'add', '-b', branch, targetPath, baseCommit])
+    runGit(repoRoot, ['worktree', 'add', '-b', branch, targetPath, effectiveBase])
     const realWorktreePath = realpathSync(targetPath)
     if (scopesOverlap(repoRoot, realWorktreePath)) {
       removeGitWorktree({ repositoryRoot: repoRoot, path: realWorktreePath, branch })
@@ -163,8 +182,10 @@ export function createGitWorktree({ repositoryRoot, baseCommit, taskId, executio
         repositoryRoot: repoRoot,
         path: realWorktreePath,
         branch,
-        baseCommit,
-        headCommit: baseCommit,
+        baseCommit: effectiveBase,
+        headCommit: effectiveBase,
+        ...(stacked && stackedFromTaskId ? { stackedFromTaskId: String(stackedFromTaskId) } : {}),
+        ...(stacked && stackedFromBranch ? { stackedFromBranch: String(stackedFromBranch) } : {}),
       },
     }
   } catch (error) {
@@ -179,18 +200,38 @@ export function createGitWorktree({ repositoryRoot, baseCommit, taskId, executio
   }
 }
 
-export async function createGitWorktreeWithHost({ repositoryRoot, baseCommit, taskId, executionId, hostWorktrees = null }) {
+export async function createGitWorktreeWithHost({
+  repositoryRoot,
+  baseCommit,
+  baseRef = null,
+  stackedFromTaskId = null,
+  stackedFromBranch = null,
+  taskId,
+  executionId,
+  hostWorktrees = null,
+}) {
   if (hostWorktrees?.concertoVerified === true && typeof hostWorktrees.create === 'function') {
     const repoRoot = realDirPath(repositoryRoot)
+    let effectiveBase = baseCommit
+    let stacked = false
+    if (typeof baseRef === 'string' && baseRef.trim()) {
+      try {
+        const resolvedRef = runGit(repoRoot, ['rev-parse', '--verify', `${baseRef.trim()}^{commit}`]).trim()
+        if (resolvedRef) {
+          effectiveBase = resolvedRef
+          stacked = true
+        }
+      } catch { /* fall back to baseCommit */ }
+    }
     const branch = `concerto/${sanitizeGitSlug(taskId, 'task').slice(0, 40)}/${sanitizeGitSlug(executionId, 'exec').slice(-16)}`
     try {
-      const created = await hostWorktrees.create({ repositoryRoot: repoRoot, baseCommit, branch, taskId, executionId })
+      const created = await hostWorktrees.create({ repositoryRoot: repoRoot, baseCommit: effectiveBase, branch, taskId, executionId })
       const createdPath = realDirPath(created?.path)
       if (!createdPath || !existsSync(createdPath) || scopesOverlap(repoRoot, createdPath)) {
         return { ok: false, reason: 'worktree_create_failed', detail: 'host worktree API returned an invalid or overlapping path' }
       }
-      let headCommit = baseCommit
-      try { headCommit = runGit(createdPath, ['rev-parse', '--verify', 'HEAD']).trim() || baseCommit } catch { /* keep baseCommit */ }
+      let headCommit = effectiveBase
+      try { headCommit = runGit(createdPath, ['rev-parse', '--verify', 'HEAD']).trim() || effectiveBase } catch { /* keep baseCommit */ }
       return {
         ok: true,
         worktree: {
@@ -198,16 +239,18 @@ export async function createGitWorktreeWithHost({ repositoryRoot, baseCommit, ta
           repositoryRoot: repoRoot,
           path: createdPath,
           branch: String(created?.branch || branch),
-          baseCommit: String(created?.baseCommit || baseCommit),
+          baseCommit: String(created?.baseCommit || effectiveBase),
           headCommit,
           hostManaged: true,
+          ...(stacked && stackedFromTaskId ? { stackedFromTaskId: String(stackedFromTaskId) } : {}),
+          ...(stacked && stackedFromBranch ? { stackedFromBranch: String(stackedFromBranch) } : {}),
         },
       }
     } catch (error) {
       return { ok: false, reason: 'worktree_create_failed', detail: String(error?.message || error) }
     }
   }
-  return createGitWorktree({ repositoryRoot, baseCommit, taskId, executionId })
+  return createGitWorktree({ repositoryRoot, baseCommit, baseRef, stackedFromTaskId, stackedFromBranch, taskId, executionId })
 }
 
 export function inspectGitWorktreeDelivery(worktree) {
@@ -354,12 +397,31 @@ export function runVerificationCommand({ command, cwd, timeoutMs = 60000, maxOut
     })
   }
 
+  function killProcessTree(child) {
+    if (!child || !Number.isInteger(child.pid) || child.exitCode !== null) return
+    if (process.platform === 'win32') {
+      try {
+        execFileSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
+          stdio: 'ignore',
+          windowsHide: true,
+          timeout: 3000,
+        })
+      } catch { /* ignore if process already exited */ }
+    } else {
+      try {
+        process.kill(-child.pid, 'SIGTERM')
+      } catch { /* fall through */ }
+    }
+    try { child.kill() } catch { /* ignore */ }
+  }
+
   return new Promise((resolveDone) => {
     let child
     try {
       child = spawn(cmd, [], {
         cwd: targetDir,
         shell: true,
+        detached: process.platform !== 'win32',
         stdio: ['ignore', 'pipe', 'pipe'],
         windowsHide: true,
       })
@@ -410,7 +472,7 @@ export function runVerificationCommand({ command, cwd, timeoutMs = 60000, maxOut
 
     const timer = setTimeout(() => {
       timedOut = true
-      try { child.kill() } catch { /* ignore */ }
+      killProcessTree(child)
       finish(-1, `验证命令执行超时（>${Math.round(limitMs / 1000)}s）`)
     }, limitMs)
 
@@ -445,6 +507,7 @@ export function inspectBatchWorktrees(entries = []) {
       title: entry.title || entry.taskId,
       state: entry.state || 'unknown',
       branch: inspected?.branch || entry.worktree.branch || null,
+      ...(entry.worktree.stackedFromTaskId ? { stackedFromTaskId: entry.worktree.stackedFromTaskId } : {}),
       path: wtPath,
       exists,
       files,
@@ -474,13 +537,31 @@ export function inspectBatchWorktrees(entries = []) {
 }
 
 /**
- * 按顺序批量合并多个任务的 Git Worktree 回主分支；遇到冲突立即安全中止后续合并。
+ * 按拓扑顺序（先父分支再叠分支）批量合并多个任务的 Git Worktree 回主分支；遇到冲突立即安全中止后续合并。
  */
 export function batchMergeWorktrees(entries = [], { cleanupAfterMerge = true } = {}) {
+  const byId = new Map(entries.filter((e) => e?.taskId).map((e) => [e.taskId, e]))
+  const ordered = []
+  const visited = new Set()
+  const visiting = new Set()
+  const visit = (entry) => {
+    if (!entry || visited.has(entry)) return
+    if (visiting.has(entry)) return
+    visiting.add(entry)
+    const parentId = entry.worktree?.stackedFromTaskId
+    if (parentId && byId.has(parentId)) {
+      visit(byId.get(parentId))
+    }
+    visiting.delete(entry)
+    visited.add(entry)
+    ordered.push(entry)
+  }
+  for (const entry of entries) visit(entry)
+
   const results = []
   let mergedCount = 0
   let failedTaskId = null
-  for (const entry of entries) {
+  for (const entry of ordered) {
     if (!entry?.worktree?.path) continue
     const res = mergeGitWorktree(entry.worktree)
     if (!res.ok) {

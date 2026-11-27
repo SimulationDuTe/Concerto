@@ -169,3 +169,75 @@ test('failed deletion leaves the team and receipt available for a safe retry', a
   assert.equal(store.deleteTeam(mutation).body.replayed, undefined)
   assert.equal(store.getTeam('alpha'), null)
 })
+
+test('API keys are isolated from teams.json, redacted on reads, preserved on edit, cleared/deleted cleanly, and support env: refs', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'concerto-api-secrets-'))
+  t.after(() => rm(dir, { recursive: true, force: true }))
+  const statePath = join(dir, 'teams.json')
+  const secretsPath = join(dir, 'teams.secrets.json')
+  const envName = 'CONCERTO_TEST_API_KEY_STORE'
+  const prevEnv = process.env[envName]
+  process.env[envName] = 'sk-from-env-9999'
+  t.after(() => {
+    if (prevEnv === undefined) delete process.env[envName]
+    else process.env[envName] = prevEnv
+  })
+
+  const apiTeam = {
+    id: 'api-team',
+    name: 'API Team',
+    commander: { id: 'commander', source: 'api', baseUrl: 'https://api.example.com/v1', apiKey: 'sk-cmd-secret-1234', model: 'gpt-4o' },
+    members: [
+      { id: 'w-lit', roleKind: 'worker', source: 'api', baseUrl: 'https://api.example.com/v1', apiKey: 'sk-worker-secret-5678', model: 'gpt-4o-mini' },
+      { id: 'w-env', roleKind: 'worker', source: 'api', baseUrl: 'https://api.example.com/v1', apiKey: `env:${envName}`, model: 'gpt-4o-mini' },
+    ],
+  }
+
+  const s1 = createTeamStore({ statePath })
+  assert.equal(s1.saveTeam({ team: apiTeam }).ok, true)
+
+  // teams.json never contains raw secrets; secrets live in teams.secrets.json
+  const rawTeamsFile = await readFile(statePath, 'utf8')
+  assert.doesNotMatch(rawTeamsFile, /sk-cmd-secret-1234/)
+  assert.doesNotMatch(rawTeamsFile, /sk-worker-secret-5678/)
+  const rawSecretsFile = await readFile(secretsPath, 'utf8')
+  assert.match(rawSecretsFile, /sk-cmd-secret-1234/)
+  assert.match(rawSecretsFile, /sk-worker-secret-5678/)
+  assert.doesNotMatch(rawSecretsFile, /sk-from-env-9999/)
+
+  // getTeam / allTeams redact apiKey and return masked metadata or env ref
+  const rec = s1.getTeam('api-team')
+  assert.equal(rec.team.commander.apiKey, undefined)
+  assert.equal(rec.team.commander.hasApiKey, true)
+  assert.equal(rec.team.commander.apiKeyHint, 'sk-…1234')
+  const wEnv = rec.team.members.find((m) => m.id === 'w-env')
+  assert.equal(wEnv.apiKey, undefined)
+  assert.equal(wEnv.apiKeyRef, `env:${envName}`)
+  assert.equal(wEnv.hasApiKey, true)
+
+  // Internal resolution works across reopen
+  const s2 = createTeamStore({ statePath })
+  assert.equal(s2.resolveApiKey('api-team', s2.getTeam('api-team').team.commander), 'sk-cmd-secret-1234')
+  assert.equal(s2.resolveApiKey('api-team', s2.getTeam('api-team').team.members[0]), 'sk-worker-secret-5678')
+  assert.equal(s2.resolveApiKey('api-team', s2.getTeam('api-team').team.members[1]), 'sk-from-env-9999')
+
+  // Editing without re-entering apiKey preserves saved secret; clearApiKey removes it
+  const edited = {
+    ...s2.getTeam('api-team').team,
+    name: 'API Team Renamed',
+    members: [
+      { id: 'w-lit', roleKind: 'worker', source: 'api', baseUrl: 'https://api.example.com/v1', clearApiKey: true, model: 'gpt-4o-mini' },
+      { id: 'w-env', roleKind: 'worker', source: 'api', baseUrl: 'https://api.example.com/v1', apiKey: `env:${envName}`, model: 'gpt-4o-mini' },
+    ],
+  }
+  assert.equal(s2.saveTeam({ team: edited, expectedConfigVersion: 1 }).ok, true)
+  assert.equal(s2.resolveApiKey('api-team', s2.getTeam('api-team').team.commander), 'sk-cmd-secret-1234')
+  assert.equal(s2.resolveApiKey('api-team', s2.getTeam('api-team').team.members[0]), '')
+  assert.equal(s2.getTeam('api-team').team.members[0].hasApiKey, false)
+
+  // Deleting team purges remaining secrets
+  assert.equal(s2.deleteTeam({ teamId: 'api-team', expectedConfigVersion: 2 }).ok, true)
+  assert.equal(s2.resolveApiKey('api-team', { id: 'commander' }), '')
+  const secretsAfterDelete = JSON.parse(await readFile(secretsPath, 'utf8'))
+  assert.deepEqual(secretsAfterDelete, {})
+})

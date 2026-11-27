@@ -227,6 +227,10 @@ const server = createServer(async (req, res) => {
       req.on('close', () => { try { res.end() } catch {} })
       return
     }
+    if (url.pathname === '/concerto/executions/stream') {
+      res.setHeader('content-type', 'application/json')
+      return res.end(JSON.stringify({ ok: true, stream: { text: '', commands: [], files: [] } }))
+    }
     if (url.pathname === '/concerto/session') {
       const sid = url.searchParams.get('sessionId') || ''
       const found = sessions[sid]
@@ -267,24 +271,24 @@ try {
   assert.equal(await home.getAttribute('data-conversation-composer-overlay'), '')
   await home.locator('[data-concerto-pending-badge="true"]').waitFor()
 
-  // 1. Wide (1280x760) & Narrow (390x760) inside 600px scroll container
+  // 1. Wide (1280x760) & Narrow (390x760) inside 600px scroll container — permanently slim sticky header
   for (const vp of [{ name: 'wide', width: 1280, height: 760 }, { name: 'narrow', width: 390, height: 760 }]) {
     await page.setViewportSize({ width: vp.width, height: vp.height })
     await home.evaluate(async (el) => {
       el.scrollTop = 0
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
     })
-    const hero = home.locator('header.concerto-hero')
-    await home.locator('header.concerto-hero:not([data-compact="true"])').waitFor()
+    const hero = home.locator('header.concerto-hero[data-compact="true"]')
+    await hero.waitFor()
     const baseline = await home.evaluate(async (el) => {
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
       const header = el.querySelector('header.concerto-hero')
       return {
-        expandedHeight: header.getBoundingClientRect().height,
+        slimHeight: header.getBoundingClientRect().height,
         scrollHeight: el.scrollHeight,
       }
     })
-    assert.ok(baseline.expandedHeight > 160, `${vp.name}: expected expanded hero height > 160, got ${baseline.expandedHeight}`)
+    assert.ok(baseline.slimHeight > 32 && baseline.slimHeight <= 128, `${vp.name}: expected slim header height in (32, 128], got ${baseline.slimHeight}`)
     assert.ok(baseline.scrollHeight > 900, `${vp.name}: expected scrollHeight > 900, got ${baseline.scrollHeight}`)
 
     await home.evaluate((el) => {
@@ -303,8 +307,7 @@ try {
       el.scrollTop = 260
     })
 
-    await home.locator('header.concerto-hero[data-compact="true"]').waitFor()
-    await page.waitForTimeout(350)
+    await page.waitForTimeout(250)
 
     const compactState = await home.evaluate((el) => {
       const header = el.querySelector('header.concerto-hero')
@@ -324,10 +327,10 @@ try {
         tabbarWidth: tabbar ? tabbar.getBoundingClientRect().width : 0,
       }
     })
-    assert.equal(compactState.flips, 1, `${vp.name}: hero oscillated on scroll (${compactState.flips} flips)`)
+    assert.equal(compactState.flips, 0, `${vp.name}: slim header unexpectedly oscillated on scroll (${compactState.flips} flips)`)
     assert.equal(compactState.compactAttr, 'true')
     assert.ok(compactState.scrollTop >= 200, `${vp.name}: scroll anchoring pulled scrollTop back to ${compactState.scrollTop}`)
-    assert.ok(compactState.compactHeight < baseline.expandedHeight - 80, `${vp.name}: compact height ${compactState.compactHeight} not sufficiently reduced from ${baseline.expandedHeight}`)
+    assert.ok(Math.abs(compactState.compactHeight - baseline.slimHeight) <= 2, `${vp.name}: slim header height drifted from ${baseline.slimHeight} to ${compactState.compactHeight}`)
     assert.equal(compactState.position, 'sticky')
     assert.ok(compactState.containerOverflowX <= 4, `${vp.name}: container horizontal overflow ${compactState.containerOverflowX}`)
     assert.ok(compactState.docOverflowX <= 4, `${vp.name}: document horizontal overflow ${compactState.docOverflowX}`)
@@ -356,38 +359,33 @@ try {
     const pop = home.locator('[data-concerto-section="attention"]')
     await pop.waitFor()
     assert.equal(await pop.getAttribute('popover'), 'auto')
-    assert.equal(await pop.evaluate((el) => el.matches(':popover-open')), true, `${vp.name}: attention popover must be :popover-open in compact mode`)
+    assert.equal(await pop.evaluate((el) => el.matches(':popover-open')), true, `${vp.name}: attention popover must be :popover-open in slim mode`)
     assert.equal(await hero.getAttribute('data-compact'), 'true')
     assert.ok((await home.evaluate((el) => el.scrollTop)) >= 200, `${vp.name}: clicking compact badge pulled scrollTop back`)
     await page.keyboard.press('Escape')
     await pop.waitFor({ state: 'detached' })
     assert.equal(await hero.getAttribute('data-compact'), 'true')
 
-    // Hysteresis deadband check: scrolling to 64 keeps compact mode active
+    // Mid-scroll and return to top: slim header stays stable with zero flips & pending popover still opens/closes
     await home.evaluate((el) => { el.scrollTop = 64 })
-    await page.waitForTimeout(100)
-    assert.equal(await hero.getAttribute('data-compact'), 'true', `${vp.name}: hysteresis failed at scrollTop=64`)
-    assert.equal(await page.evaluate(() => window.__HERO_FLIPS__), 1)
-
-    // Scroll back to top: expanded state restores cleanly & pending popover opens/closes
+    await page.waitForTimeout(80)
     await home.evaluate((el) => { el.scrollTop = 0 })
-    await home.locator('header.concerto-hero:not([data-compact="true"])').waitFor()
-    await page.waitForTimeout(100)
+    await page.waitForTimeout(80)
     const restored = await home.evaluate((el) => ({
       restoredHeight: el.querySelector('header.concerto-hero').getBoundingClientRect().height,
       flips: window.__HERO_FLIPS__,
     }))
-    assert.ok(restored.restoredHeight >= baseline.expandedHeight - 4, `${vp.name}: expanded height ${restored.restoredHeight} did not restore to ${baseline.expandedHeight}`)
-    assert.equal(restored.flips, 2, `${vp.name}: expected 2 total flips (collapse + expand), got ${restored.flips}`)
+    assert.ok(Math.abs(restored.restoredHeight - baseline.slimHeight) <= 2, `${vp.name}: slim height drifted from ${baseline.slimHeight} to ${restored.restoredHeight}`)
+    assert.equal(restored.flips, 0, `${vp.name}: expected 0 flips on permanently slim header, got ${restored.flips}`)
     await home.locator('[data-concerto-pending-badge="true"]').click()
     await pop.waitFor()
-    assert.equal(await pop.evaluate((el) => el.matches(':popover-open')), true, `${vp.name}: attention popover must open in expanded state`)
+    assert.equal(await pop.evaluate((el) => el.matches(':popover-open')), true, `${vp.name}: attention popover must open at scrollTop=0`)
     await page.keyboard.press('Escape')
     await pop.waitFor({ state: 'detached' })
     await page.evaluate(() => { window.__HERO_OBSERVER__?.disconnect() })
   }
 
-  // 2. Focus-not-obscured check in narrow (390x760) compact mode
+  // 2. Focus-not-obscured check in narrow (390x760) slim sticky mode
   await page.setViewportSize({ width: 390, height: 760 })
   await home.evaluate(async (el) => {
     el.scrollTop = 260
@@ -399,7 +397,7 @@ try {
     const target = el.querySelector('[data-concerto-key-task="task-1"]')
     const heroRect = header.getBoundingClientRect()
     const targetRectBefore = target.getBoundingClientRect()
-    // Shift scrollTop so target sits behind the sticky compact header (top < heroRect.bottom)
+    // Shift scrollTop so target sits behind the sticky slim header (top < heroRect.bottom)
     el.scrollTop += Math.max(0, targetRectBefore.top - heroRect.bottom + 24)
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
     const beforeTop = target.getBoundingClientRect().top
@@ -416,8 +414,8 @@ try {
   // 3. Short-container non-oscillation check (team-short, 1280x760)
   await page.setViewportSize({ width: 1280, height: 760 })
   await page.evaluate(() => window.__SET_SESSION__('team-short'))
-  await home.getByText('单行短任务验证', { exact: true }).waitFor()
-  await home.locator('header.concerto-hero:not([data-compact="true"])').waitFor()
+  await home.locator('[data-concerto-key-task="task-1"]').getByText('单行短任务验证', { exact: true }).waitFor()
+  await home.locator('header.concerto-hero[data-compact="true"]').waitFor()
   const shortExpandedScrollHeight = await home.evaluate(async (el) => {
     el.scrollTop = 0
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
@@ -443,7 +441,7 @@ try {
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))
     el.scrollTop = 140
   })
-  await page.waitForTimeout(250)
+  await page.waitForTimeout(200)
   const shortResult = await home.evaluate((el) => {
     window.__SHORT_OBSERVER__?.disconnect()
     return {
@@ -455,18 +453,17 @@ try {
     }
   })
   assert.equal(shortResult.flips, 0, `short container unexpectedly flipped compact state (${shortResult.flips} flips)`)
-  assert.equal(shortResult.compactAttr, null)
+  assert.equal(shortResult.compactAttr, 'true')
   assert.ok(shortResult.scrollTop >= 120, `short container scrollTop dropped unexpectedly to ${shortResult.scrollTop}`)
 
   assert.deepEqual(errors, [])
   console.log(JSON.stringify({
     status: 'PASS',
     checks: [
-      'Wide (1280px) & Narrow (390px) 600px scroll container: zero oscillation, stable sticky pinning, readable compact tabbar, horizontal fit',
-      'Compact & expanded Attention Popover: real .click() opens :popover-open and Escape dismisses without collapsing scroll',
-      'Hysteresis deadband (scrollTop=64) & full expand restore on scrollTop=0',
-      'Focus-not-obscured behind sticky compact header at 390px',
-      'Short-container scroll range guard avoids collapse-clamp bounce',
+      'Wide (1280px) & Narrow (390px) 600px scroll container: permanently slim sticky header, zero oscillation, readable tabbar, zero horizontal overflow',
+      'Attention Popover: real .click() opens :popover-open and Escape dismisses without resetting scroll',
+      'Focus-not-obscured behind sticky slim header at 390px',
+      'Short-container scroll stability with zero flips',
     ],
     errors,
   }))

@@ -98,7 +98,7 @@ function taskOwner(task, executions) {
   const lastWorker = [...(executions ?? [])]
     .reverse()
     .find((e) => e.taskId === task.taskId && e.kind !== 'reviewer' && e.memberId)
-  return lastWorker?.memberId || task?.raceGroup?.memberId || '—'
+  return lastWorker?.memberId || '—'
 }
 
 function formatVerificationBadge(v) {

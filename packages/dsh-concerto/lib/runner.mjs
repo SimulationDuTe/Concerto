@@ -34,6 +34,9 @@ export function createTaskRunner({ runtime, registry, defaultCwd = '', hostedSta
   const running = new Map()
   const turnQuestions = new Map()
   const nextTurnExecutions = new Set()
+  // executionId -> 待并入下一轮续跑的用户纠偏插话。只有真实接受下一轮时才标记 delivered。
+  const queuedSteers = new Map()
+  const MAX_QUEUED_STEERS = 10
 
   function wakeCommander(scope, requestId) {
     if (notifyCommander) Promise.resolve().then(() => notifyCommander(scope, requestId)).catch(onError)
@@ -92,10 +95,12 @@ export function createTaskRunner({ runtime, registry, defaultCwd = '', hostedSta
         }
       }
     }
-    const afterTurn = async (nativeRef) => {
-      const handoff = turnQuestions.get(executionId)
-      if (!handoff) return null
-      record({ type: 'execution.turn_completed', ...nativeRef })
+  const afterTurn = async (nativeRef) => {
+    const handoff = turnQuestions.get(executionId)
+    const steers = queuedSteers.get(executionId) ?? []
+    if (!handoff && steers.length === 0) return null
+    record({ type: 'execution.turn_completed', ...nativeRef })
+    if (handoff) {
       const request = await handoff.promise
       if (!request) return null
       const context = { question: request.payload.questions[0].question, answer: request.answer.answers.answer.answers, sources: request.answerFacts }
@@ -108,6 +113,29 @@ export function createTaskRunner({ runtime, registry, defaultCwd = '', hostedSta
         },
       }
     }
+    // 用户中途插话：任务已终态、或该执行正在取消/停止时不再续跑，排队内容直接作废（不假造送达）。
+    const current = runtime.getTask({ taskId }, scope)
+    queuedSteers.delete(executionId)
+    if (!current?.ok || ['completed', 'cancelled', 'interrupting'].includes(current.task?.state)) return null
+    const liveExec = (runtime.getStatus(scope)?.executions ?? []).find((item) => item.executionId === executionId)
+    if (liveExec && ['interrupting', 'cancel_requested', 'stopping', 'stop_confirmed', 'finished', 'stopped'].includes(liveExec.state)) return null
+    const taken = steers.slice()
+    const taskTitle = current.task?.title || ''
+    const prompt = [
+      '[Concerto 用户中途插话] 请结合以下用户补充纠偏继续当前任务，不要重头重做，也不要重复已经完成的部分。',
+      `任务：${taskId}${taskTitle ? `「${taskTitle}」` : ''}`,
+      ...taken.map((steer, index) => `${index + 1}. ${steer.text}`),
+    ].join('\n')
+    return {
+      prompt,
+      accepted() {
+        for (const steer of taken) {
+          const delivered = runtime.markSteerDelivered(scope, steer.taskId || taskId, steer.steerId, 'delivered_next_turn')
+          if (!delivered.ok) throw new Error(`Cannot record steer delivery: ${delivered.code}`)
+        }
+      },
+    }
+  }
     try {
       if (hosted) {
         const controller = new AbortController()
@@ -132,7 +160,7 @@ export function createTaskRunner({ runtime, registry, defaultCwd = '', hostedSta
           roleKind,
           signal: controller.signal,
           async afterTurn(ref) {
-            if (!turnQuestions.has(executionId)) return null
+            if (!turnQuestions.has(executionId) && (queuedSteers.get(executionId) ?? []).length === 0) return null
             clearTimeout(timer)
             const next = await afterTurn(ref)
             if (next && !controller.signal.aborted) startDeadline()
@@ -211,6 +239,7 @@ export function createTaskRunner({ runtime, registry, defaultCwd = '', hostedSta
         turnQuestions.get(executionId)?.resolve(null)
         turnQuestions.delete(executionId)
         nextTurnExecutions.delete(executionId)
+        queuedSteers.delete(executionId)
         running.delete(executionId)
       })
     return { ok: true }
@@ -254,6 +283,7 @@ export function createTaskRunner({ runtime, registry, defaultCwd = '', hostedSta
       commandId: input.commandId,
       sandbox: hosted ? 'host-controlled' : (input.sandbox ?? 'read-only'),
       ...(input.requestedSandbox !== undefined ? { requestedSandbox: input.requestedSandbox } : {}),
+      ...((input.identity?.toolProfile || input.memberCapabilities?.profile) ? { toolProfile: input.identity?.toolProfile ?? input.memberCapabilities?.profile } : {}),
       approvals: input.approvals ?? 'ask',
       writeScope: process.platform === 'win32' ? resolve(cwd).toLowerCase() : resolve(cwd),
       ...(input.requestedWriteScope !== undefined ? { requestedWriteScope: input.requestedWriteScope } : {}),
@@ -457,9 +487,32 @@ export function createTaskRunner({ runtime, registry, defaultCwd = '', hostedSta
     const delivered = runtime.delivery(scope, request.requestId, true)
     return delivered.ok ? { ok: true, requestId: request.requestId, status: 'delivered' } : delivered
   }
+  /**
+   * 外部成员「下一轮续跑」纠偏队列：只有真正拥有 next-turn 通道的执行才能入队，
+   * 否则如实返回 unsupported，由调用方降级转交指挥者而不是假造送达。
+   */
+  function canQueueSteer(executionId) {
+    if (!executionId || !running.has(executionId) || !nextTurnExecutions.has(executionId)) return false
+    return (queuedSteers.get(executionId)?.length ?? 0) < MAX_QUEUED_STEERS
+  }
+
+  function queueSteer(scope, { taskId, executionId, steerId, text } = {}) {
+    if (!canQueueSteer(executionId)) return { ok: false, code: 'unsupported' }
+    const body = String(text ?? '').trim()
+    if (!body) return { ok: false, code: 'invalid' }
+    const current = runtime.getTask({ taskId }, scope)
+    if (!current?.ok) return { ok: false, code: current?.code || 'not_found' }
+    if (['completed', 'cancelled', 'interrupting'].includes(current.task?.state)) return { ok: false, code: 'precondition_failed' }
+    const list = queuedSteers.get(executionId) ?? []
+    list.push({ steerId, taskId, text: body })
+    queuedSteers.set(executionId, list)
+    return { ok: true, mode: 'queued_next_turn', queued: list.length }
+  }
+
   function dispose() {
     for (const handle of running.values()) handle.dispose?.()
     for (const handoff of turnQuestions.values()) handoff.resolve(null)
+    queuedSteers.clear()
   }
-  return { dispatch, dispatchReview, submitDecision, cancel, answer, askQuestion, dispose }
+  return { dispatch, dispatchReview, submitDecision, cancel, answer, askQuestion, queueSteer, canQueueSteer, dispose }
 }

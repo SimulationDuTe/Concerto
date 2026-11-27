@@ -1,12 +1,21 @@
 /**
- * 非 DSH-Hosted 指挥者执行器（自定义 OpenAI 兼容 API + 外部 Agent Connector）。
+ * 自定义 OpenAI 兼容 API 端点工具与成员执行器。
  *
- * - `api` 模式：直接调用 OpenAI-compatible `/chat/completions` 工具调用循环，零外部依赖，
- *   支持 DeepSeek / OpenAI / OpenRouter / Ollama / vLLM / SiliconFlow 等任意兼容接口。
- * - `external` 模式：通过已注册的外部连接器（Antigravity/ACP、Claude Code、Codex、Gemini、OpenCode、自定义 CLI）
- *   运行指挥者回合，并通过 Concerto MCP Bridge / dynamicTools 注入全套 Commander 团队工具。
+ * - 直接调用 OpenAI-compatible `/chat/completions` 与 `/models`，零外部依赖，
+ *   支持 Gemini / DeepSeek / OpenAI / OpenRouter / Ollama / vLLM 等任意兼容接口。
+ * - 提供 `startApiMemberExecution` 供 Runner 调度自定义 API Worker / Reviewer。
  */
 import { CONNECTOR_EVENT } from './contract.mjs'
+
+const ENV_API_KEY_RE = /^env:([A-Za-z_][A-Za-z0-9_]*)$/
+
+export function resolveApiKeyValue(raw) {
+  const value = typeof raw === 'string' ? raw.trim() : ''
+  if (!value) return ''
+  const match = ENV_API_KEY_RE.exec(value)
+  if (match) return String(process.env[match[1]] ?? '').trim()
+  return value
+}
 
 export function resolveChatCompletionsUrl(baseUrl) {
   const trimmed = String(baseUrl || '').trim().replace(/\/+$/, '')
@@ -28,13 +37,14 @@ export async function listApiModels({ baseUrl, apiKey = '', timeoutMs = 6000 } =
   if (!url || !/^https?:\/\/\S+/.test(url)) {
     return { ok: false, code: 'invalid', detail: '请填写有效的 http(s) Base URL' }
   }
+  const resolvedKey = resolveApiKeyValue(apiKey)
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
     const res = await fetch(url, {
       method: 'GET',
       headers: {
-        ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+        ...(resolvedKey ? { authorization: `Bearer ${resolvedKey}` } : {}),
       },
       signal: controller.signal,
     })
@@ -64,13 +74,14 @@ export async function checkApiEndpoint({ baseUrl, apiKey = '', model = '', timeo
   if (!url || !/^https?:\/\/\S+/.test(url)) {
     return { state: 'unreachable', reason: 'invalid_base_url', detail: '请填写有效的 http(s) Base URL', checked: ['config'] }
   }
+  const resolvedKey = resolveApiKeyValue(apiKey)
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
   try {
     const res = await fetch(url, {
       method: 'GET',
       headers: {
-        ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {}),
+        ...(resolvedKey ? { authorization: `Bearer ${resolvedKey}` } : {}),
       },
       signal: controller.signal,
     })
@@ -131,7 +142,7 @@ export async function runApiCommanderTurn({
 } = {}) {
   const endpoint = resolveChatCompletionsUrl(commander?.baseUrl)
   const model = typeof commander?.model === 'string' ? commander.model.trim() : ''
-  const apiKey = typeof commander?.apiKey === 'string' ? commander.apiKey.trim() : ''
+  const apiKey = resolveApiKeyValue(commander?.apiKey || commander?.apiKeyRef || '')
   if (!endpoint || !model) {
     return { ok: false, code: 'invalid', detail: '自定义 API 指挥者缺少 baseUrl 或 model' }
   }
@@ -223,42 +234,7 @@ export async function runApiCommanderTurn({
     }
   }
 
-  return { ok: true, text: finalText || '已完成本轮指挥调度（达到最大工具步数）', steps: maxSteps, history: messages.filter((m) => m.role !== 'system') }
-}
-
-export async function runExternalCommanderTurn({
-  adapter,
-  cwd,
-  prompt,
-  systemPrompt = '',
-  tools = [],
-  onToolCall,
-  onActivity,
-} = {}) {
-  if (!adapter || typeof adapter.start !== 'function') {
-    return { ok: false, code: 'unsupported_connector', detail: '外部指挥者连接器未注册' }
-  }
-  const composedPrompt = systemPrompt
-    ? `${systemPrompt}\n\n---\n\n[用户 / 宿主指令]\n${prompt}`
-    : prompt
-
-  const handle = adapter.start({
-    cwd,
-    prompt: composedPrompt,
-    sandbox: 'read-only',
-    approvals: 'accept',
-    ...(adapter.capabilities?.dynamicTools ? { dynamicTools: tools, onToolCall } : {}),
-    onEvent: (event) => {
-      if (event?.type === CONNECTOR_EVENT.outputMessage && event.text) {
-        onActivity?.({ kind: 'output', summary: String(event.text).slice(0, 140), text: String(event.text) })
-      }
-    },
-  })
-  const out = await handle.completion
-  if (!out?.ok) {
-    return { ok: false, code: out?.status || 'failed', detail: out?.detail || '外部指挥者执行失败', text: out?.text || '' }
-  }
-  return { ok: true, text: out.text || '' }
+  return { ok: true, text: finalText || '已完成本轮执行（达到最大工具步数）', steps: maxSteps, history: messages.filter((m) => m.role !== 'system') }
 }
 
 /**

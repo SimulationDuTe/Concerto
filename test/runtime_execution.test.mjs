@@ -1017,3 +1017,51 @@ test('patchViewObject toggling checked only on an approved plan checklist keeps 
   assert.equal(modifiedLabel.version, 3)
   assert.equal(rt.getStatus('run').planGate.status, 'stale')
 })
+
+test('parallel dispatch allows concurrent read-only or non-overlapping worktree executions while blocking overlapping writers and same-member double booking', () => {
+  const rt = createTeamRuntime()
+  rt.bindSession('cmd', 'run', { commanderId: 'c1' })
+  const commander = { kind: 'member', role: 'commander', id: 'c1' }
+  const t1 = rt.submit({ decisionId: 'd1', expectedPlanRevision: 1, action: 'create_task', payload }, 'run', commander)
+  const t2 = rt.submit({ decisionId: 'd2', expectedPlanRevision: t1.planRevision, action: 'create_task', payload }, 'run', commander)
+  const t3 = rt.submit({ decisionId: 'd3', expectedPlanRevision: t2.planRevision, action: 'create_task', payload }, 'run', commander)
+  const t4 = rt.submit({ decisionId: 'd4', expectedPlanRevision: t3.planRevision, action: 'create_task', payload }, 'run', commander)
+
+  const sharedDir = join(tmpdir(), 'concerto-par-shared')
+  const wtA = join(tmpdir(), 'concerto-par-wt-a')
+  const wtB = join(tmpdir(), 'concerto-par-wt-b')
+
+  // 1) Two read-only thinkers in the same directory run in parallel — including Hosted (sandbox='host-controlled' + toolProfile='readonly')!
+  const e1 = rt.startExecution('run', t1.result.taskId, {
+    memberId: 'thinker-pro', connectorId: 'claude', sandbox: 'read-only', writeScope: sharedDir,
+  })
+  assert.equal(e1.ok, true)
+  const e2 = rt.startExecution('run', t2.result.taskId, {
+    memberId: 'thinker-con', connectorId: 'hosted:thinker-con', sandbox: 'host-controlled', toolProfile: 'readonly', writeScope: sharedDir,
+  })
+  assert.equal(e2.ok, true, JSON.stringify(e2))
+
+  // Same member cannot be double-booked concurrently
+  const sameMemberBlocked = rt.startExecution('run', t3.result.taskId, {
+    memberId: 'thinker-pro', connectorId: 'hosted:thinker-pro', sandbox: 'read-only', writeScope: sharedDir,
+  })
+  assert.equal(sameMemberBlocked.ok, false)
+  assert.equal(sameMemberBlocked.code, 'precondition_failed')
+
+  // Overlapping write execution in sharedDir while read-only executions are active is blocked
+  const writeOverlapsRead = rt.startExecution('run', t3.result.taskId, {
+    memberId: 'w-write', connectorId: 'codex', sandbox: 'workspace-write', writeScope: sharedDir,
+  })
+  assert.equal(writeOverlapsRead.ok, false)
+  assert.equal(writeOverlapsRead.code, 'precondition_failed')
+
+  // 2) Two write executions in disjoint isolated worktrees run in parallel!
+  const e3 = rt.startExecution('run', t3.result.taskId, {
+    memberId: 'w-a', connectorId: 'codex', sandbox: 'workspace-write', writeScope: wtA,
+  })
+  assert.equal(e3.ok, true, JSON.stringify(e3))
+  const e4 = rt.startExecution('run', t4.result.taskId, {
+    memberId: 'w-b', connectorId: 'claude', sandbox: 'workspace-write', writeScope: wtB,
+  })
+  assert.equal(e4.ok, true, JSON.stringify(e4))
+})

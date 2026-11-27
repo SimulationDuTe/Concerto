@@ -398,10 +398,10 @@ export function presetRowFromTeam(team, rawOptions = {}) {
     if (seen.has(m.id)) errors.push({ code: ERR.duplicateMember, detail: m.id })
     seen.add(m.id)
 
-    const knownSources = [MEMBER_SOURCE.hosted, MEMBER_SOURCE.api, MEMBER_SOURCE.external, MEMBER_SOURCE.web]
+    const knownSources = [MEMBER_SOURCE.hosted, MEMBER_SOURCE.api, MEMBER_SOURCE.external]
     if (!knownSources.includes(m.source)) {
-      // source 不在白名单
-      errors.push({ code: ERR.invalidMember, detail: `${m.id}: unknown source ${m.source}` })
+      // source 不在白名单（已移除半自动 web 传话来源）
+      errors.push({ code: ERR.invalidMember, detail: `${m.id}: unknown or unsupported source ${m.source}` })
     } else if (m.source === MEMBER_SOURCE.api) {
       if (typeof m.baseUrl !== 'string' || !/^https?:\/\/\S+/.test(m.baseUrl.trim())) {
         errors.push({ code: ERR.invalidMember, detail: `${m.id}: valid http(s) baseUrl is required for api` })
@@ -412,6 +412,8 @@ export function presetRowFromTeam(team, rawOptions = {}) {
     } else if (m.source !== MEMBER_SOURCE.hosted && (typeof m.connector !== 'string' || m.connector.trim() === '')) {
       // 非 hosted/api 必须有非空 connector，否则描述行无法定位执行体
       errors.push({ code: ERR.invalidMember, detail: `${m.id}: connector is required for ${m.source}` })
+    } else if (m.source === MEMBER_SOURCE.external && typeof m.connector === 'string' && m.connector.trim().startsWith('web-')) {
+      errors.push({ code: ERR.invalidMember, detail: `${m.id}: web connector is not supported` })
     }
   }
 
