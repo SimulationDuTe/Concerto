@@ -9,6 +9,7 @@ import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { createDesktopServer } from '../packages/concerto-core/desktop/desktop_server.mjs'
+import { pathsFromApp } from './paths.mjs'
 
 const APP_ID = 'com.concerto.desktop'
 
@@ -83,8 +84,12 @@ function createWindow(url) {
 
 app.whenReady().then(async () => {
   app.setAppUserModelId(APP_ID)
+  // Phase 5：打包态 renderer 在 asar 内可读，但 mcp-stdio-proxy 必须指向 asar.unpacked 的真实文件，
+  // 否则外部桌面端用系统 node 启动代理时会报 ENOENT（Electron 打包最常见的坑）。
+  const paths = pathsFromApp(app)
   desktopServer = await createDesktopServer({
-    rendererDir: join(app.getAppPath(), 'dist', 'renderer'),
+    rendererDir: paths.rendererDir,
+    mcp: { proxyPath: paths.proxyPath },
     // Phase 2：真实桌面壳开启本机只读扫描与常驻 MCP Hub；测试/冒烟必须显式传隔离目录。
     discovery: {},
   })

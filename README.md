@@ -36,6 +36,14 @@
 - **Git 隔离与堆叠 Worktree**：并行写任务自动创建隔离分支与 worktree，下游依赖任务可基于上游分支堆叠开发，支持一键拓扑合并与清理。
 - **可审计运行时状态机**：由 SQLite 持久化驱动计划审批门禁（`planGate`）、任务状态、执行归属、独立审查与 `unknown` 异常裁决。
 - **实时可控体验**：执行地图（Dagre 自动布局、依赖/堆叠边区分、链路高亮）、双通道插话（QuickAsk）、界面动作轻回执。
+- **Win32 窗口贴合（零 SetParent）**：外部端窗口按 DPI 精确贴合中央占位区，主窗口移动/缩放 16ms 节流跟随，切 Tab 隐藏、退出还原，中文输入法与 GPU 渲染不受影响。
+- **分级安全触发**：协议直连 → CDP 无焦点 → UIA 三道门（进程名核验 + 系统空闲 ≥800ms + 剪贴板 150ms 还原），顶部常驻「暂停自动唤醒」熔断。
+- **豆包轻回流**：无 MCP 端下发 `concerto-result` 结构化围栏，回卷自动解析成清单 / 表格 / 思维导图 / 流程图，拿不到结构化结果时强制 `checksPassed=false`。
+- **全局 Skill 分类唯一真源**：`~/.concerto/skills/<id>/SKILL.md` + 6 大内置分类，按分类用**子目录级 NTFS Junction** 精准投放（磁盘永远一份），异构端（`.cursor/rules`、`.kiro/steering`）走受管只读投影。
+- **MCP 唯一真源 + 聚合网关**：`~/.concerto/mcp.json` + `0600` 密库；上游 stdio/http 懒启动、空闲回收、退出整树清理，默认懒发现元工具（`concerto_search_global_tools` / `concerto_call_global_tool` / `concerto_list_skills` / `concerto_read_skill`）防 Token 爆炸，各端可一键收敛为只连 `concerto` 并保留 `.orig.bak`。
+- **一键聚合 `/concerto-harvest`**：只读采矿 → 本地把密钥替换为 `{{SECRET_REF_N}}` → 任一模型归类去重 → 结构化预览确认 → 原子切换唯一真源（可一键回滚）。
+- **7+2 端 + 自定义 Manifest**：华为码道 / Kiro 已正式可选可派发；把 `<stateDir>/agents/<id>.json` 丢进目录即可零改码热注册新桌面端（id 冲突保护、坏文件容错）。
+- **本机联调只读体检**：`npm run diagnose:desktop`（`--json` 可选）与 `GET /desktop/diagnostics` 输出 9 端「安装 / 进程 / MCP / Skill 映射 / 触发通道 / 就绪度」矩阵，零写盘、零窗口操作。
 - **项目记忆与工作流 Skill**：支持可复用的项目级 Skill、经验记录与跨项目 JSON 导入导出。
 
 ---
@@ -44,19 +52,24 @@
 
 ```text
 electron/
-  main.mjs                 # 主进程：单实例锁、起服务、注入 preload、目录选择 IPC
+  main.mjs                 # 主进程：单实例锁、起服务、注入 preload、目录选择 / 贴合 / 启动 IPC
+  paths.mjs                # 打包态与开发态路径解析（asar / asar.unpacked）
   preload.mjs              # 暴露 concertoDesktop 桥（platform / pickDirectory / dockRect）
+build/icon.png             # npm run icon:build 生成（纯 Node 画图，无二进制图标仓库）
+electron-builder.yml       # NSIS + Portable 打包配置（asarUnpack 解包 mcp-stdio-proxy）
 packages/concerto-core/
   runtime/                 # team_runtime / runner / routes / workspace_scope / tools / team_store
   domain/                  # 纯领域（状态机、执行地图、结构化工作台、team_profile、主题对比度）
   connector/               # ACP / Claude / Codex / CLI / API / MCP Bridge 适配器
                            #   mcp-stdio-proxy.mjs：stdio ↔ HTTP 代理，透传 CONCERTO_AGENT_ID
-  desktop/                 # 桌面领域：agent_catalog / agent_lease / workspace_store /
-                           #            desktop_server / window_docker / trigger_engine /
-                           #            discovery（本机扫描）/ mcp_config_injector / mcp_hub
-packages/concerto-ui/      # React 工作台：index.html / main.jsx / App.jsx / 顶栏 / 光珠轨 / 选角舞台
-scripts/                   # build-renderer / dev-web / verify-theme-contrast / 指标导出比对
-test/                      # Node 单元与集成测试（含桌面工作台用例）
+  desktop/                 # 桌面领域：agent_catalog / agent_manifest / discovery / agent_lease /
+                           #            mcp_config_injector / mcp_hub / global_registry / mcp_gateway /
+                           #            skill_junction / asset_harvester / diagnostics /
+                           #            window_docker / trigger_engine / lite_reflow / desktop_server
+packages/concerto-ui/      # React 工作台：App / 顶栏 / 光珠轨 / 选角舞台 / 全局中心
+scripts/                   # build-renderer / dev-web / verify-theme-contrast / smoke /
+                           #   diagnose-desktop / pack-desktop / make-icon
+test/                      # Node 单元与集成测试（Phase 1~5 全离线）
 dist/renderer/             # 构建产物：app.js / theme.css / vendor / index.html
 ```
 
@@ -79,11 +92,41 @@ npm run dev:web      # 启动桌面服务并打印访问地址
 ### 测试与验收
 
 ```bash
-npm test                     # 全量 Node 单元与集成测试
+npm test                     # 全量 Node 单元与集成测试（Phase 1~5，全离线）
 npm run verify:contrast      # 校验明暗/壁纸主题 WCAG 2.1 对比度
 npm run smoke                # 本地冒烟（隔离临时目录：起服务 → 建项目 → bootstrap →
                              #   discovery → MCP initialize → 页面壳 → 关服务）
+npm run diagnose:desktop     # 本机 9 端只读联调体检（Markdown；加 -- --json 出机器可读）
+npm run pack:check           # 离线校验 electron-builder 打包契约（不联网、不写盘）
 ```
+
+### 本机联调体检
+
+`npm run diagnose:desktop` 与工作台「全局中心 → 本机体检」共用同一份只读报告：
+
+| 列 | 含义 |
+| --- | --- |
+| 安装 | PATH / 安装目录探测（含各端非标准路径提示） |
+| 进程 | 一次性进程快照匹配到的 PID |
+| MCP | 已收敛到 `concerto` / 可安全接入（未注入）/ 配置损坏 / 无 MCP |
+| Skill 映射 | Junction 或 `.mdc` 投影的已映射数量 |
+| 触发通道 | 协议 → CDP → UIA 中当前平台真正可用的通道 |
+| 就绪度 | 就绪 / 待补齐 / 未接入 + 阻塞原因 |
+
+加 `--probe`（或视图里的「探测 Win32 桥梁」）才会做 `ping` 与系统空闲时长读取，仍不移动窗口、不碰键盘剪贴板。
+
+### 打包（Windows NSIS / Portable）
+
+```bash
+npm run icon:build           # 生成 build/icon.png（纯 Node，无二进制图标）
+npm i -D electron-builder    # 仅首次：打包工具不属于运行时依赖
+npm run pack:dir             # 输出解包目录 release/win-unpacked
+npm run dist:win             # 输出 NSIS 安装器 + Portable 便携版
+```
+
+打包要点：`dist/renderer` 留在 asar 内可直接读；`packages/concerto-core/connector/mcp-stdio-proxy.mjs`
+通过 `asarUnpack` 解包到 `resources/app.asar.unpacked/`，注入给各端的 MCP 命令指向该真实路径，
+否则外部端用系统 `node` 启动代理会 ENOENT。`test/`、`docs/`、`.aoci/`、`.git/`、`assets/screenshots/` 一律不进包。
 
 ### 本机扫描与 MCP 接入
 
@@ -107,9 +150,25 @@ Hub 页选中一款桌面端后，「本机实况」面板给出安装路径、P
 
 - `teams.json`：团队配置与版本历史
 - `runtime.sqlite`：运行时状态机
-- `desktop/workspaces.json`：桌面工作区项目、活动页签与自动化暂停位
+- `desktop/workspaces.json`：桌面工作区项目、活动页签、席位挂载与自动化暂停位
+- `skills/<skill-id>/SKILL.md` + `skills-index.json`：全局 Skill 唯一真源与分类索引（各端只 Junction 指向这里）
+- `mcp.json`：上游 MCP 唯一真源清单（明文密钥绝不落库）
+- `mcp.secrets.json`：`0600` 隔离密库（条目里只留 `secretRef:`）
+- `agents/*.json`：自定义桌面端 Manifest（零改码热注册）
 
 MCP 接线会写在各桌面端自己的配置文件里（`~/.cursor/mcp.json`、`~/.codex/config.toml`、`~/AppData/Roaming/Claude/claude_desktop_config.json` 等），并在同目录留下 `${配置文件}.concerto.bak` 与首次接入前的 `${配置文件}.concerto.orig.bak`。删除这两个备份即等于放弃回滚能力。
+
+---
+
+## 阶段路线
+
+| 阶段 | 内容 | 状态 |
+| --- | --- | --- |
+| Phase 1 | Electron 骨架 + 资产迁移 + 拖拽选角舞台 | ✅ |
+| Phase 2 | 常驻 MCP Hub + 7 端扫描注入 + 单实例全局租约 | ✅ |
+| Phase 3 | Win32 窗口贴合 + 安全分级触发 + 豆包轻回流 | ✅ |
+| Phase 4 | 全局 Skill 分类 Junction + MCP 唯一真源网关 + 一键聚合 | ✅ |
+| Phase 5 | 候选端（华为码道 / Kiro）+ 自定义 Manifest + 7+2 端只读体检 + Windows 打包 | ✅ |
 
 ---
 

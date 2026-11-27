@@ -1,14 +1,16 @@
 /**
- * 桌面端 Agent 目录（声明式）。
+ * 桌面端 Agent 目录（声明式，Phase 5 收口）。
  *
  * 只描述「这台机器上有哪些可以承载 Concerto 席位的桌面端」以及它们的能力边界：
  * - tier: primary（7 款主力）/ candidate（2 款候选）
  * - category: ide（编码工作区）/ chat_mcp（对话式 + MCP）/ chat_lite（轻量对话，无 MCP）
  * - capabilities: mcp / protocol / codeWorkspace / canLead / canWork / canReview
- * - triggerOrder: 后续阶段尝试接入的顺序（协议优先，其次 CDP，最后 UIA）
+ * - triggerOrder: 接入顺序（协议优先，其次 CDP，最后 UIA）
+ * - dispatchable: 是否允许在项目里正式入座并派发（候选端 Phase 5 起为 true，仍保留 tier 徽章）
+ * - installHints / processNames / mcpConfigPaths / skillTargets: 探测与投放规则
  *
- * connectorId 表示 Phase 1 已经能直接驱动的连接器；为空表示 Phase 2 才接入。
  * 目录本身不产生任何副作用，UI 与租约调度器都只读它。
+ * 用户自定义端见 `agent_manifest.mjs`：`<stateDir>/agents/*.json` 合并进同一份目录。
  */
 
 const PRIMARY = 'primary'
@@ -31,8 +33,12 @@ function entry(spec) {
     }),
     triggerOrder: Object.freeze([...(spec.triggerOrder ?? [])]),
     processNames: Object.freeze([...(spec.processNames ?? [])]),
+    installHints: Object.freeze([...(spec.installHints ?? [])]),
     mcpConfigPaths: Object.freeze([...(spec.mcpConfigPaths ?? [])]),
+    skillTargets: Object.freeze((spec.skillTargets ?? []).map((target) => Object.freeze({ kind: target.kind, dir: target.dir }))),
     connectorId: spec.connectorId ?? null,
+    dispatchable: spec.dispatchable !== false,
+    source: 'builtin',
     note: spec.note ?? '',
   })
 }
@@ -47,7 +53,9 @@ const CATALOG = Object.freeze([
     capabilities: { mcp: true, protocol: true, codeWorkspace: true, canLead: true, canWork: true, canReview: true },
     triggerOrder: ['protocol', 'cdp', 'uia'],
     processNames: ['Antigravity.exe', 'antigravity'],
+    installHints: ['%LOCALAPPDATA%/Programs/Antigravity', '~/AppData/Local/Programs/Antigravity'],
     mcpConfigPaths: ['~/.antigravity/mcp.json'],
+    skillTargets: [{ kind: 'skills', dir: '~/.antigravity/skills' }],
     connectorId: 'antigravity',
     note: 'ACP 协议直连，可通过 MCP 工具桥完整承担指挥者/工作者/审查者席位。',
   }),
@@ -60,8 +68,13 @@ const CATALOG = Object.freeze([
     capabilities: { mcp: true, protocol: false, codeWorkspace: true, canLead: true, canWork: true, canReview: true },
     triggerOrder: ['cdp', 'uia'],
     processNames: ['Cursor.exe', 'Cursor'],
+    installHints: ['%LOCALAPPDATA%/Programs/cursor', '%LOCALAPPDATA%/Programs/Cursor'],
     mcpConfigPaths: ['~/.cursor/mcp.json'],
-    note: '以 MCP 配置注入 + 工作区贴合承载；进程级自动派发在 Phase 2 接入。',
+    skillTargets: [
+      { kind: 'skills', dir: '~/.cursor/skills' },
+      { kind: 'rules', dir: '~/.cursor/rules' },
+    ],
+    note: '以 MCP 配置注入 + 工作区贴合承载；Skill 走标准目录 Junction，另影子投影 `.cursor/rules/concerto-*.mdc`。',
   }),
   entry({
     id: 'dsh',
@@ -72,8 +85,10 @@ const CATALOG = Object.freeze([
     capabilities: { mcp: true, protocol: false, codeWorkspace: false, canLead: true, canWork: true, canReview: true },
     triggerOrder: ['uia', 'cdp'],
     processNames: ['DeepSeek Harness.exe', 'dsh'],
+    installHints: ['%LOCALAPPDATA%/Programs/DeepSeek Harness', '~/AppData/Local/Programs/DeepSeek Harness'],
     mcpConfigPaths: ['~/.dsh/mcp.json'],
-    note: '原 DSH 插件宿主已退役；桌面端以独立应用形式接入，Phase 2 完成配置注入。',
+    skillTargets: [{ kind: 'skills', dir: '~/.dsh/skills' }],
+    note: '原 DSH 插件宿主已退役；桌面端以独立应用形式接入。',
   }),
   entry({
     id: 'codex',
@@ -85,8 +100,9 @@ const CATALOG = Object.freeze([
     triggerOrder: ['protocol'],
     processNames: ['codex.exe', 'codex'],
     mcpConfigPaths: ['~/.codex/config.toml'],
+    skillTargets: [{ kind: 'skills', dir: '~/.codex/skills' }],
     connectorId: 'codex',
-    note: '命令行协议直连（app-server），Phase 1 可直接派发任务并回传执行流。',
+    note: '命令行协议直连（app-server），可直接派发任务并回传执行流。',
   }),
   entry({
     id: 'doubao',
@@ -97,8 +113,10 @@ const CATALOG = Object.freeze([
     capabilities: { mcp: false, protocol: false, codeWorkspace: false, canLead: false, canWork: true, canReview: false },
     triggerOrder: ['uia'],
     processNames: ['Doubao.exe', 'doubao'],
+    installHints: ['%LOCALAPPDATA%/Programs/Doubao', '~/AppData/Local/Programs/Doubao'],
     mcpConfigPaths: [],
-    note: '轻量对话端：没有 MCP，也没有编码工作区，适合承担「非编码」类纯生成、调研与讨论任务。',
+    skillTargets: [],
+    note: '轻量对话端：没有 MCP 与编码工作区，适合非编码生成/调研，靠轻回流结构化收卷。',
   }),
   entry({
     id: 'claude-desktop',
@@ -109,9 +127,11 @@ const CATALOG = Object.freeze([
     capabilities: { mcp: true, protocol: false, codeWorkspace: false, canLead: true, canWork: true, canReview: true },
     triggerOrder: ['uia', 'cdp'],
     processNames: ['Claude.exe', 'Claude Desktop'],
+    installHints: ['%LOCALAPPDATA%/AnthropicClaude', '%LOCALAPPDATA%/Programs/Claude'],
     mcpConfigPaths: ['~/AppData/Roaming/Claude/claude_desktop_config.json'],
+    skillTargets: [{ kind: 'skills', dir: '~/.claude/skills' }],
     connectorId: 'claude',
-    note: 'Claude Code CLI 协议通道已接入；桌面窗口贴合在 Phase 3 完成。',
+    note: 'Claude Code CLI 协议通道已接入；桌面窗口贴合与 MCP 注入均已打通。',
   }),
   entry({
     id: 'trae',
@@ -122,8 +142,10 @@ const CATALOG = Object.freeze([
     capabilities: { mcp: true, protocol: false, codeWorkspace: true, canLead: false, canWork: true, canReview: true },
     triggerOrder: ['cdp', 'uia'],
     processNames: ['Trae.exe', 'Trae'],
+    installHints: ['%LOCALAPPDATA%/Programs/Trae', '~/AppData/Local/Programs/Trae'],
     mcpConfigPaths: ['~/.trae/mcp.json'],
-    note: 'IDE 工作区端：适合工作者与审查者席位，进程级派发 Phase 2 接入。',
+    skillTargets: [{ kind: 'skills', dir: '~/.trae/skills' }],
+    note: 'IDE 工作区端：适合工作者与审查者席位。',
   }),
   entry({
     id: 'huawei-madao',
@@ -131,11 +153,25 @@ const CATALOG = Object.freeze([
     shortBadge: 'MD',
     tier: CANDIDATE,
     category: 'ide',
-    capabilities: { mcp: true, protocol: false, codeWorkspace: true, canLead: false, canWork: true, canReview: false },
+    capabilities: { mcp: true, protocol: false, codeWorkspace: true, canLead: false, canWork: true, canReview: true },
     triggerOrder: ['cdp', 'uia'],
-    processNames: ['Madao.exe', 'CodeArts'],
-    mcpConfigPaths: ['~/.madao/mcp.json'],
-    note: '候选端：能力面仍在确认，Phase 1 仅展示，不可派发。',
+    processNames: ['Madao.exe', 'CodeArts.exe', 'HuaweiCodeArts.exe', 'madao'],
+    installHints: [
+      '%LOCALAPPDATA%/Programs/Huawei CodeArts',
+      '%LOCALAPPDATA%/Programs/CodeArts',
+      '%ProgramFiles%/Huawei/CodeArts',
+      '~/AppData/Local/Programs/Huawei CodeArts',
+    ],
+    mcpConfigPaths: [
+      '%APPDATA%/Huawei/CodeArts/mcp.json',
+      '~/.madao/mcp.json',
+      '~/.codearts/mcp.json',
+    ],
+    skillTargets: [
+      { kind: 'skills', dir: '~/.madao/skills' },
+      { kind: 'skills', dir: '~/.codearts/skills' },
+    ],
+    note: '候选端（Phase 5 正式派发）：IDE 工作区 + 标准 MCP 配置；保留候选徽章以便与 7 款主力区分。',
   }),
   entry({
     id: 'kiro',
@@ -143,11 +179,16 @@ const CATALOG = Object.freeze([
     shortBadge: 'KI',
     tier: CANDIDATE,
     category: 'ide',
-    capabilities: { mcp: true, protocol: false, codeWorkspace: true, canLead: false, canWork: true, canReview: false },
+    capabilities: { mcp: true, protocol: false, codeWorkspace: true, canLead: false, canWork: true, canReview: true },
     triggerOrder: ['cdp', 'uia'],
-    processNames: ['Kiro.exe', 'Kiro'],
-    mcpConfigPaths: ['~/.kiro/mcp.json'],
-    note: '候选端：规格驱动开发，Phase 1 仅展示，不可派发。',
+    processNames: ['Kiro.exe', 'kiro'],
+    installHints: ['%LOCALAPPDATA%/Programs/Kiro', '~/AppData/Local/Programs/Kiro', '%ProgramFiles%/Kiro'],
+    mcpConfigPaths: ['~/.kiro/mcp.json', '%APPDATA%/Kiro/mcp.json'],
+    skillTargets: [
+      { kind: 'skills', dir: '~/.kiro/skills' },
+      { kind: 'rules', dir: '~/.kiro/steering' },
+    ],
+    note: '候选端（Phase 5 正式派发）：规格驱动开发，Skill 走 Junction，`.kiro/steering` 走受管投影。',
   }),
 ])
 
@@ -158,7 +199,9 @@ export function buildAgentCatalog() {
     capabilities: { ...item.capabilities },
     triggerOrder: [...item.triggerOrder],
     processNames: [...item.processNames],
+    installHints: [...item.installHints],
     mcpConfigPaths: [...item.mcpConfigPaths],
+    skillTargets: item.skillTargets.map((target) => ({ ...target })),
   }))
 }
 

@@ -364,15 +364,22 @@ export function createSkillJunctions({
       for (const target of targetsOf(agentId)) {
         const manifest = readManifest(target.dir)
         const links = Object.keys(manifest.links)
+        const projections = Object.keys(manifest.projections)
         let live = 0
-        for (const skillId of links) {
-          if (pointsIntoRegistry(join(target.dir, skillId))) live += 1
+        if (target.kind === 'rules') {
+          for (const fileName of projections) {
+            if (io.exists(join(target.dir, fileName))) live += 1
+          }
+        } else {
+          for (const skillId of links) {
+            if (pointsIntoRegistry(join(target.dir, skillId))) live += 1
+          }
         }
         out.push({
           agentId,
           kind: target.kind,
           dir: target.dir,
-          managed: target.kind === 'rules' ? Object.keys(manifest.projections).length : links.length,
+          managed: target.kind === 'rules' ? projections.length : links.length,
           live,
           skills: target.kind === 'rules' ? Object.values(manifest.projections).map((item) => item.skillId) : links,
         })

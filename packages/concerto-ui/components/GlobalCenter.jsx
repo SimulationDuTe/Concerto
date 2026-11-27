@@ -13,6 +13,7 @@ import {
   convergeGlobalMcp,
   deleteGlobalMcp,
   deleteGlobalSkill,
+  fetchDesktopDiagnostics,
   fetchGlobalMcp,
   fetchGlobalSkills,
   harvestApply,
@@ -29,6 +30,7 @@ const TABS = [
   { id: 'skills', label: 'Skill 分类库' },
   { id: 'mcp', label: 'MCP 网关' },
   { id: 'harvest', label: '一键聚合' },
+  { id: 'diagnostics', label: '本机体检' },
 ]
 
 const card = {
@@ -104,6 +106,10 @@ export default function GlobalCenter({ agents = [], boot = null, initialTab = 's
   const [proposalText, setProposalText] = useState('')
   const [applied, setApplied] = useState(null)
 
+  // 本机体检（Phase 5）
+  const [diag, setDiag] = useState(null)
+  const [diagProbed, setDiagProbed] = useState(false)
+
   const flashError = (err) => setError(err instanceof Error ? err.message : String(err ?? '操作失败'))
   const run = async (fn) => {
     setBusy(true)
@@ -126,6 +132,13 @@ export default function GlobalCenter({ agents = [], boot = null, initialTab = 's
     setUpstreams(out.upstreams ?? [])
   }, [])
 
+  const loadDiagnostics = useCallback(async ({ probe = false, refresh = false } = {}) => {
+    const out = await fetchDesktopDiagnostics({ probe, refresh })
+    if (!out?.ok) throw new Error(out?.detail || '读取本机体检失败')
+    setDiag(out.diagnostics ?? null)
+    setDiagProbed(probe)
+  }, [])
+
   useEffect(() => {
     run(loadSkills)
   }, [loadSkills])
@@ -133,6 +146,10 @@ export default function GlobalCenter({ agents = [], boot = null, initialTab = 's
   useEffect(() => {
     run(loadMcp)
   }, [loadMcp])
+
+  useEffect(() => {
+    if (tab === 'diagnostics' && !diag) run(() => loadDiagnostics({}))
+  }, [tab, diag, loadDiagnostics])
 
   const categoryName = useMemo(() => {
     const map = new Map((categories.length ? categories : (boot?.desktop?.global?.categories ?? [])).map((item) => [item.id, item.name]))
@@ -508,6 +525,83 @@ export default function GlobalCenter({ agents = [], boot = null, initialTab = 's
               </div>
             ) : null}
           </div>
+        </div>
+      ) : null}
+
+      {tab === 'diagnostics' ? (
+        <div style={{ display: 'grid', gap: 'var(--cc-space-4)' }} data-cc-diagnostics>
+          <div style={card}>
+            <div style={rowBetween}>
+              <strong style={{ fontSize: 'var(--cc-fs-title)' }}>本机 7+2 端联调体检（只读）</strong>
+              <div style={{ display: 'flex', gap: 'var(--cc-space-2)', flexWrap: 'wrap' }}>
+                <button type="button" className="cc-ghost-btn" onClick={() => run(() => loadDiagnostics({ refresh: true }))}>重新体检</button>
+                <button type="button" className="cc-primary-btn" onClick={() => run(() => loadDiagnostics({ probe: true, refresh: true }))}>探测 Win32 桥梁</button>
+              </div>
+            </div>
+            <p style={muted}>
+              只读扫描安装路径、进程、MCP 配置与 Skill 映射；「探测桥梁」只做 ping 与空闲时长读取，
+              不移动窗口、不操作键盘剪贴板、不写任何配置。
+            </p>
+            {diag ? (
+              <div style={{ display: 'flex', gap: 'var(--cc-space-2)', flexWrap: 'wrap' }} data-cc-diagnostics-summary>
+                <Badge tone="ok">就绪 {diag.summary?.ready ?? 0}</Badge>
+                <Badge tone="warn">待补齐 {diag.summary?.partial ?? 0}</Badge>
+                <Badge tone="danger">未接入 {diag.summary?.blocked ?? 0}</Badge>
+                <Badge>共 {diag.summary?.total ?? 0} 端</Badge>
+                <Badge>已装 {diag.summary?.installed ?? 0}</Badge>
+                <Badge>运行 {diag.summary?.running ?? 0}</Badge>
+                <Badge>MCP 已收敛 {diag.summary?.mcpConfigured ?? 0}</Badge>
+                <Badge>Skill 已映射 {diag.summary?.skillMapped ?? 0}</Badge>
+                {diagProbed ? <Badge tone={diag.bridge?.probe?.ok ? 'ok' : 'warn'}>桥梁 {diag.bridge?.probe?.ok ? 'ping ok' : 'ping 失败'}</Badge> : null}
+              </div>
+            ) : <p style={muted}>读取中…</p>}
+          </div>
+
+          {diag ? (
+            <div style={{ ...card, overflowX: 'auto' }}>
+              <table style={{ borderCollapse: 'collapse', width: '100%', fontSize: 'var(--cc-fs-meta)' }} data-cc-diagnostics-matrix>
+                <thead>
+                  <tr style={{ textAlign: 'left', color: 'var(--cc-text-muted)' }}>
+                    {['桌面端', '安装', '进程', 'MCP', 'Skill 映射', '触发通道', '就绪度'].map((label) => (
+                      <th key={label} style={{ padding: 'var(--cc-space-2)', borderBottom: '1px solid var(--cc-border-subtle)', fontWeight: 500 }}>{label}</th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {(diag.agents ?? []).map((agent) => {
+                    const tone = agent.readiness?.level === 'ready' ? 'ok' : (agent.readiness?.level === 'partial' ? 'warn' : 'danger')
+                    const skillCell = agent.skill?.targets?.length
+                      ? `${agent.skill.kinds.map((kind) => (kind === 'rules' ? '.mdc' : 'Junction')).join('+')} ${agent.skill.mapped}/${agent.skill.managed || agent.skill.mapped}`
+                      : '无目标'
+                    return (
+                      <tr key={agent.id} data-cc-diagnostics-agent={agent.id}>
+                        <td style={{ padding: 'var(--cc-space-2)', borderBottom: '1px solid var(--cc-border-subtle)' }}>
+                          <strong style={{ fontSize: 'var(--cc-fs-body)' }}>{agent.name}</strong>
+                          <span style={tiny}> · {agent.id} · {agent.tier}</span>
+                        </td>
+                        <td style={{ padding: 'var(--cc-space-2)', borderBottom: '1px solid var(--cc-border-subtle)' }}>{agent.installed ? '✅' : '—'}</td>
+                        <td style={{ padding: 'var(--cc-space-2)', borderBottom: '1px solid var(--cc-border-subtle)' }}>{agent.running ? `✅ ${agent.pids.join(', ')}` : '—'}</td>
+                        <td style={{ padding: 'var(--cc-space-2)', borderBottom: '1px solid var(--cc-border-subtle)' }}>{agent.mcp?.label ?? '—'}</td>
+                        <td style={{ padding: 'var(--cc-space-2)', borderBottom: '1px solid var(--cc-border-subtle)' }}>{skillCell}</td>
+                        <td style={{ padding: 'var(--cc-space-2)', borderBottom: '1px solid var(--cc-border-subtle)' }}>
+                          {(agent.trigger?.order ?? []).map((channel) => (agent.trigger.available.includes(channel) ? channel.toUpperCase() : `(${channel.toUpperCase()})`)).join(' → ') || '—'}
+                        </td>
+                        <td style={{ padding: 'var(--cc-space-2)', borderBottom: '1px solid var(--cc-border-subtle)' }}>
+                          <Badge tone={tone}>{agent.readiness?.label ?? '未知'}</Badge>
+                          {agent.readiness?.blockers?.length ? <div style={tiny}>{agent.readiness.blockers.join('；')}</div> : null}
+                          {agent.readiness?.hints?.length ? <div style={tiny}>{agent.readiness.hints.join('；')}</div> : null}
+                        </td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+              <span style={tiny}>
+                汇总时间 {diag.generatedAt} · 平台 {diag.platform} · 自定义 Manifest {boot?.desktop?.agentsManifest?.custom ?? 0} 个
+                {(boot?.desktop?.agentsManifest?.errors ?? []).length ? ` · Manifest 异常 ${boot.desktop.agentsManifest.errors.length}` : ''}
+              </span>
+            </div>
+          ) : null}
         </div>
       ) : null}
     </section>

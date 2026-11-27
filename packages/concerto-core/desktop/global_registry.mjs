@@ -65,8 +65,8 @@ function writeJsonAtomic(path, value, mode) {
   }
 }
 
-/** 读 JSON：损坏文件改名为 `.corrupt-<ts>` 隔离，返回 fallback 与 corrupt 标记。 */
-function readJsonSafe(path, fallback) {
+/** 读 JSON：非只读模式下损坏文件改名为 `.corrupt-<ts>` 隔离，返回 fallback 与 corrupt 标记。 */
+function readJsonSafe(path, fallback, { readOnly = false } = {}) {
   if (!existsSync(path)) return { value: fallback(), corrupt: false, missing: true }
   let text = ''
   try {
@@ -80,7 +80,9 @@ function readJsonSafe(path, fallback) {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('not an object')
     return { value: parsed, corrupt: false, missing: false }
   } catch {
-    try { renameSync(path, `${path}.corrupt-${Date.now()}`) } catch { /* ignore */ }
+    if (!readOnly) {
+      try { renameSync(path, `${path}.corrupt-${Date.now()}`) } catch { /* ignore */ }
+    }
     return { value: fallback(), corrupt: true, missing: false }
   }
 }
@@ -120,8 +122,9 @@ export function redactSecretValue(value) {
  * @param {object} [options]
  * @param {string} [options.stateDir] 状态根目录（默认由调用方传入 ~/.concerto）
  * @param {() => string} [options.now] 时间源（测试可注入）
+ * @param {boolean} [options.readOnly] 只读模式：不建目录（体检 / 诊断脚本用，保证零写盘）
  */
-export function createGlobalRegistry({ stateDir = '', now = nowIso } = {}) {
+export function createGlobalRegistry({ stateDir = '', now = nowIso, readOnly = false } = {}) {
   const root = stateDir || join(process.cwd(), '.concerto')
   const paths = {
     root,
@@ -149,8 +152,8 @@ export function createGlobalRegistry({ stateDir = '', now = nowIso } = {}) {
   }
 
   const load = () => {
-    mkdirSync(paths.skillsDir, { recursive: true })
-    const index = readJsonSafe(paths.indexPath, () => ({}))
+    if (!readOnly) mkdirSync(paths.skillsDir, { recursive: true })
+    const index = readJsonSafe(paths.indexPath, () => ({}), { readOnly })
     state.indexCorrupt = index.corrupt === true
     for (const category of Array.isArray(index.value?.categories) ? index.value.categories : []) {
       const id = normalizeRegistryId(category?.id)
@@ -177,7 +180,7 @@ export function createGlobalRegistry({ stateDir = '', now = nowIso } = {}) {
       })
     }
 
-    const mcp = readJsonSafe(paths.mcpPath, () => ({}))
+    const mcp = readJsonSafe(paths.mcpPath, () => ({}), { readOnly })
     state.mcpCorrupt = mcp.corrupt === true
     const servers = mcp.value?.servers && typeof mcp.value.servers === 'object' ? mcp.value.servers : {}
     for (const [rawId, entry] of Object.entries(servers)) {
@@ -201,7 +204,7 @@ export function createGlobalRegistry({ stateDir = '', now = nowIso } = {}) {
       })
     }
 
-    const secrets = readJsonSafe(paths.secretsPath, () => ({}))
+    const secrets = readJsonSafe(paths.secretsPath, () => ({}), { readOnly })
     state.secretsCorrupt = secrets.corrupt === true
     const refs = secrets.value?.secrets && typeof secrets.value.secrets === 'object' ? secrets.value.secrets : {}
     for (const [ref, value] of Object.entries(refs)) {

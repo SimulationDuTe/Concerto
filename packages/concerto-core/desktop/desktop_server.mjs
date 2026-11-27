@@ -46,6 +46,8 @@ import {
 } from '../runtime/workspace_scope.mjs'
 import { expectedCapabilitiesForMember } from '../domain/team_profile.mjs'
 import { buildAgentCatalog } from './agent_catalog.mjs'
+import { loadCustomAgentManifests, mergeAgentCatalog, skillTargetsFromCatalog } from './agent_manifest.mjs'
+import { buildDesktopDiagnostics, renderDiagnosticsMarkdown } from './diagnostics.mjs'
 import { createAgentLeaseManager } from './agent_lease.mjs'
 import { createWorkspaceStore } from './workspace_store.mjs'
 import { createWindowDocker } from './window_docker.mjs'
@@ -201,7 +203,14 @@ export function createDesktopApp(options = {}) {
   })
 
   const workspaceStore = createWorkspaceStore({ stateDir })
-  const catalog = buildAgentCatalog()
+  // Phase 5：内置 7+2 目录 + `<stateDir>/agents/*.json` 自定义 Manifest（同 id 冲突保护、坏文件容错）。
+  const builtinCatalog = buildAgentCatalog()
+  const agentManifests = options.agentManifests ?? loadCustomAgentManifests(stateDir, {
+    builtinIds: builtinCatalog.map((agent) => agent.id),
+    logger,
+  })
+  const customAgentRecords = Array.isArray(agentManifests?.agents) ? agentManifests.agents : []
+  const catalog = mergeAgentCatalog(builtinCatalog, customAgentRecords)
   const agentLease = createAgentLeaseManager({ catalog })
   // Phase 3：常驻 Win32 桥梁懒启动；非 win32 平台或未启用时 capabilities 诚实返回 unsupported。
   const win32Bridge = options.windowBridge ?? createWin32Bridge({
@@ -233,7 +242,8 @@ export function createDesktopApp(options = {}) {
     registry,
     homeDir: globalHomeDir,
     platform: options.platform ?? process.platform,
-    targets: options.skillTargets ?? null,
+    // Phase 5：投放目标由目录（含自定义 Manifest）推导，新增端无需改代码。
+    targets: options.skillTargets ?? skillTargetsFromCatalog(catalog),
     exec: options.linkExec ?? null,
   })
   const mcpGateway = createMcpGateway({
@@ -2834,6 +2844,7 @@ export function createDesktopApp(options = {}) {
   const discoveryEnabled = Boolean(discoveryOptions)
   const mcpOptions = options.mcp && typeof options.mcp === 'object' ? options.mcp : {}
   const injectionOptions = {
+    catalog,
     ...mcpOptions,
     ...(mcpOptions.homeDir ?? discoveryOptions?.homeDir ? { homeDir: mcpOptions.homeDir ?? discoveryOptions.homeDir } : {}),
   }
@@ -2841,7 +2852,7 @@ export function createDesktopApp(options = {}) {
     if (!discoveryEnabled) {
       return { ok: true, enabled: false, scannedAt: null, agents: [], installedCount: 0, runningCount: 0, mcpConfiguredCount: 0 }
     }
-    const scanned = discoverDesktopAgents({ ...discoveryOptions, forceRefresh: forceRefresh || discoveryOptions.forceRefresh === true })
+    const scanned = discoverDesktopAgents({ ...discoveryOptions, catalog, forceRefresh: forceRefresh || discoveryOptions.forceRefresh === true })
     return { ...scanned, enabled: true }
   }
   /** 某 Agent 当前归属项目的席位挂载（无租约时为空挂载）。 */
@@ -2849,6 +2860,52 @@ export function createDesktopApp(options = {}) {
     const lease = agentLease?.leaseOf?.(String(agentId ?? '').trim()) ?? null
     const project = lease ? workspaceStore.getProject(lease.projectId) : null
     return normalizeMounts(project?.mounts)
+  }
+
+  /**
+   * Phase 5：本机 7+2 端只读体检。
+   * 只读扫描 + 只读 Junction 状态 + 只读桥梁 ping（绝不移动窗口 / 不碰键盘剪贴板 / 不写配置）。
+   */
+  const desktopDiagnostics = async ({ probeBridge = false, forceRefresh = false } = {}) => {
+    const discovery = scanDiscovery(forceRefresh)
+    let junctionStatus = []
+    try { junctionStatus = junctions.status() } catch { /* 目录不可读时如实降级为空映射 */ }
+    const snapshot = (() => {
+      try { return registry.snapshot() } catch { return null }
+    })()
+    const caps = (() => {
+      try { return win32Bridge.capabilities() } catch { return null }
+    })()
+    let bridgeProbe = null
+    let userIdleMs = null
+    if (probeBridge && caps?.supported) {
+      try { bridgeProbe = await win32Bridge.ping() } catch (error) {
+        bridgeProbe = { ok: false, detail: String(error?.message || error) }
+      }
+      try {
+        const idle = await win32Bridge.getUserIdleMs()
+        if (idle?.ok) userIdleMs = Number(idle.idleMs)
+      } catch { /* 空闲时长拿不到不影响体检结论 */ }
+    }
+    return buildDesktopDiagnostics({
+      discovery,
+      catalog,
+      junctionStatus,
+      bridgeCapabilities: caps,
+      bridgeProbe,
+      userIdleMs,
+      global: snapshot
+        ? {
+            stateDir,
+            categories: snapshot.categories?.length ?? 0,
+            skillCount: snapshot.skills?.length ?? 0,
+            mcpServers: snapshot.mcp?.servers?.length ?? 0,
+            secrets: typeof snapshot.mcp?.secrets === 'number' ? snapshot.mcp.secrets : (snapshot.mcp?.secrets?.count ?? 0),
+            secretsMode: snapshot.mcp?.secretsMode ?? null,
+            corrupt: registry.corruptFlags(),
+          }
+        : null,
+    })
   }
 
   /** 直出模式：只有项目勾选了 `direct` 才把少量高频上游工具直出给该 Agent。 */
@@ -2908,6 +2965,9 @@ export function createDesktopApp(options = {}) {
   const agentToMember = (agentId, roleKind) => {
     const agent = findAgent(agentId)
     if (!agent) return { ok: false, code: 'invalid', detail: `未识别的桌面端 "${agentId}"` }
+    if (agent.dispatchable === false) {
+      return { ok: false, code: 'invalid', detail: `${agent.name} 当前为只展示端（dispatchable=false），不可派发席位` }
+    }
     if (roleKind === 'commander' && agent.capabilities.canLead !== true) {
       return { ok: false, code: 'invalid', detail: `${agent.name} 不支持指挥者席位` }
     }
@@ -3037,11 +3097,25 @@ export function createDesktopApp(options = {}) {
       },
       desktop: {
         apiBase: base,
-        phase: 4,
+        phase: 5,
         hostedMembers: false,
         windowDocking: windowDocker.capabilities(),
         triggerEngine: triggerEngine.describe('antigravity'),
         liteReflow: { fence: 'concerto-result', viewTypes: ['checklist', 'table', 'mindmap', 'diagram'] },
+        // Phase 5：7+2 端目录（含 `<stateDir>/agents/*.json` 自定义 Manifest）+ 只读体检入口。
+        agentsManifest: {
+          dir: agentManifests?.dir ?? '',
+          builtin: builtinCatalog.length,
+          custom: customAgentRecords.length,
+          total: catalog.length,
+          files: agentManifests?.files ?? [],
+          errors: agentManifests?.errors ?? [],
+        },
+        diagnostics: {
+          path: `${base}/desktop/diagnostics`,
+          markdownPath: `${base}/desktop/diagnostics?format=markdown`,
+          readOnly: true,
+        },
         mcpHub: {
           ...mcpHub.hubInfo(base),
           enabled: discoveryEnabled,
@@ -3713,7 +3787,7 @@ export function createDesktopApp(options = {}) {
       const body = await json()
       const result = scanHostAssets({
         homeDir: globalHomeDir,
-        targets: options.skillTargets ?? null,
+        targets: options.skillTargets ?? skillTargetsFromCatalog(catalog),
         platform: options.platform ?? process.platform,
         catalog,
       })
@@ -3803,6 +3877,21 @@ export function createDesktopApp(options = {}) {
 
   const handleDesktop = async (req, res, url, rest) => {
     if (rest.startsWith('/desktop/global/')) return handleGlobal(req, res, url, rest)
+    // Phase 5：只读联调体检（7+2 端就绪度 + 桥梁能力 + 唯一真源健康度）；?probe=1 才会 ping 桥梁。
+    if (rest === '/desktop/diagnostics') {
+      if ((req.method || 'GET').toUpperCase() !== 'GET') {
+        return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      }
+      const probe = url?.searchParams?.get('probe') === '1'
+      const refresh = url?.searchParams?.get('refresh') === '1'
+      const report = await desktopDiagnostics({ probeBridge: probe, forceRefresh: refresh })
+      if (url?.searchParams?.get('format') === 'markdown') {
+        res.writeHead(200, { 'content-type': 'text/markdown; charset=utf-8', 'cache-control': 'no-store' })
+        res.end(renderDiagnosticsMarkdown(report))
+        return
+      }
+      return sendJson(res, 200, { ok: true, diagnostics: report })
+    }
     const projectMatch = rest.match(/^\/desktop\/projects\/([^/]+)(\/roster)?$/)
     if (projectMatch) {
       const projectId = decodeURIComponent(projectMatch[1])
@@ -3942,6 +4031,10 @@ export function createDesktopApp(options = {}) {
     triggerEngine,
     win32Bridge,
     mcpHub,
+    // Phase 5：自定义端 Manifest（`<stateDir>/agents/*.json`）与只读联调体检。
+    agentManifests,
+    customAgents: customAgentRecords,
+    diagnostics: desktopDiagnostics,
     // Phase 4：全局唯一真源（Skill 分类库 / Junction / MCP 网关 / 一键聚合）。
     globalRegistry: registry,
     skillJunctions: junctions,

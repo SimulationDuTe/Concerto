@@ -411,7 +411,7 @@ test('desktop phase-4 routes expose global center behind auth and wire junction 
     assert.equal(unauth.status, 401)
 
     const boot = await (await call('/desktop/bootstrap')).json()
-    assert.equal(boot.desktop.phase, 4)
+    assert.equal(boot.desktop.phase, 5)
     assert.equal(boot.desktop.global.categories.length, BUILTIN_CATEGORIES.length)
     assert.equal(boot.desktop.global.secretsMode, 0o600)
 

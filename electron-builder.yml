@@ -1,0 +1,39 @@
+appId: com.concerto.desktop
+productName: Concerto
+copyright: Concerto Desktop
+directories:
+  output: release
+  buildResources: build
+files:
+  - electron/**/*
+  - dist/renderer/**/*
+  - packages/concerto-core/**/*
+  - package.json
+  - "!test/**"
+  - "!docs/**"
+  - "!.aoci/**"
+  - "!.git/**"
+  - "!assets/screenshots/**"
+  - "!**/*.test.mjs"
+  - "!**/*.map"
+  - "!release/**"
+  - "!.agents/**"
+  - "!aoci.txt"
+  - "!aoci.meta.txt"
+  - "!aoci.code.txt"
+asar: true
+asarUnpack:
+  - packages/concerto-core/connector/mcp-stdio-proxy.mjs
+win:
+  icon: build/icon.png
+  target:
+    - nsis
+    - portable
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  shortcutName: Concerto
+portable:
+  artifactName: ${productName}-${version}-portable.${ext}

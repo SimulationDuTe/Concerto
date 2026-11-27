@@ -17,7 +17,7 @@ function badgeOf(agent) {
 }
 
 function canSeat(agent, slotKey) {
-  if (!agent) return false
+  if (!agent || agent.dispatchable === false) return false
   if (slotKey === 'commander') return agent.capabilities?.canLead === true
   if (slotKey === 'worker') return agent.capabilities?.canWork === true
   if (slotKey === 'reviewer') return agent.capabilities?.canReview === true

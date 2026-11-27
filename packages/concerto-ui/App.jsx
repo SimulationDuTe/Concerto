@@ -270,6 +270,7 @@ export default function App() {
     { id: 'global-skills', label: '全局中心 · Skill 分类库', run: () => openCenter('skills') },
     { id: 'global-mcp', label: '全局中心 · MCP 网关（唯一真源 / 收敛 / 回滚）', run: () => openCenter('mcp') },
     { id: 'global-harvest', label: '/concerto-harvest 一键聚合（扫描 → 归类 → 原子切换）', run: () => openCenter('harvest') },
+    { id: 'global-diagnostics', label: '本机联调体检 · 7+2 端安装/进程/MCP/Skill 就绪度', run: () => openCenter('diagnostics') },
     { id: 'create-project', label: '新建项目', run: () => { setPalette(false); openCreate() } },
     {
       id: 'toggle-theme',

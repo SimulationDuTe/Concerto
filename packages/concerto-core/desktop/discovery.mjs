@@ -64,6 +64,11 @@ function candidateBinNames(agent) {
 function installDirCandidates(agent, { platform, env, homeDir }) {
   const labels = new Set([agent.name, agent.id, ...candidateBinNames(agent)])
   const dirs = []
+  // Phase 5：目录里显式声明的安装位置（含 `~` / `%VAR%` 写法）优先，覆盖国产端常见的非标准路径。
+  for (const hint of agent.installHints ?? []) {
+    const expanded = expandConfigPath(hint, { homeDir, env })
+    if (expanded) dirs.push(expanded)
+  }
   if (platform === 'win32') {
     const localAppData = env.LOCALAPPDATA ?? join(homeDir, 'AppData', 'Local')
     const appData = env.APPDATA ?? join(homeDir, 'AppData', 'Roaming')
@@ -111,12 +116,16 @@ function parseProcessList(stdout, platform) {
 }
 
 function mcpConfigStatus(agent, { fileExists, readText, homeDir, env }) {
-  const rawPath = (agent.mcpConfigPaths ?? [])[0] ?? ''
-  const configPath = expandConfigPath(rawPath, { homeDir, env })
+  const rawPaths = Array.isArray(agent.mcpConfigPaths) ? agent.mcpConfigPaths : []
   if (agent.capabilities?.mcp !== true) {
-    return { mcpConfigPath: configPath, mcpConfigExists: configPath ? fileExists(configPath) : false, mcpStatus: 'unsupported' }
+    const first = rawPaths.length > 0 ? expandConfigPath(rawPaths[0], { homeDir, env }) : ''
+    return { mcpConfigPath: first, mcpConfigExists: first ? fileExists(first) : false, mcpStatus: 'unsupported' }
   }
-  if (!configPath) return { mcpConfigPath: '', mcpConfigExists: false, mcpStatus: 'unsupported' }
+  // 一个端可能有多个候选配置位置（如华为码道 CodeArts 的 %APPDATA% 与 ~/.madao）：
+  // 优先取真实存在的那份，不存在时如实回报第一候选，便于 UI 提示「可安全接入」。
+  const expanded = rawPaths.map((rawPath) => expandConfigPath(rawPath, { homeDir, env })).filter(Boolean)
+  if (expanded.length === 0) return { mcpConfigPath: '', mcpConfigExists: false, mcpStatus: 'unsupported' }
+  const configPath = expanded.find((candidate) => fileExists(candidate)) ?? expanded[0]
   if (!fileExists(configPath)) return { mcpConfigPath: configPath, mcpConfigExists: false, mcpStatus: 'not_configured' }
   let text
   try {
@@ -192,12 +201,14 @@ export function invalidateDiscoveryCache() {
  * @param {boolean} [options.forceRefresh] 忽略 15s 缓存
  * @param {number} [options.cacheTtlMs]
  * @param {() => number} [options.now]
+ * @param {Array<object>} [options.catalog] 端目录（默认内置 7+2；可注入含自定义 Manifest 的合并目录）
  */
 export function discoverDesktopAgents(options = {}) {
   const now = typeof options.now === 'function' ? options.now : Date.now
   const ttl = Number.isFinite(options.cacheTtlMs) ? Number(options.cacheTtlMs) : DISCOVERY_CACHE_TTL_MS
   const bypassCache = options.forceRefresh === true || options.homeDir !== undefined || options.execCommand !== undefined
   if (!bypassCache && cache && now() - cacheAt < ttl) return jsonish(cache)
+  const catalog = Array.isArray(options.catalog) && options.catalog.length > 0 ? options.catalog : buildAgentCatalog()
 
   const platform = options.platform ?? process.platform
   const env = options.env ?? process.env
@@ -215,14 +226,14 @@ export function discoverDesktopAgents(options = {}) {
   const deps = { platform, execCommand, fileExists, readText, homeDir, env, processes, processError }
   const agents = []
   const errors = []
-  for (const agent of buildAgentCatalog()) {
+  for (const agent of catalog) {
     try {
-      agents.push({ id: agent.id, name: agent.name, shortBadge: agent.shortBadge, tier: agent.tier, category: agent.category, capabilities: agent.capabilities, ...probeOne(agent, deps) })
+      agents.push({ id: agent.id, name: agent.name, shortBadge: agent.shortBadge, tier: agent.tier, category: agent.category, source: agent.source ?? 'builtin', dispatchable: agent.dispatchable !== false, capabilities: agent.capabilities, ...probeOne(agent, deps) })
     } catch (error) {
       const detail = String(error?.message || error)
       errors.push({ agentId: agent.id, detail })
       agents.push({
-        id: agent.id, name: agent.name, shortBadge: agent.shortBadge, tier: agent.tier, category: agent.category, capabilities: agent.capabilities,
+        id: agent.id, name: agent.name, shortBadge: agent.shortBadge, tier: agent.tier, category: agent.category, source: agent.source ?? 'builtin', dispatchable: agent.dispatchable !== false, capabilities: agent.capabilities,
         installed: false, executablePath: null, running: false, pids: [], mcpConfigPath: '', mcpConfigExists: false, mcpStatus: agent.capabilities?.mcp ? 'not_configured' : 'unsupported', error: detail,
       })
     }

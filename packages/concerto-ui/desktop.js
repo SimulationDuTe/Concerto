@@ -186,3 +186,12 @@ export const harvestRollback = (rollbackToken) => request('/desktop/global/harve
   method: 'POST',
   body: JSON.stringify({ rollbackToken }),
 })
+
+/** Phase 5：本机 7+2 端只读联调体检（`probe` 才会 ping Win32 桥梁）。 */
+export function fetchDesktopDiagnostics({ probe = false, refresh = false } = {}) {
+  const params = new URLSearchParams()
+  if (probe) params.set('probe', '1')
+  if (refresh) params.set('refresh', '1')
+  const qs = params.toString()
+  return request(`/desktop/diagnostics${qs ? `?${qs}` : ''}`)
+}

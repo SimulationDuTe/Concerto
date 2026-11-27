@@ -715,7 +715,7 @@ test('bootstrap exposes staleWarning for a running task without MCP heartbeat', 
     const doubao = boot.agents.find((agent) => agent.id === 'doubao')
     assert.equal(doubao.staleWarning.agentId, 'doubao')
     assert.equal(boot.staleSubmissions.warnings.length >= 1, true)
-    assert.equal(boot.desktop.phase, 4)
+    assert.equal(boot.desktop.phase, 5)
   } finally {
     await srv.close()
     rmSync(dir, { recursive: true, force: true })
