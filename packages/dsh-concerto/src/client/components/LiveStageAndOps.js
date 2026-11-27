@@ -13,6 +13,7 @@ import { MemberSprite, MemberGlyph } from './MemberSprite.js'
 import { StateChip } from './UiIcon.js'
 import { InspectorDialog } from './TaskInspectorDialog.js'
 import { describeSteerStatus } from '../../../lib/domain/quick_ask.mjs'
+import { projectStructuredPulse } from '../../../lib/domain/structured_workspace.mjs'
 
 export function LiveOrchestraStage({
   members = [],
@@ -24,10 +25,12 @@ export function LiveOrchestraStage({
   deriveMemberActivity,
   onOpenMember,
   onDropTask = null,
+  compact = false,
 }) {
   const stageRef = React.useRef(null)
   const nodeRefs = React.useRef(new Map())
   const [coords, setCoords] = React.useState({ width: 0, height: 0, points: {} })
+  const [stageExpanded, setStageExpanded] = React.useState(false)
   const seenCompletedRef = React.useRef(null)
   const [celebrating, setCelebrating] = React.useState(() => new Set())
   const [dropTargetMember, setDropTargetMember] = React.useState('')
@@ -91,6 +94,40 @@ export function LiveOrchestraStage({
     ro.observe(stageEl)
     return () => ro.disconnect()
   }, [measure, members.length, tasks.length])
+
+  if (compact && tasks.length > 0 && !stageExpanded) {
+    return h('div', {
+      className: 'concerto-roster-strip concerto-live-stage-compact',
+      'data-concerto-section': 'roster',
+      'data-concerto-live-stage': 'true',
+      'aria-label': '乐团成员紧凑条',
+    },
+    members.map((member) => {
+      const st = memberState(snapshot, member)
+      const memberPending = pending.filter((r) => r.memberId === member.id)
+      return h('button', {
+        key: member.id,
+        type: 'button',
+        className: 'concerto-sprite concerto-stage-compact-member',
+        'data-concerto-stage-member': member.id,
+        'data-status': st,
+        'aria-label': `查看成员 ${member.id}`,
+        'aria-pressed': selectedMemberId === member.id,
+        title: member.id + (memberPending.length > 0 ? ` · ${memberPending.length} 项待处理` : ''),
+        onClick: () => onOpenMember?.(member.id),
+      },
+      h(MemberGlyph, { member, state: st, size: 22 }),
+      h('span', { className: 'concerto-stage-compact-name' }, member.id),
+      h('span', { className: 'concerto-state-dot', 'data-status': st, 'aria-hidden': 'true' }),
+      memberPending.length > 0 && h('span', { className: 'concerto-stage-compact-count concerto-num', 'data-tone': 'attention' }, memberPending.length))
+    }),
+    h('button', {
+      type: 'button',
+      className: 'concerto-btn concerto-btn--ghost concerto-stage-compact-toggle',
+      'data-concerto-stage-toggle': 'expand',
+      onClick: () => setStageExpanded(true),
+    }, '展开乐团舞台 ▾'))
+  }
 
   const renderSprite = (member) => {
     const st = memberState(snapshot, member)
@@ -211,6 +248,12 @@ export function LiveOrchestraStage({
     'data-concerto-live-stage': 'true',
     'aria-label': '乐团实时演奏舞台',
   },
+  compact && h('button', {
+    type: 'button',
+    className: 'concerto-btn concerto-btn--ghost concerto-stage-collapse',
+    'data-concerto-stage-toggle': 'collapse',
+    onClick: () => setStageExpanded(false),
+  }, '收起到成员条 ▴'),
   coords.width > 0 && coords.height > 0 && h('svg', {
     className: 'concerto-live-stage-overlay',
     viewBox: `0 0 ${coords.width} ${coords.height}`,
@@ -696,34 +739,53 @@ export function LiveNowRunningPanel({
     }))))
 }
 
-export function LivePulseFeed({ events = [], onJumpTask }) {
-  const interesting = React.useMemo(() => {
-    const list = Array.isArray(events) ? events : []
-    return list
-      .filter((e) => e && e.type && e.type !== 'output.delta')
-      .slice(-6)
-      .reverse()
-  }, [events])
-  if (interesting.length === 0) return null
-  return h('details', { className: 'concerto-set-fold concerto-pulse-feed', open: true, 'data-concerto-pulse-feed': 'true' },
-    h('summary', null, `实时脉搏 · 最近 ${interesting.length} 条动态`),
+export function LivePulseFeed({ events = [], onJumpTask, onFocusMapTask }) {
+  const [includeTech, setIncludeTech] = React.useState(false)
+  const pulse = React.useMemo(() => projectStructuredPulse(events, { limit: 12, includeTech }), [events, includeTech])
+  if (pulse.items.length === 0) return null
+  const latest = pulse.latest
+  const latestTaskId = latest?.taskId || ''
+  return h('details', {
+    className: 'concerto-set-fold concerto-pulse-feed',
+    'data-concerto-pulse-feed': 'true',
+  },
+  h('summary', { className: 'concerto-pulse-summary' },
+    h('span', { className: 'concerto-pulse-summary-label' }, `实时动态 · ${pulse.milestoneCount} 个里程碑`),
+    latest && h('span', { className: 'concerto-pulse-latest' },
+      h('span', { className: 'concerto-state-chip concerto-pulse-tone', 'data-tone': latest.tone }, EVENT_LABEL[latest.type] || latest.type),
+      h('span', { className: 'concerto-pulse-who' }, latest.actorId),
+      latestTaskId && h('span', { className: 'concerto-chip concerto-id concerto-pulse-task' }, latestTaskId),
+      h('span', { className: 'concerto-pulse-detail', title: latest.detail || latest.summary }, latest.repeatCount > 1 ? `${latest.summary} ×${latest.repeatCount}` : latest.summary))),
+  h('div', { className: 'concerto-pulse-body' },
+    h('div', { className: 'concerto-pulse-head' },
+      h('span', { className: 'concerto-quiet' }, `${pulse.milestoneCount} 个里程碑${pulse.techCount > 0 ? ` · ${pulse.techCount} 条底层技术日志已降噪` : ''}`),
+      pulse.techCount > 0 && h('button', {
+        type: 'button',
+        className: 'concerto-link',
+        'data-concerto-pulse-tech-toggle': includeTech ? 'hide' : 'show',
+        onClick: () => setIncludeTech((value) => !value),
+      }, includeTech ? '隐藏底层技术日志' : `显示底层技术日志（${pulse.techCount}）`)),
     h('ul', { className: 'concerto-pulse-list' },
-      interesting.map((ev) => {
-        const tm = ev.recordedAt ? new Date(ev.recordedAt).toLocaleTimeString([], { hour12: false }) : ''
-        const who = ev.actor?.id || ev.payload?.memberId || 'Concerto'
-        const lbl = EVENT_LABEL[ev.type] || ev.type
-        const detail = ev.payload?.title || ev.payload?.summary || ev.payload?.reason || ev.payload?.command || ''
-        return h('li', { key: ev.eventId || `${ev.recordedAt}-${ev.type}`, className: 'concerto-pulse-item' },
-          h('span', { className: 'concerto-pulse-time concerto-num' }, tm),
-          h('strong', { className: 'concerto-pulse-who' }, who),
-          h('span', { className: 'concerto-pulse-lbl' }, lbl),
-          ev.taskId && h('button', {
-            type: 'button',
-            className: 'concerto-chip concerto-id',
-            onClick: () => onJumpTask?.(ev.taskId),
-          }, ev.taskId),
-          detail && h('span', { className: 'concerto-pulse-detail', title: String(detail) }, String(detail).slice(0, 80)))
-      })))
+      pulse.items.map((item) => {
+        const tm = item.recordedAt ? new Date(item.recordedAt).toLocaleTimeString([], { hour12: false }) : ''
+        return h('li', {
+          key: item.id,
+          className: 'concerto-pulse-item',
+          'data-tone': item.tone,
+          'data-concerto-pulse-type': item.type,
+        },
+        h('span', { className: 'concerto-pulse-time concerto-num' }, tm),
+        h('span', { className: 'concerto-pulse-who' }, item.actorId),
+        h('span', { className: 'concerto-state-chip concerto-pulse-tone', 'data-tone': item.tone }, EVENT_LABEL[item.type] || item.type),
+        item.repeatCount > 1 && h('span', { className: 'concerto-pulse-repeat concerto-num', 'data-repeat': item.repeatCount }, `×${item.repeatCount}`),
+        item.taskId && h('button', {
+          type: 'button',
+          className: 'concerto-chip concerto-id',
+          title: '在执行地图中定位该任务',
+          onClick: () => (onFocusMapTask ? onFocusMapTask(item.taskId) : onJumpTask?.(item.taskId)),
+        }, item.taskId),
+        h('span', { className: 'concerto-pulse-detail', title: item.detail || item.summary }, item.summary))
+      }))))
 }
 
 export function ApprovalRulesDialog({ sessionId, rules, disabled = false, onClose, onUpdated }) {

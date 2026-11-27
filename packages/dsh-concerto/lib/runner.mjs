@@ -30,7 +30,7 @@ export function buildTaskPrompt(task, taskId, teamRequiredViews = [], extra = {}
   return formatTaskAssignmentPrompt(assignment, { dynamicTools: extra.dynamicTools !== false })
 }
 
-export function createTaskRunner({ runtime, registry, defaultCwd = '', hostedStart = null, hostedTimeoutMs = 180000, notifyCommander = null, onExecutionSettled = null, onError = console.error }) {
+export function createTaskRunner({ runtime, registry, defaultCwd = '', hostedStart = null, hostedTimeoutMs = 600000, notifyCommander = null, onExecutionSettled = null, onError = console.error }) {
   const running = new Map()
   const turnQuestions = new Map()
   const nextTurnExecutions = new Set()
@@ -140,13 +140,38 @@ export function createTaskRunner({ runtime, registry, defaultCwd = '', hostedSta
       if (hosted) {
         const controller = new AbortController()
         const began = performance.now()
-        let phase = 'hosted.create', timer, resolveDeadline
+        let phase = 'hosted.create', idleTimer, hardTimer, resolveDeadline, pausedForTurn = false
+        const hardTimeoutMs = Math.max(hostedTimeoutMs * 4, 1800000)
         const deadline = new Promise((resolve) => { resolveDeadline = resolve })
-        function startDeadline() {
-          timer = setTimeout(() => {
-            resolveDeadline({ ok: false, status: 'unknown', code: 'hosted_timeout', detail: `Hosted 等待超过 ${hostedTimeoutMs}ms；阶段 ${phase}，原生执行未确认停止` })
+        function clearDeadlines() {
+          clearTimeout(idleTimer)
+          clearTimeout(hardTimer)
+        }
+        function startIdleDeadline() {
+          clearTimeout(idleTimer)
+          if (pausedForTurn || controller.signal.aborted) return
+          idleTimer = setTimeout(() => {
+            clearDeadlines()
+            resolveDeadline({ ok: false, status: 'unknown', code: 'hosted_timeout', detail: `Hosted 静默等待超过 ${hostedTimeoutMs}ms；阶段 ${phase}，原生执行未确认停止` })
             controller.abort(new Error('hosted_timeout'))
           }, hostedTimeoutMs)
+        }
+        function startHardDeadline() {
+          clearTimeout(hardTimer)
+          hardTimer = setTimeout(() => {
+            clearDeadlines()
+            resolveDeadline({ ok: false, status: 'unknown', code: 'hosted_timeout', detail: `Hosted 总耗时超过 ${hardTimeoutMs}ms；阶段 ${phase}，原生执行未确认停止` })
+            controller.abort(new Error('hosted_timeout'))
+          }, hardTimeoutMs)
+        }
+        function startDeadline() {
+          pausedForTurn = false
+          startIdleDeadline()
+          startHardDeadline()
+        }
+        function touchActivity() {
+          if (pausedForTurn || controller.signal.aborted) return
+          startIdleDeadline()
         }
         startDeadline()
         const native = Promise.resolve().then(() => hostedStart({
@@ -159,15 +184,18 @@ export function createTaskRunner({ runtime, registry, defaultCwd = '', hostedSta
           memberId,
           roleKind,
           signal: controller.signal,
+          onActivity: touchActivity,
           async afterTurn(ref) {
             if (!turnQuestions.has(executionId) && (queuedSteers.get(executionId) ?? []).length === 0) return null
-            clearTimeout(timer)
+            pausedForTurn = true
+            clearDeadlines()
             const next = await afterTurn(ref)
             if (next && !controller.signal.aborted) startDeadline()
             return next
           },
           onPhase: (value) => {
             phase = value
+            touchActivity()
             runtime.recordExecutionEvent(scope, taskId, { type: 'execution.phase', phase, elapsedMs: Math.round(performance.now() - began), observedAt: new Date().toISOString() }, executionId)
           },
         })).then((out) => ({
@@ -176,7 +204,7 @@ export function createTaskRunner({ runtime, registry, defaultCwd = '', hostedSta
           resultMissing: true,
           text: out.ok ? 'member session finished without submitting a result' : out.detail,
         }))
-        handle = { completion: Promise.race([native, deadline]).finally(() => clearTimeout(timer)), dispose: () => controller.abort() }
+        handle = { completion: Promise.race([native, deadline]).finally(() => clearDeadlines()), dispose: () => controller.abort() }
       } else if (apiMember) {
         handle = startApiMemberExecution({
           member: apiMember,

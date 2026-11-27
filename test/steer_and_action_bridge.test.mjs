@@ -615,3 +615,62 @@ test('QuickAsk dual-channel receipts and EVENT_LABEL stay honest and are shipped
   assert.ok(decoded.includes('concerto-steer-chip'), '任务卡片必须能展示插话状态微芯片')
   assert.ok(decoded.includes('concerto-ui-notice'), '界面动作轻回执必须进包')
 })
+
+test('hosted worker onActivity keepalive prevents false idle timeout during active long-running work', async () => {
+  const rt = createTeamRuntime()
+  const meta = {
+    projectId: 'p-keepalive', teamId: 't-keepalive', teamName: '保活团', objective: '测活跃保活',
+    configVersion: 1, commanderId: 'c1', commander: { id: 'c1', source: 'hosted' },
+    members: [{ id: 'w1', source: 'hosted', roleKind: 'worker' }],
+  }
+  rt.bindSession('s-ka', 'run-ka', meta)
+  rt.submit({
+    decisionId: 'd-ka-1', expectedPlanRevision: 1, action: 'create_task',
+    payload: { title: '长任务保活', objective: '持续输出事件不应误杀', acceptance: ['完成'], constraints: [], dependsOn: [], assigneeRole: 'worker' },
+  }, 'run-ka')
+
+  let completed = false
+  const runner = createTaskRunner({
+    runtime: rt,
+    registry: { get: () => null },
+    defaultCwd: process.cwd(),
+    hostedTimeoutMs: 90,
+    async hostedStart({ onActivity, onPhase, signal, executionId }) {
+      onPhase('hosted.wait_idle')
+      for (let i = 0; i < 4; i += 1) {
+        await new Promise((r) => setTimeout(r, 40))
+        assert.equal(signal.aborted, false, '活跃心跳期间不得被静默超时中止')
+        onActivity()
+      }
+      rt.submitResult({ taskId: 'task-1', executionId, checksPassed: true, summary: '保活完成', artifactRefs: [] }, 'run-ka', { kind: 'member', role: 'worker', id: 'w1' })
+      completed = true
+      return { ok: true, sessionId: 'hosted-s1' }
+    },
+  })
+
+  const d = await runner.dispatch({
+    scope: 'run-ka',
+    taskId: 'task-1',
+    hosted: { memberId: 'w1', agentPreset: 't-keepalive--w1' },
+  })
+  assert.equal(d.ok, true)
+  const waitUntil = Date.now() + 2000
+  while (!completed && Date.now() < waitUntil) await new Promise((r) => setTimeout(r, 20))
+  assert.equal(completed, true, '持续活跃的 Hosted 任务必须顺利完成而不是被误判 unknown')
+  await new Promise((r) => setTimeout(r, 30))
+  const snap = rt.getStatus('run-ka')
+  assert.equal(snap.tasks[0].state, 'review')
+  assert.equal(snap.executions[0].state, 'finished')
+})
+
+test('adjudicate UI action builds an immediate commander wake prompt without requiring Chat tab', () => {
+  const prompt = formatUiActionWakePrompt([{
+    type: 'adjudicate',
+    taskId: 'task-1',
+    taskTitle: '核心实现',
+    summary: '已执行「带隔离目录重试」，任务当前状态为 pending',
+    detail: '隔离重试目录：/tmp/iso-1',
+  }])
+  assert.match(prompt, /\[adjudicate\] 未知执行裁决/)
+  assert.match(prompt, /无需等待用户在对话页重复确认/)
+})

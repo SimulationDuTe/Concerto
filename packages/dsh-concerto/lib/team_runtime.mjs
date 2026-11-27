@@ -1458,6 +1458,29 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
       view.roleKind === 'worker' && (view.authorId === execution.memberId || view.updatedBy === execution.memberId)
     const sharedView = (view) => isProjectViewObject(view) && view.roleKind === 'commander' && view.authorId === state.metadata?.commanderId
     const sharedCoeditedView = (view) => Boolean(view && isSharedTaskArtifact(task, view) && coeditedRefs.has(`${view.type}:${view.id}@v${view.version}`))
+    // 下游汇总/校验任务允许复用已完成上游依赖任务（沿 dependsOn 递归）在同一运行中产出的正式视图，
+    // 但严格禁止旁支/无关/未完成任务冒用他人产物。
+    const completedAncestorTaskIds = new Set()
+    const depQueue = Array.isArray(task.dependsOn) ? [...task.dependsOn] : []
+    const visitedDeps = new Set([task.taskId])
+    while (depQueue.length > 0) {
+      const depId = depQueue.shift()
+      if (!depId || visitedDeps.has(depId)) continue
+      visitedDeps.add(depId)
+      const depTask = state.tasks.get(depId)
+      if (!depTask) continue
+      if (depTask.state === 'completed') completedAncestorTaskIds.add(depId)
+      if (Array.isArray(depTask.dependsOn)) {
+        for (const parentId of depTask.dependsOn) {
+          if (parentId && !visitedDeps.has(parentId)) depQueue.push(parentId)
+        }
+      }
+    }
+    const upstreamCompletedView = (view) => Boolean(
+      view?.taskId
+      && completedAncestorTaskIds.has(view.taskId)
+      && (view.roleKind === 'worker' || view.roleKind === 'commander'),
+    )
     const evidence = new Map()
     const addView = (view) => {
       const ref = `${view.type}:${view.id}@v${view.version}`
@@ -1466,7 +1489,7 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     const specs = evaluateRequiredViews({ teamRequiredViews: state.metadata?.requiredViews, tasks: [task] }).requiredViews
     for (const spec of specs.filter((entry) => entry.requiredForAcceptance)) {
       const view = state.viewObjects.get(spec.id)
-      if (view?.type !== spec.type || !(currentWorkerView(view) || (!spec.taskId && sharedView(view)) || sharedCoeditedView(view))) {
+      if (view?.type !== spec.type || !(currentWorkerView(view) || (!spec.taskId && sharedView(view)) || sharedCoeditedView(view) || upstreamCompletedView(view))) {
         return fail('precondition_failed', `missing required acceptance view objects with current provenance: ${spec.type}:${spec.id}`)
       }
       addView(view)
@@ -1477,7 +1500,7 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
       const match = FEEDBACK_VIEW_REF_RE.exec(ref)
       const view = match ? viewObjectVersion(state, match[2], match[3] === undefined ? undefined : Number(match[3])) : state.viewObjects.get(ref)
       if (view || match) {
-        if (!(currentWorkerView(view) || sharedView(view) || sharedCoeditedView(view)) || (match && view.type !== match[1])) {
+        if (!(currentWorkerView(view) || sharedView(view) || sharedCoeditedView(view) || upstreamCompletedView(view)) || (match && view.type !== match[1])) {
           return fail('precondition_failed', `artifact version is unavailable for this delivery: ${ref}`)
         }
         addView(view)

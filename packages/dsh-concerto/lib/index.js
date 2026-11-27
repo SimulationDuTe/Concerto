@@ -78,7 +78,7 @@ export const Config = z.object({
   codexPlanModel: z.string().default(''),
   // 外部执行的默认工作目录；留空则要求调用方显式传入
   codexCwd: z.string().default(''),
-  hostedTimeoutMs: z.number().min(1000).default(180000),
+  hostedTimeoutMs: z.number().min(1000).default(600000),
   // 界面动作（勾清单 / 留审查意见）合并唤醒的防抖窗口：避免连续点击刷屏打断 Agent
   uiActionDebounceMs: z.number().step(1).min(0).max(60000).default(1500),
 })
@@ -331,9 +331,11 @@ export function apply(ctx, config) {
 
   // executionId -> 该执行真实驻留的宿主 Worker 会话 id（仅执行存活期间有效）。
   const executionHostSessionById = new Map()
+  // executionId -> Hosted 成员有实时事件产出时重置静默超时的保活回调。
+  const hostedActivityTouchByExecId = new Map()
 
   /** 启动 hosted 成员会话：独立 preset + 一次任务 prompt，等成员结束。 */
-  const startHosted = async ({ cwd, agentPreset, prompt, scope, taskId, executionId, memberId, roleKind = 'worker', signal, onPhase, afterTurn }) => {
+  const startHosted = async ({ cwd, agentPreset, prompt, scope, taskId, executionId, memberId, roleKind = 'worker', signal, onPhase, onActivity, afterTurn }) => {
     const controller = ctx.get('sessionController')
     const agents = ctx.get('agents')
     if (!controller || !agents) return { ok: false, code: 'host_unavailable', detail: 'sessionController/agents service missing' }
@@ -353,7 +355,10 @@ export function apply(ctx, config) {
       const binding = runtime.bindSession(String(sessionId), scope, runtime.getStatus(scope).metadata, { memberId, roleKind, executionId, taskId })
       if (!binding.ok) return binding
       // 直达成员插话需要 execution → 宿主 Worker 会话 id 的真实映射，执行结束即失效。
-      if (hostExecKey) executionHostSessionById.set(hostExecKey, String(sessionId))
+      if (hostExecKey) {
+        executionHostSessionById.set(hostExecKey, String(sessionId))
+        if (typeof onActivity === 'function') hostedActivityTouchByExecId.set(hostExecKey, onActivity)
+      }
       let next = { prompt }
       while (next) {
         signal.throwIfAborted()
@@ -378,7 +383,10 @@ export function apply(ctx, config) {
     } catch (error) {
       return { ok: false, code: 'hosted_failed', detail: String(error && error.message ? error.message : error) }
     } finally {
-      if (hostExecKey) executionHostSessionById.delete(hostExecKey)
+      if (hostExecKey) {
+        executionHostSessionById.delete(hostExecKey)
+        hostedActivityTouchByExecId.delete(hostExecKey)
+      }
     }
   }
 
@@ -721,7 +729,7 @@ export function apply(ctx, config) {
   })
 
   const runner = createTaskRunner({
-    runtime, registry: connectorRegistry, defaultCwd, hostedStart: startHosted, hostedTimeoutMs: config.hostedTimeoutMs ?? 180000,
+    runtime, registry: connectorRegistry, defaultCwd, hostedStart: startHosted, hostedTimeoutMs: config.hostedTimeoutMs ?? 600000,
     async notifyCommander(scope, requestId) {
       const sessionId = commanderHostSessionByRun.get(scope)
       if (!sessionId || !ctx.sessions.get(sessionId)) return
@@ -753,6 +761,8 @@ export function apply(ctx, config) {
             maxTextLength: 400,
           })
           if (bound.taskId && bound.executionId) {
+            // Hosted 成员仍在持续产出事件时刷新静默超时，避免正常长任务在 3 分钟被误杀成 unknown。
+            hostedActivityTouchByExecId.get(String(bound.executionId))?.()
             for (const item of items) {
               const line = item.kind === 'tool'
                 ? `\n[工具] ${item.summary || item.detail?.tool || 'tool'}\n`
@@ -1439,7 +1449,39 @@ export function apply(ctx, config) {
     }
     const out = runtime.adjudicate(scope, input, actor, evidence)
     if (out.ok && out.executionState === 'stopped') wakeAutomaticReview(scope)
-    return out
+    if (!out.ok || out.replayed) return out
+    if (disposing) return { ...out, agentWake: 'none' }
+    const commanderSid = commanderHostSessionByRun.get(scope) || ''
+    const cascaded = commanderSid ? await triggerAutoCascade(scope, commanderSid) : []
+    const afterSnap = runtime.getStatus(scope)
+    const target = resolveUiWakeTarget({
+      action: 'adjudicate',
+      paused: Boolean(afterSnap?.paused),
+      goalCompletion: Boolean(afterSnap?.goalCompletion),
+      disposing,
+    })
+    if (target === 'commander' && commanderSid) {
+      const updatedTask = afterSnap?.tasks?.find((t) => t.taskId === input.taskId)
+      const actionLabel = {
+        confirm_failed: '确认已停止并改派',
+        retry_isolated: '带隔离目录重试',
+        accept: '接收已验证交付',
+        force_release: '强制释放原工作区',
+      }[input.action] || input.action
+      const woke = await wakeCommanderWithActions(scope, [{
+        type: 'adjudicate',
+        taskId: input.taskId,
+        taskTitle: updatedTask?.title || '',
+        summary: `已执行「${actionLabel}」，任务当前状态为 ${updatedTask?.state || out.taskState || 'pending'}`,
+        detail: [
+          input.reason ? `裁决说明：${input.reason}` : '',
+          updatedTask?.retryCwd ? `隔离重试目录：${updatedTask.retryCwd}` : '',
+          cascaded.length > 0 ? `已自动接力：${cascaded.map((c) => `${c.taskId}→${c.memberId}`).join('、')}` : '',
+        ].filter(Boolean).join('；'),
+      }], { sessionId: commanderSid, reason: 'adjudicate' })
+      return { ...out, agentWake: cascaded.length > 0 ? 'cascaded' : (woke ? 'woke_commander' : 'none') }
+    }
+    return { ...out, agentWake: cascaded.length > 0 ? 'cascaded' : 'none' }
   }
 
   const ownedRun = (input) => {

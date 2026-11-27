@@ -543,7 +543,13 @@ export function ConcertoPanel() {
         method: 'POST',
         body: JSON.stringify({ expectedHash: hash }),
       })
-      setStatus('重载结果：' + body.application)
+      const appStatus = String(body.application || '')
+      const statusText = appStatus === 'unchanged'
+        ? '团队预设已是最新，无需重复重载'
+        : (['applied', 'installed', 'reloaded', 'updated'].includes(appStatus)
+            ? '团队预设已更新并生效'
+            : '重载结果：' + appStatus)
+      setStatus(statusText)
       await refresh()
     } catch (e) {
       setStatus('重载失败：' + e.message)
@@ -1639,6 +1645,7 @@ export function AdjudicationCard({ execution, disabled, onSubmit, bare = false }
   },
     !bare && h('strong', null, '需要你裁决 · ' + execution.taskId),
     h('div', { style: { ...styles.muted, fontSize: 'var(--cc-fs-meta)' } }, (execution.memberId || '') + ' · 状态未知（上次运行结果尚未确认）'),
+    h('div', { style: { ...styles.muted, fontSize: 'var(--cc-fs-caption)', marginTop: 2 } }, '在团队页裁决后会自动唤醒指挥者继续推进，无需切回对话页。'),
     execution.writeScope && h('p', { style: { ...styles.muted, fontSize: 'var(--cc-fs-caption)', overflowWrap: 'anywhere' } }, '工作目录被上次未确认的运行占用：' + execution.writeScope),
     delivery && h(DeliveryRecoveryNote, { delivery }),
     h('label', { style: { display: 'flex', gap: 6, alignItems: 'center', marginTop: 6, fontSize: 'var(--cc-fs-meta)' } },

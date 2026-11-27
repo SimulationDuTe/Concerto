@@ -1961,6 +1961,15 @@ var TEAM_CSS = `
   [data-conversation-scroll]:has([data-concerto-team-view]) > [data-composer-seat] {
     display: none !important;
   }
+  /* \u517C\u5BB9\u65B0\u7248 DSH \u628A\u5E95\u90E8\u8F93\u5165\u533A\u4F5C\u4E3A [data-conversation-scroll] \u540C\u7EA7\u8282\u70B9\u6216 [data-conversation-region="composer"] \u6E32\u67D3\u7684\u5E03\u5C40\uFF1B
+     \u4F9D\u7136\u4E25\u683C\u7ED1\u5B9A :has([data-concerto-team-view])\uFF0C\u5207\u56DE\u300C\u5BF9\u8BDD\u300D\u9875\u7B7E\u540E\u81EA\u52A8\u6062\u590D\u3002 */
+  [data-conversation-scroll]:has([data-concerto-team-view]) > [data-conversation-region="composer"],
+  [data-conversation-scroll]:has([data-concerto-team-view]) ~ [data-composer-seat],
+  [data-conversation-scroll]:has([data-concerto-team-view]) ~ [data-conversation-region="composer"],
+  :has(> [data-conversation-scroll] [data-concerto-team-view]) > [data-composer-seat],
+  :has(> [data-conversation-scroll] [data-concerto-team-view]) > [data-conversation-region="composer"] {
+    display: none !important;
+  }
   .concerto-flow-top { display: flex; flex-direction: column; gap: var(--cc-space-3); }
   .concerto-flow-top:empty { display: none; }
   .concerto-overview-stage-card { display: flex; flex-direction: column; gap: var(--cc-space-3); padding: var(--cc-space-4) var(--cc-space-5); border: 1px solid var(--cc-border); border-radius: var(--cc-radius-lg); background: var(--cc-card-bg); backdrop-filter: var(--cc-backdrop-blur); -webkit-backdrop-filter: var(--cc-backdrop-blur); }
@@ -2110,34 +2119,34 @@ var TEAM_CSS = `
   .concerto-empty-guide-readiness { font-size: var(--cc-fs-meta); }
   .concerto-empty-guide-examples { display: flex; flex-wrap: wrap; gap: var(--cc-space-2); }
   .concerto-briefing-cell {
-    padding: var(--cc-space-4);
+    padding: var(--cc-space-3);
     border-radius: var(--cc-radius-card);
     corner-shape: var(--cc-corner-shape);
     background: var(--cc-card-nested-bg);
     border: 1px solid transparent;
     min-width: 0;
-    line-height: 1.65;
+    line-height: 1.55;
   }
   .concerto-briefing-cell .concerto-group-label { margin-bottom: var(--cc-space-2); }
   .concerto-briefing-cell[data-tone="attention"] { background: var(--cc-state-attention-bg); border-color: color-mix(in srgb, var(--cc-state-attention) 22%, transparent); }
   .concerto-briefing-cell[data-tone="attention"] .concerto-group-label { color: var(--cc-state-attention); }
   .concerto-briefing-cell[data-tone="calm"] > :not(.concerto-group-label) { color: var(--cc-text-muted); }
 
-  .concerto-key-tasks { display: flex; flex-direction: column; gap: 2px; padding: var(--cc-space-1); border: 1px solid var(--cc-border); border-radius: var(--cc-radius-lg); corner-shape: var(--cc-corner-shape); background: var(--cc-card-bg); box-shadow: var(--cc-shadow-soft); }
+  .concerto-key-tasks { display: flex; flex-direction: row; flex-wrap: wrap; gap: 6px; padding: 0; border: 0; background: transparent; box-shadow: none; }
   .concerto-key-task-row {
-    width: 100%; display: flex; align-items: center; justify-content: space-between; gap: var(--cc-space-3); flex-wrap: wrap;
-    min-height: 48px; padding: var(--cc-space-2) var(--cc-space-3); border-radius: var(--cc-radius-card); corner-shape: var(--cc-corner-shape); border: 1px solid transparent;
-    background: transparent;
+    width: auto; max-width: 100%; display: inline-flex; align-items: center; justify-content: flex-start; gap: 6px; flex-wrap: nowrap;
+    min-height: 30px; padding: 3px 10px; border-radius: var(--cc-radius-pill); corner-shape: var(--cc-corner-shape); border: 1px solid var(--cc-border-subtle);
+    background: var(--cc-card-nested-bg);
     color: inherit; cursor: pointer; text-align: left;
     transition: background-color var(--cc-dur-fast) var(--cc-ease);
   }
   .concerto-key-task-row:hover { background: var(--cc-hover); }
   .concerto-key-task-row:active { background: var(--cc-active); }
-  .concerto-key-task-row + .concerto-key-task-row { box-shadow: 0 -1px 0 0 var(--cc-border-subtle); }
-  .concerto-key-task-main, .concerto-key-task-side { display: inline-flex; align-items: center; gap: var(--cc-space-2); min-width: 0; }
-  .concerto-key-task-main > strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .concerto-key-tasks .concerto-key-task-row + .concerto-key-task-row { box-shadow: none; }
+  .concerto-key-task-main, .concerto-key-task-side { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+  .concerto-key-task-main > strong { min-width: 0; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--cc-fs-caption); }
   .concerto-key-task-member { font-size: var(--cc-fs-caption); color: var(--cc-text-muted); white-space: nowrap; }
-  .concerto-key-task-side .concerto-id { color: var(--cc-text-muted); min-width: 52px; text-align: end; }
+  .concerto-key-task-side .concerto-id { color: var(--cc-text-muted); min-width: 0; text-align: start; }
 
   /* \u6309\u9700\u547C\u51FA\u4E0A\u4E0B\u6587\u5C0F\u5BF9\u8BDD\u6846\uFF08QuickAskPopover\uFF09\u4E0E\u5212\u9009\u8FFD\u95EE\u6D6E\u6807 */
   .concerto-quick-ask {
@@ -2796,7 +2805,8 @@ var TEAM_CSS = `
     .concerto-filter-bar select { width: 100%; text-overflow: ellipsis; }
     .concerto-tabs { width: 100%; }
     .concerto-tab-btn { flex: 1; justify-content: center; }
-    .concerto-key-task-row { flex-direction: column; align-items: flex-start; gap: var(--cc-space-1); }
+    .concerto-key-task-row { max-width: 100%; }
+    .concerto-key-task-main > strong { max-width: 150px; }
     .concerto-hero-status { gap: var(--cc-space-2); }
     .concerto-sprite-meta { max-width: 150px; }
   }
@@ -3062,9 +3072,128 @@ var TEAM_CSS = `
     .concerto-map-zoom-value { min-width: 0; }
   }
 
+  /* \u7ED3\u6784\u5316\u5DE5\u4F5C\u53F0\uFF1A\u7D27\u51D1\u4E50\u56E2\u6761\u3001\u8BA1\u5212\u6E05\u5355/\u9636\u6BB5\u6D41\u3001\u91CC\u7A0B\u7891\u6D41\u3001\u4EFB\u52A1\u8BE6\u60C5\u5B50\u9875\u7B7E */
+  .concerto-live-stage-compact {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+    padding: 4px var(--cc-space-2);
+    border: 1px solid var(--cc-border-subtle);
+    border-radius: var(--cc-radius-ctrl);
+    background: var(--cc-card-bg);
+  }
+  .concerto-stage-compact-member {
+    display: inline-flex; align-items: center; gap: 4px;
+    min-height: 0;
+    padding: 2px 8px; max-width: 100%;
+    border: 1px solid transparent; border-radius: var(--cc-radius-pill);
+    background: transparent; color: var(--cc-text-secondary);
+    backdrop-filter: none; -webkit-backdrop-filter: none;
+    font-size: var(--cc-fs-caption); cursor: pointer;
+    transition: background-color var(--cc-dur-fast) var(--cc-ease), border-color var(--cc-dur-fast) var(--cc-ease);
+  }
+  .concerto-stage-compact-member:hover { background: var(--cc-hover); border-color: var(--cc-border-subtle); }
+  .concerto-stage-compact-name { max-width: 96px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .concerto-stage-compact-count {
+    padding: 0 5px; border-radius: var(--cc-radius-pill);
+    color: var(--cc-state-attention);
+    background: color-mix(in srgb, var(--cc-state-attention) 14%, transparent);
+    font-size: var(--cc-fs-micro);
+  }
+  .concerto-stage-compact-toggle { margin-inline-start: auto; font-size: var(--cc-fs-caption); }
+  .concerto-stage-collapse { position: absolute; right: var(--cc-space-2); top: var(--cc-space-2); z-index: 2; font-size: var(--cc-fs-caption); }
+
+  .concerto-state-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: var(--cc-text-muted); }
+  .concerto-state-dot[data-status="done"], .concerto-state-dot[data-status="completed"] { background: var(--cc-state-done); }
+  .concerto-state-dot[data-status="running"] { background: var(--cc-state-running); }
+  .concerto-state-dot[data-status="review"] { background: var(--cc-state-review); }
+  .concerto-state-dot[data-status="blocked"], .concerto-state-dot[data-status="failed"] { background: var(--cc-state-blocked); }
+  .concerto-state-dot[data-status="unknown"] { background: var(--cc-state-unknown); }
+  .concerto-state-dot[data-status="waiting_approval"], .concerto-state-dot[data-status="waiting_input"] { background: var(--cc-state-attention); }
+
+  .concerto-checklist-block { display: flex; flex-direction: column; gap: 6px; }
+  .concerto-checklist-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 2px 0; }
+  .concerto-checklist-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+  .concerto-checklist-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+  .concerto-checklist-label { font-size: var(--cc-fs-meta); color: var(--cc-text); }
+  .concerto-checklist-note { color: var(--cc-text-muted); font-size: var(--cc-fs-caption); }
+  .concerto-checklist-subhint { color: var(--cc-text-muted); font-size: var(--cc-fs-micro); }
+  .concerto-checklist-live { display: inline-flex; align-items: center; gap: 4px; font-size: var(--cc-fs-micro); color: var(--cc-text-muted); }
+  .concerto-checklist-detail { margin: 0; }
+  .concerto-checklist-detail > summary { cursor: pointer; color: var(--cc-text-muted); font-size: var(--cc-fs-caption); }
+  .concerto-checklist-detail > p { margin: 4px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--cc-text-secondary); font-size: var(--cc-fs-caption); }
+  .concerto-checklist-stages { display: flex; flex-wrap: wrap; gap: var(--cc-space-2); align-items: flex-start; }
+  .concerto-checklist-stage {
+    flex: 1 1 220px; min-width: 200px;
+    padding: var(--cc-space-2);
+    border: 1px solid var(--cc-border-subtle);
+    border-radius: var(--cc-radius-ctrl);
+    background: var(--cc-card-nested-bg);
+  }
+  .concerto-checklist-stage[data-parallel="true"] { border-color: color-mix(in srgb, var(--cc-state-running) 26%, transparent); }
+  .concerto-checklist-stage-head { display: flex; align-items: center; gap: 6px; margin-bottom: 4px; }
+  .concerto-checklist--stage { gap: 0; }
+
+  .concerto-pulse-summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; cursor: pointer; min-width: 0; }
+  .concerto-pulse-summary-label { flex: none; font-size: var(--cc-fs-caption); color: var(--cc-text); }
+  .concerto-pulse-latest { display: inline-flex; align-items: center; gap: 6px; min-width: 0; overflow: hidden; }
+  .concerto-pulse-tone { border: 1px solid currentColor; background: transparent; }
+  .concerto-pulse-tone[data-tone="blocked"] { color: var(--cc-state-blocked); }
+  .concerto-pulse-tone[data-tone="attention"] { color: var(--cc-state-attention); }
+  .concerto-pulse-tone[data-tone="done"] { color: var(--cc-state-done); }
+  .concerto-pulse-tone[data-tone="running"] { color: var(--cc-state-running); }
+  .concerto-pulse-tone[data-tone="steer"] { color: var(--cc-accent-text); }
+  .concerto-pulse-tone[data-tone="info"] { color: var(--cc-text-secondary); }
+  .concerto-pulse-body { margin-top: 6px; }
+  .concerto-pulse-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+  .concerto-pulse-repeat { padding: 0 5px; border-radius: var(--cc-radius-pill); color: var(--cc-accent-text); background: var(--cc-accent-soft); font-size: var(--cc-fs-micro); }
+  .concerto-pulse-task { font-size: var(--cc-fs-micro); }
+
+  .concerto-briefing-extra { margin-top: var(--cc-space-2); }
+  .concerto-briefing-extra > summary { cursor: pointer; color: var(--cc-text-muted); font-size: var(--cc-fs-caption); }
+  .concerto-briefing-extra-body { margin-top: var(--cc-space-2); }
+
+  .concerto-task-detail-tabs {
+    position: sticky; top: 0; z-index: 3;
+    display: flex; gap: 4px;
+    margin-top: var(--cc-space-3);
+    padding: 4px;
+    border: 1px solid var(--cc-border-subtle);
+    border-radius: var(--cc-radius-ctrl);
+    background: var(--cc-card-bg);
+  }
+  .concerto-task-detail-tab {
+    flex: 1; display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+    padding: 6px 8px; min-width: 0;
+    border: 1px solid transparent; border-radius: var(--cc-radius-xs);
+    background: transparent; color: var(--cc-text-secondary);
+    font-size: var(--cc-fs-caption); cursor: pointer;
+  }
+  .concerto-task-detail-tab[aria-selected="true"] { background: var(--cc-accent-soft); color: var(--cc-accent-text); border-color: color-mix(in srgb, var(--cc-accent) 30%, transparent); }
+  .concerto-task-detail-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--cc-state-running); }
+  .concerto-task-detail-count { padding: 0 4px; font-size: var(--cc-fs-micro); }
+  .concerto-task-objective { margin-top: 0; font-size: var(--cc-fs-meta); }
+  .concerto-task-meta-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: var(--cc-fs-caption); margin-bottom: 6px; }
+  .concerto-task-acceptance { margin: 4px 0; padding-left: 18px; font-size: var(--cc-fs-meta); }
+  .concerto-task-blocked-line { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 8px; color: var(--cc-state-blocked); }
+  .concerto-task-event-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; font-size: var(--cc-fs-caption); }
+  .concerto-pulse-lbl { color: var(--cc-text); }
+
+  .concerto-map-node-artifacts { display: flex; flex-wrap: wrap; align-items: center; gap: 3px; min-width: 0; }
+  .concerto-map-artifact-chip {
+    max-width: 116px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+    padding: 1px 6px;
+    border: 1px solid var(--cc-border-subtle);
+    border-radius: var(--cc-radius-pill);
+    background: var(--cc-card-nested-bg);
+    color: var(--cc-text-secondary);
+    font-size: var(--cc-fs-micro); line-height: 1.5; cursor: pointer;
+  }
+  .concerto-map-artifact-chip:hover { border-color: var(--cc-accent); color: var(--cc-accent-text); }
+  .concerto-map-artifact-more { color: var(--cc-text-muted); font-size: var(--cc-fs-micro); }
+
   @media (prefers-reduced-motion: reduce) {
     .concerto-map-pulse { display: none; animation: none; }
     .concerto-map-node, .concerto-map-edge { transition: none; }
+    .concerto-stage-compact-member, .concerto-task-detail-tab, .concerto-key-task-row { transition: none; }
   }
 `;
 var teamCssRefs = 0;
@@ -3959,7 +4088,9 @@ function ConcertoPanel() {
         method: "POST",
         body: JSON.stringify({ expectedHash: hash })
       });
-      setStatus("\u91CD\u8F7D\u7ED3\u679C\uFF1A" + body.application);
+      const appStatus = String(body.application || "");
+      const statusText = appStatus === "unchanged" ? "\u56E2\u961F\u9884\u8BBE\u5DF2\u662F\u6700\u65B0\uFF0C\u65E0\u9700\u91CD\u590D\u91CD\u8F7D" : ["applied", "installed", "reloaded", "updated"].includes(appStatus) ? "\u56E2\u961F\u9884\u8BBE\u5DF2\u66F4\u65B0\u5E76\u751F\u6548" : "\u91CD\u8F7D\u7ED3\u679C\uFF1A" + appStatus;
+      setStatus(statusText);
       await refresh();
     } catch (e) {
       setStatus("\u91CD\u8F7D\u5931\u8D25\uFF1A" + e.message);
@@ -5374,6 +5505,7 @@ function AdjudicationCard({ execution, disabled, onSubmit, bare = false }) {
     },
     !bare && h("strong", null, "\u9700\u8981\u4F60\u88C1\u51B3 \xB7 " + execution.taskId),
     h("div", { style: { ...styles.muted, fontSize: "var(--cc-fs-meta)" } }, (execution.memberId || "") + " \xB7 \u72B6\u6001\u672A\u77E5\uFF08\u4E0A\u6B21\u8FD0\u884C\u7ED3\u679C\u5C1A\u672A\u786E\u8BA4\uFF09"),
+    h("div", { style: { ...styles.muted, fontSize: "var(--cc-fs-caption)", marginTop: 2 } }, "\u5728\u56E2\u961F\u9875\u88C1\u51B3\u540E\u4F1A\u81EA\u52A8\u5524\u9192\u6307\u6325\u8005\u7EE7\u7EED\u63A8\u8FDB\uFF0C\u65E0\u9700\u5207\u56DE\u5BF9\u8BDD\u9875\u3002"),
     execution.writeScope && h("p", { style: { ...styles.muted, fontSize: "var(--cc-fs-caption)", overflowWrap: "anywhere" } }, "\u5DE5\u4F5C\u76EE\u5F55\u88AB\u4E0A\u6B21\u672A\u786E\u8BA4\u7684\u8FD0\u884C\u5360\u7528\uFF1A" + execution.writeScope),
     delivery && h(DeliveryRecoveryNote, { delivery }),
     h(
@@ -8365,6 +8497,229 @@ function reviewTargetItems({ type, data }) {
 var import_react14 = __toESM(require_react(), 1);
 var import_react_dom2 = __toESM(require_react_dom(), 1);
 
+// packages/dsh-concerto/lib/domain/structured_workspace.mjs
+var TECH_EVENT_TYPES = Object.freeze([
+  "output.delta",
+  "skill.loaded",
+  "skill.delivered",
+  "session.bound",
+  "execution.phase"
+]);
+var TONE_BY_TYPE = Object.freeze({
+  "execution.failed": "blocked",
+  "execution.unknown": "blocked",
+  "task.blocked": "blocked",
+  "verification.failed": "blocked",
+  "approval.requested": "attention",
+  "question.requested": "attention",
+  "result.submitted": "done",
+  "review.submitted": "done",
+  "verification.passed": "done",
+  "task.steer_delivered": "done",
+  "execution.dispatched": "running",
+  "execution.started": "running",
+  "task.auto_cascaded": "running",
+  "task.steered": "steer",
+  "user.suggestion": "steer"
+});
+var PULSE_SUMMARY_MAX = 48;
+var CHECKLIST_DETAIL_FOLD_THRESHOLD = 64;
+var TASK_ID_PATTERN = /task-\d+/i;
+var MEMBER_TAG_PATTERN = /[（(]([A-Za-z0-9._-]{2,})[)）]/;
+var DEPENDS_PATTERN = /依赖\s*[:：]?\s*((?:task-\d+[\s、,，/]*)+)/gi;
+var collapse = (value) => typeof value === "string" ? value.trim() : "";
+var toText = (value, max) => {
+  const text = collapse(value).replace(/\s+/g, " ");
+  if (!text) return "";
+  return text.length > max ? `${text.slice(0, max)}\u2026` : text;
+};
+var eventTime = (event) => {
+  const raw = Date.parse(event?.recordedAt || "");
+  return Number.isFinite(raw) ? raw : 0;
+};
+var eventActorId = (event) => collapse(event?.actor?.id) || collapse(event?.payload?.memberId) || "concerto";
+var eventSummaryText = (event) => {
+  const payload = event?.payload || {};
+  return collapse(payload.title) || collapse(payload.summary) || collapse(payload.reason) || collapse(payload.command) || collapse(payload.note) || "";
+};
+function projectStructuredPulse(events, options = {}) {
+  const limit = Number.isFinite(Number(options.limit)) && Number(options.limit) > 0 ? Math.floor(Number(options.limit)) : 12;
+  const includeTech = options.includeTech === true;
+  const list = Array.isArray(events) ? events.filter((event) => event && collapse(event.type)) : [];
+  const sorted = list.map((event, index) => ({ event, index, time: eventTime(event) })).sort((a, b) => b.time - a.time || b.index - a.index).map((item) => item.event);
+  const merged = [];
+  for (const event of sorted) {
+    const type = collapse(event.type);
+    const actorId = eventActorId(event);
+    const taskId = collapse(event.taskId);
+    const previous = merged.at(-1);
+    if (previous && previous.type === type && previous.actorId === actorId && previous.taskId === taskId) {
+      previous.repeatCount += 1;
+      if (!previous.detail) previous.detail = eventSummaryText(event);
+      continue;
+    }
+    const summaryText = eventSummaryText(event);
+    merged.push({
+      id: collapse(event.eventId) || `${type}:${event.recordedAt || merged.length}`,
+      type,
+      actorId,
+      taskId,
+      tone: TONE_BY_TYPE[type] || "info",
+      repeatCount: 1,
+      summary: toText(summaryText || type, PULSE_SUMMARY_MAX),
+      detail: summaryText,
+      recordedAt: event.recordedAt || "",
+      tech: TECH_EVENT_TYPES.includes(type)
+    });
+  }
+  const milestones = merged.filter((item) => !item.tech);
+  const techEvents = merged.filter((item) => item.tech);
+  const items = (includeTech ? merged : milestones).slice(0, limit);
+  return {
+    items,
+    milestoneCount: milestones.length,
+    techCount: techEvents.length,
+    latest: items[0] || null
+  };
+}
+var extractTaskIds = (text) => {
+  const matches = String(text || "").match(/task-\d+/gi) || [];
+  return matches.map((id) => id.toLowerCase());
+};
+function cleanChecklistLabel(raw) {
+  let text = collapse(raw);
+  if (!text) return "";
+  text = text.replace(/[（(]([A-Za-z0-9._-]{2,})[)）]/g, (match, token) => {
+    if (/^task-\d+$/i.test(token)) return match;
+    return /^[A-Za-z][A-Za-z0-9]*[-_][A-Za-z0-9._-]+$/.test(token) ? "" : match;
+  });
+  return text.replace(/\s{2,}/g, " ").trim();
+}
+function parseStructuredChecklistItem(item, tasks = []) {
+  const taskList = Array.isArray(tasks) ? tasks : [];
+  const label2 = collapse(item?.label);
+  const note = collapse(item?.note);
+  const declaredTaskId = collapse(item?.taskId).toLowerCase();
+  const labelTaskId = (label2.match(TASK_ID_PATTERN) || [""])[0].toLowerCase();
+  const taskId = declaredTaskId || labelTaskId;
+  const linkedTask = taskId ? taskList.find((task) => collapse(task?.taskId).toLowerCase() === taskId) || null : null;
+  let memberId = collapse(linkedTask?.memberId);
+  if (!memberId) {
+    const explicit = collapse(item?.memberId);
+    const tagged = label2.match(MEMBER_TAG_PATTERN) || note.match(MEMBER_TAG_PATTERN);
+    const candidate = explicit || (tagged ? collapse(tagged[1]) : "");
+    if (candidate && !/^task-\d+$/i.test(candidate)) memberId = candidate;
+  }
+  let dependsOn = Array.isArray(linkedTask?.dependsOn) ? linkedTask.dependsOn.map((id) => collapse(id).toLowerCase()).filter(Boolean) : [];
+  if (dependsOn.length === 0) {
+    const text = `${label2}
+${note}`;
+    const found = [];
+    for (const match of text.matchAll(DEPENDS_PATTERN)) {
+      found.push(...extractTaskIds(match[1]));
+    }
+    dependsOn = [...new Set(found)].filter((id) => id !== taskId);
+  }
+  const detailText = note;
+  const cleanLabel = cleanChecklistLabel(label2) || taskId || "\u672A\u547D\u540D\u6761\u76EE";
+  return {
+    taskId,
+    linkedTask,
+    memberId,
+    dependsOn,
+    cleanLabel,
+    detailText,
+    isVerboseDetail: detailText.length > CHECKLIST_DETAIL_FOLD_THRESHOLD || detailText.includes("\n"),
+    checked: item?.checked === true,
+    rawLabel: label2
+  };
+}
+function projectPlanStages(items, tasks = []) {
+  const list = Array.isArray(items) ? items : [];
+  const parsed = list.map((item, index) => ({ index, item, parsed: parseStructuredChecklistItem(item, tasks) }));
+  const overviewItems = parsed.filter((entry) => !entry.parsed.taskId);
+  const taskEntries = parsed.filter((entry) => entry.parsed.taskId);
+  const byTaskId = /* @__PURE__ */ new Map();
+  for (const entry of taskEntries) {
+    if (!byTaskId.has(entry.parsed.taskId)) byTaskId.set(entry.parsed.taskId, entry);
+  }
+  const depth = /* @__PURE__ */ new Map();
+  const visiting = /* @__PURE__ */ new Set();
+  const resolveDepth = (taskId) => {
+    if (depth.has(taskId)) return depth.get(taskId);
+    if (visiting.has(taskId)) return 0;
+    visiting.add(taskId);
+    const entry = byTaskId.get(taskId);
+    let value = 1;
+    for (const depId of entry?.parsed.dependsOn || []) {
+      if (depId === taskId || !byTaskId.has(depId)) continue;
+      value = Math.max(value, resolveDepth(depId) + 1);
+    }
+    visiting.delete(taskId);
+    depth.set(taskId, value);
+    return value;
+  };
+  for (const entry of taskEntries) resolveDepth(entry.parsed.taskId);
+  const groups = /* @__PURE__ */ new Map();
+  for (const entry of taskEntries) {
+    const level = depth.get(entry.parsed.taskId) || 1;
+    if (!groups.has(level)) groups.set(level, []);
+    groups.get(level).push(entry);
+  }
+  const levels = [...groups.keys()].sort((a, b) => a - b);
+  const maxLevel = levels.length > 0 ? levels.at(-1) : 0;
+  const stages = [];
+  if (overviewItems.length > 0) {
+    stages.push({
+      index: 0,
+      title: "\u76EE\u6807\u4E0E\u7EA6\u675F",
+      parallel: false,
+      items: overviewItems.map((entry) => entry.parsed)
+    });
+  }
+  for (const level of levels) {
+    const entries = groups.get(level);
+    const parallel = entries.length > 1;
+    const closing = level === maxLevel && !parallel && maxLevel > 1;
+    stages.push({
+      index: level,
+      title: `\u9636\u6BB5 ${level}${parallel ? "\uFF08\u5E76\u884C\uFF09" : closing ? "\uFF08\u6536\u53E3\uFF09" : ""}`,
+      parallel,
+      items: entries.map((entry) => entry.parsed)
+    });
+  }
+  const layeredTaskCount = taskEntries.filter((entry) => byTaskId.has(entry.parsed.taskId)).length;
+  return { canRenderStages: layeredTaskCount >= 2, stages };
+}
+function buildTaskArtifactBadges(viewObjects = [], tasks = []) {
+  const badges = /* @__PURE__ */ new Map();
+  const taskIds = new Set((Array.isArray(tasks) ? tasks : []).map((task) => collapse(task?.taskId)).filter(Boolean));
+  for (const object of Array.isArray(viewObjects) ? viewObjects : []) {
+    if (!object) continue;
+    const taskId = collapse(object.taskId);
+    if (!taskId || taskIds.size > 0 && !taskIds.has(taskId)) continue;
+    const entry = {
+      id: collapse(object.id),
+      type: collapse(object.type) || "object",
+      title: collapse(object.title) || collapse(object.id),
+      version: Number.isFinite(Number(object.version)) ? Number(object.version) : 0
+    };
+    if (!entry.id) continue;
+    const list = badges.get(taskId) || [];
+    const existing = list.find((item) => item.id === entry.id);
+    if (existing) {
+      if (entry.version >= existing.version) Object.assign(existing, entry);
+      continue;
+    }
+    list.push(entry);
+    badges.set(taskId, list);
+  }
+  for (const list of badges.values()) {
+    list.sort((a, b) => b.version - a.version || a.title.localeCompare(b.title));
+  }
+  return badges;
+}
+
 // packages/dsh-concerto/src/client/components/renderers/useCanvasSession.js
 var import_react7 = __toESM(require_react(), 1);
 function normalizeViewport(value) {
@@ -10630,7 +10985,8 @@ function StructuredObjectCard({
   pinBusy = false,
   badgeLabel = "",
   isApprovedPlan = false,
-  goalCompleted = false
+  goalCompleted = false,
+  onJumpMap = null
 }) {
   const [modalOpen, setModalOpen] = import_react14.default.useState(false);
   const [infoOpen, setInfoOpen] = import_react14.default.useState(false);
@@ -10640,6 +10996,8 @@ function StructuredObjectCard({
   const [pointSending, setPointSending] = import_react14.default.useState(false);
   const [pointNotice, setPointNotice] = import_react14.default.useState("");
   const [pointErr, setPointErr] = import_react14.default.useState("");
+  const [checklistView, setChecklistView] = import_react14.default.useState("list");
+  const [allDetailsOpen, setAllDetailsOpen] = import_react14.default.useState(false);
   const handleSelectDiagramNode = sessionId ? (nodeInfo) => {
     setPointedNode(nodeInfo);
     setPointOpen(true);
@@ -10769,32 +11127,187 @@ function StructuredObjectCard({
     } else if (object.type === "checklist") {
       const items = Array.isArray(object.data?.items) ? object.data.items : [];
       const isLiveChecklist = object.semanticKind === "live_execution";
-      content = h("ul", { className: "concerto-checklist" }, items.map((item, idx) => {
-        const linkedTask = item.taskId ? tasks.find((t) => t.taskId === item.taskId) : null;
-        const checked = isLiveChecklist && linkedTask ? linkedTask.state === "completed" : item.checked === true;
-        const subHint = isLiveChecklist && linkedTask ? "\u53EA\u8BFB\u5B9E\u65F6\u4EFB\u52A1\u72B6\u6001\uFF1A" + label(linkedTask.viewState) + "\uFF08" + linkedTask.taskId + "\uFF09" : object.semanticKind === "snapshot" && item.taskId ? "\u5386\u53F2\u5FEB\u7167\uFF08\u5173\u8054 " + item.taskId + "\uFF09" : item.taskId ? "\u5173\u8054\u4EFB\u52A1 " + item.taskId : "";
+      const parsed = items.map((item, idx) => ({ item, idx, parsed: parseStructuredChecklistItem(item, tasks) }));
+      const stagesInfo = projectPlanStages(items, tasks);
+      const hasVerbose = parsed.some((entry) => entry.parsed.isVerboseDetail);
+      const isPlanCard = isApprovedPlan || String(object.title || "").includes("\u8BA1\u5212");
+      const stateLabelOf = (entry) => {
+        const linkedTask = entry.parsed.linkedTask;
+        return linkedTask ? (STATE_META[linkedTask.viewState] || STATE_META[linkedTask.state] || STATE_META.pending).label : "";
+      };
+      const isChecked = (entry) => isLiveChecklist && entry.parsed.linkedTask ? entry.parsed.linkedTask.state === "completed" : entry.item.checked === true;
+      const renderDetail = (entry, key) => {
+        const detailText = entry.parsed.detailText;
+        if (!detailText) return null;
+        if (!entry.parsed.isVerboseDetail) return h("div", { key, className: "concerto-checklist-note" }, detailText);
+        return h(
+          "details",
+          {
+            key,
+            className: "concerto-checklist-detail",
+            "data-concerto-checklist-detail": "verbose",
+            open: allDetailsOpen || void 0
+          },
+          h("summary", null, `\u5951\u7EA6\u4E0E\u7EC6\u5219\uFF08${detailText.length} \u5B57\uFF09`),
+          h("p", null, detailText)
+        );
+      };
+      const renderMetaChips = (entry) => {
+        const parsedItem = entry.parsed;
+        const linkedTask = parsedItem.linkedTask;
+        const statusLabel = stateLabelOf(entry);
+        return [
+          parsedItem.taskId && (onJumpTask ? h("button", {
+            key: "task",
+            type: "button",
+            className: "concerto-chip concerto-id",
+            title: `\u5728\u4EFB\u52A1\u91CC\u5B9A\u4F4D ${parsedItem.taskId}`,
+            onClick: (event) => {
+              event.preventDefault();
+              onJumpTask(parsedItem.taskId);
+            }
+          }, parsedItem.taskId) : h("span", { key: "task", className: "concerto-chip concerto-id" }, parsedItem.taskId)),
+          parsedItem.memberId && (onOpenMember ? h("button", {
+            key: "member",
+            type: "button",
+            className: "concerto-chip",
+            title: `\u67E5\u770B\u6210\u5458 ${parsedItem.memberId}`,
+            onClick: (event) => {
+              event.preventDefault();
+              onOpenMember(parsedItem.memberId);
+            }
+          }, parsedItem.memberId) : h("span", { key: "member", className: "concerto-chip" }, parsedItem.memberId)),
+          parsedItem.dependsOn.length > 0 && h("span", {
+            key: "deps",
+            className: "concerto-chip concerto-id",
+            title: `\u4F9D\u8D56 ${parsedItem.dependsOn.join("\u3001")}`
+          }, `\u4F9D\u8D56 ${parsedItem.dependsOn.join("\u3001")}`),
+          linkedTask && statusLabel && h("span", {
+            key: "live",
+            className: "concerto-checklist-live",
+            "data-status": linkedTask.viewState || linkedTask.state
+          }, h("span", { className: "concerto-state-dot", "data-status": linkedTask.viewState || linkedTask.state }), statusLabel)
+        ].filter(Boolean);
+      };
+      const renderListItem = (entry) => {
+        const checked = isChecked(entry);
+        const parsedItem = entry.parsed;
         return h(
           "li",
-          { key: item.id || idx },
+          { key: entry.item.id || entry.idx, "data-concerto-checklist-item": parsedItem.taskId || "" },
           h("span", {
             "aria-hidden": true,
             className: "concerto-state-chip " + (checked ? "concerto-state-done" : "concerto-state-idle")
           }, h(UiIcon, { name: checked ? "checkbox-checked" : "checkbox" })),
           h(
             "div",
-            { style: { flex: 1, minWidth: 0 } },
-            h("div", null, item.label),
-            h("span", { className: "concerto-sr-only" }, checked ? "\u5DF2\u5B8C\u6210" : "\u672A\u5B8C\u6210"),
-            (subHint || item.note) && h(
+            { className: "concerto-checklist-main" },
+            h(
               "div",
-              { style: { ...styles.muted, fontSize: "var(--cc-fs-caption)" } },
-              subHint,
-              subHint && item.note ? " \xB7 " : "",
-              item.note || ""
-            )
+              { className: "concerto-checklist-line" },
+              h("span", { className: "concerto-checklist-label", title: parsedItem.rawLabel }, parsedItem.cleanLabel),
+              renderMetaChips(entry)
+            ),
+            h("span", { className: "concerto-sr-only" }, checked ? "\u5DF2\u5B8C\u6210" : "\u672A\u5B8C\u6210"),
+            isLiveChecklist && parsedItem.linkedTask && h(
+              "div",
+              { className: "concerto-checklist-subhint" },
+              "\u53EA\u8BFB\u5B9E\u65F6\u4EFB\u52A1\u72B6\u6001\uFF1A" + label(parsedItem.linkedTask.viewState) + "\uFF08" + parsedItem.linkedTask.taskId + "\uFF09"
+            ),
+            object.semanticKind === "snapshot" && parsedItem.taskId && h(
+              "div",
+              { className: "concerto-checklist-subhint" },
+              "\u5386\u53F2\u5FEB\u7167\uFF08\u5173\u8054 " + parsedItem.taskId + "\uFF09"
+            ),
+            renderDetail(entry, "detail")
           )
         );
-      }));
+      };
+      const renderStageCard = (stage) => h(
+        "div",
+        {
+          key: `stage-${stage.index}`,
+          className: "concerto-checklist-stage",
+          "data-parallel": stage.parallel ? "true" : void 0,
+          "data-concerto-checklist-stage": String(stage.index)
+        },
+        h(
+          "div",
+          { className: "concerto-checklist-stage-head" },
+          h("strong", null, stage.title),
+          stage.parallel && h("span", { className: "concerto-state-chip concerto-state-running" }, "\u5E76\u884C"),
+          h("span", { className: "concerto-tag concerto-num" }, `${stage.items.length} \u9879`)
+        ),
+        h(
+          "ul",
+          { className: "concerto-checklist concerto-checklist--stage" },
+          stage.items.map((parsedItem, index) => h(
+            "li",
+            { key: `stage-${stage.index}-${index}`, "data-concerto-checklist-item": parsedItem.taskId || "" },
+            h("span", { className: "concerto-state-dot", "data-status": parsedItem.linkedTask ? parsedItem.linkedTask.viewState || parsedItem.linkedTask.state : "pending" }),
+            h(
+              "div",
+              { className: "concerto-checklist-main" },
+              h(
+                "div",
+                { className: "concerto-checklist-line" },
+                h("span", { className: "concerto-checklist-label", title: parsedItem.rawLabel }, parsedItem.cleanLabel),
+                [
+                  parsedItem.taskId && (onJumpTask ? h("button", {
+                    key: "task",
+                    type: "button",
+                    className: "concerto-chip concerto-id",
+                    onClick: (event) => {
+                      event.preventDefault();
+                      onJumpTask(parsedItem.taskId);
+                    }
+                  }, parsedItem.taskId) : parsedItem.taskId && h("span", { key: "task", className: "concerto-chip concerto-id" }, parsedItem.taskId)),
+                  parsedItem.memberId && h("span", { key: "member", className: "concerto-chip" }, parsedItem.memberId),
+                  parsedItem.linkedTask && h("span", {
+                    key: "status",
+                    className: "concerto-checklist-live",
+                    "data-status": parsedItem.linkedTask.viewState || parsedItem.linkedTask.state
+                  }, (STATE_META[parsedItem.linkedTask.viewState] || STATE_META[parsedItem.linkedTask.state] || STATE_META.pending).label)
+                ].filter(Boolean)
+              ),
+              renderDetail({ parsed: parsedItem }, "stage-detail")
+            )
+          ))
+        )
+      );
+      const showToolbar = stagesInfo.canRenderStages || hasVerbose || isPlanCard && Boolean(onJumpMap);
+      content = h(
+        "div",
+        { className: "concerto-checklist-block", "data-concerto-checklist-view": checklistView },
+        showToolbar && h(
+          "div",
+          { className: "concerto-checklist-toolbar" },
+          stagesInfo.canRenderStages && h(
+            "div",
+            { className: "concerto-map-seg concerto-checklist-view-seg", role: "group", "aria-label": "\u8BA1\u5212\u5C55\u793A\u65B9\u5F0F" },
+            [["list", "\u6E05\u5355"], ["stages", "\u9636\u6BB5\u6D41\u7A0B"]].map(([value, text]) => h("button", {
+              key: value,
+              type: "button",
+              className: "concerto-map-tool-btn",
+              "aria-pressed": checklistView === value,
+              "data-concerto-checklist-view-btn": value,
+              onClick: () => setChecklistView(value)
+            }, text))
+          ),
+          hasVerbose && h("button", {
+            type: "button",
+            className: "concerto-link",
+            "data-concerto-checklist-detail-toggle": allDetailsOpen ? "collapse" : "expand",
+            onClick: () => setAllDetailsOpen((value) => !value)
+          }, allDetailsOpen ? "\u6536\u8D77\u5168\u90E8\u7EC6\u5219" : "\u5C55\u5F00\u5168\u90E8\u7EC6\u5219"),
+          isPlanCard && onJumpMap && h("button", {
+            type: "button",
+            className: "concerto-btn concerto-btn--ghost concerto-checklist-map-btn",
+            onClick: () => onJumpMap(object)
+          }, "\u{1F5FA} \u5728\u6267\u884C\u5730\u56FE\u4E2D\u67E5\u770B")
+        ),
+        checklistView === "stages" && stagesInfo.canRenderStages ? h("div", { className: "concerto-checklist-stages" }, stagesInfo.stages.map(renderStageCard)) : h("ul", { className: "concerto-checklist" }, parsed.map(renderListItem))
+      );
     } else if (object.type === "mindmap") {
       if (renderer === "excalidraw") {
         content = h(ExcalidrawRenderer, { object, sessionId, inModal: false });
@@ -12170,7 +12683,7 @@ var QUICK_ASK_DEFAULT_PHRASES = Object.freeze([
   "\u5148\u6682\u505C\u8FD9\u4E00\u6B65\uFF0C\u7B49\u6211\u786E\u8BA4"
 ]);
 var GLOBAL_ANCHOR_LABEL = "\u5168\u5C40\u6307\u6325\u8005";
-function collapse(value) {
+function collapse2(value) {
   return String(value ?? "").replace(/\s+/g, " ").trim();
 }
 function truncate(value, max) {
@@ -12180,25 +12693,25 @@ function truncate(value, max) {
 function normalizeQuickAskContext(context) {
   const src = context && typeof context === "object" ? context : {};
   return {
-    taskId: collapse(src.taskId),
-    taskTitle: truncate(collapse(src.taskTitle), 80),
-    memberId: collapse(src.memberId),
-    executionId: collapse(src.executionId),
-    quote: truncate(collapse(src.quote), QUICK_ASK_QUOTE_MAX),
-    sourceLabel: collapse(src.sourceLabel)
+    taskId: collapse2(src.taskId),
+    taskTitle: truncate(collapse2(src.taskTitle), 80),
+    memberId: collapse2(src.memberId),
+    executionId: collapse2(src.executionId),
+    quote: truncate(collapse2(src.quote), QUICK_ASK_QUOTE_MAX),
+    sourceLabel: collapse2(src.sourceLabel)
   };
 }
 function describeQuickAskContext(context) {
   const ctx = context && typeof context === "object" ? context : {};
-  return [collapse(ctx.taskId), collapse(ctx.taskTitle), collapse(ctx.memberId)].filter(Boolean).join(" \xB7 ");
+  return [collapse2(ctx.taskId), collapse2(ctx.taskTitle), collapse2(ctx.memberId)].filter(Boolean).join(" \xB7 ");
 }
 function quickAskAnchorLabel(context) {
   const label2 = describeQuickAskContext(context);
   if (label2) return label2;
-  return collapse(context?.executionId) || GLOBAL_ANCHOR_LABEL;
+  return collapse2(context?.executionId) || GLOBAL_ANCHOR_LABEL;
 }
 function quickAskQuotePreview(quote, max = QUICK_ASK_QUOTE_PREVIEW) {
-  return truncate(collapse(quote), Number.isFinite(max) && max > 0 ? max : QUICK_ASK_QUOTE_PREVIEW);
+  return truncate(collapse2(quote), Number.isFinite(max) && max > 0 ? max : QUICK_ASK_QUOTE_PREVIEW);
 }
 function buildQuickAskText({ text, context } = {}) {
   const body = String(text ?? "").trim();
@@ -12214,12 +12727,12 @@ function buildQuickAskText({ text, context } = {}) {
   return lines.join("\n");
 }
 function buildQuickAskRequest({ sessionId, context, text, commandId, targetMode = "commander" } = {}) {
-  const sid = collapse(sessionId);
+  const sid = collapse2(sessionId);
   const body = String(text ?? "").trim();
   if (!sid || !body) return null;
   const ctx = normalizeQuickAskContext(context);
   const fullText = buildQuickAskText({ text: body, context: ctx });
-  const id = collapse(commandId);
+  const id = collapse2(commandId);
   if (targetMode === "member") {
     return {
       path: "/tasks/steer",
@@ -12245,12 +12758,12 @@ function buildQuickAskRequest({ sessionId, context, text, commandId, targetMode 
   };
 }
 function normalizeSelectionQuote(value, { min = QUICK_ASK_QUOTE_MIN, max = QUICK_ASK_QUOTE_MAX } = {}) {
-  const text = collapse(value);
+  const text = collapse2(value);
   if (!text || text.length < min || text.length > max) return "";
   return text;
 }
 function normalizeQuickPhrase(value) {
-  return truncate(collapse(value), QUICK_ASK_PHRASE_MAX);
+  return truncate(collapse2(value), QUICK_ASK_PHRASE_MAX);
 }
 function normalizeQuickPhrases(list) {
   const out = [];
@@ -12344,8 +12857,8 @@ function normalizeQuickAskTargetMode(mode) {
   return QUICK_ASK_TARGET_MODES.includes(mode) ? mode : "commander";
 }
 function describeQuickAskDelivery(result, { memberId = "" } = {}) {
-  const delivery = collapse(result?.delivery);
-  const member = collapse(result?.memberId) || collapse(memberId) || "\u6267\u884C\u6210\u5458";
+  const delivery = collapse2(result?.delivery);
+  const member = collapse2(result?.memberId) || collapse2(memberId) || "\u6267\u884C\u6210\u5458";
   if (delivery === "steered_hosted") return `\u2713 \u5DF2\u76F4\u8FBE\u6210\u5458 ${member} \u4F1A\u8BDD`;
   if (delivery === "queued_hosted") return `\u2713 \u5DF2\u76F4\u8FBE\u6210\u5458 ${member} \u4F1A\u8BDD\uFF08\u961F\u5217\u6295\u9012\uFF09`;
   if (delivery === "queued_next_turn") return "\u2713 \u5DF2\u6392\u961F\uFF0C\u6210\u5458\u672C\u8F6E\u7ED3\u675F\u540E\u5C06\u81EA\u52A8\u7EED\u8DD1\u7EA0\u504F";
@@ -12358,8 +12871,8 @@ function describeQuickAskDelivery(result, { memberId = "" } = {}) {
 }
 function describeSteerStatus(steer) {
   if (!steer || typeof steer !== "object") return null;
-  const delivery = collapse(steer.delivery);
-  const delivered = collapse(steer.status) === "delivered";
+  const delivery = collapse2(steer.delivery);
+  const delivered = collapse2(steer.status) === "delivered";
   if (!delivered) return { label: "\u{1F4AC} \u5F85\u4E0B\u8F6E\u7EED\u8DD1", state: "queued" };
   if (delivery === "fallback_commander") return { label: "\u{1F4AC} \u5DF2\u8F6C\u4EA4\u6307\u6325\u8005", state: "fallback" };
   return { label: "\u{1F4AC} \u63D2\u8BDD\u5DF2\u9001\u8FBE", state: "delivered" };
@@ -12872,9 +13385,9 @@ var EXEC_MAP_LAYOUT_DEFAULTS = Object.freeze({
 var STREAM_LABEL_MAX = 36;
 var STREAM_TAIL_LINE_MAX = 84;
 var STREAM_TAIL_LINES = 2;
-var collapse2 = (value) => typeof value === "string" ? value.trim() : "";
-var toText = (value, max) => {
-  const text = collapse2(value).replace(/\s+/g, " ");
+var collapse3 = (value) => typeof value === "string" ? value.trim() : "";
+var toText2 = (value, max) => {
+  const text = collapse3(value).replace(/\s+/g, " ");
   if (!text) return "";
   return text.length > max ? `${text.slice(0, max)}\u2026` : text;
 };
@@ -12890,11 +13403,11 @@ function pickPendingRequest(requests, taskId) {
   return [...list].sort((a, b) => String(a.createdAt || "").localeCompare(String(b.createdAt || ""))).at(-1) || null;
 }
 function normalizeTaskStatus(task, activeExec, pendingRequest) {
-  const state = collapse2(task?.state);
+  const state = collapse3(task?.state);
   if (state === "completed") return "completed";
   if (state === "cancelled") return "cancelled";
   if (state === "review") return "review";
-  const viewState = collapse2(task?.viewState);
+  const viewState = collapse3(task?.viewState);
   if (viewState === "review") return "review";
   if (pendingRequest?.kind === "approval") return "waiting_approval";
   if (activeExec) {
@@ -12911,70 +13424,70 @@ function normalizeTaskStatus(task, activeExec, pendingRequest) {
 function summarizeLine(task) {
   const latestProgress = Array.isArray(task?.progress) && task.progress.length > 0 ? task.progress[task.progress.length - 1] : null;
   const candidates = [
-    collapse2(task?.blockedReason),
-    collapse2(latestProgress?.note),
-    collapse2(task?.result?.summary),
-    collapse2(task?.objective),
-    collapse2(task?.title)
+    collapse3(task?.blockedReason),
+    collapse3(latestProgress?.note),
+    collapse3(task?.result?.summary),
+    collapse3(task?.objective),
+    collapse3(task?.title)
   ];
-  return toText(candidates.find((item) => item) || "", 160);
+  return toText2(candidates.find((item) => item) || "", 160);
 }
 function alternativeWorkers(members, currentMemberId) {
   if (!Array.isArray(members)) return [];
   return members.filter((member) => {
-    if (!member || !collapse2(member.id)) return false;
-    if (collapse2(member.id) === collapse2(currentMemberId)) return false;
-    const roleKind = collapse2(member.roleKind) || "worker";
+    if (!member || !collapse3(member.id)) return false;
+    if (collapse3(member.id) === collapse3(currentMemberId)) return false;
+    const roleKind = collapse3(member.roleKind) || "worker";
     return roleKind === "worker";
   });
 }
 function taskCanFailover(task, status, members) {
-  const rework = ["blocked", "failed", "unknown"].includes(status) || collapse2(task?.review?.decision) === "changes_requested" || Array.isArray(task?.reviewFeedback) && task.reviewFeedback.some((item) => item?.status === "open" || item?.resolved === false);
+  const rework = ["blocked", "failed", "unknown"].includes(status) || collapse3(task?.review?.decision) === "changes_requested" || Array.isArray(task?.reviewFeedback) && task.reviewFeedback.some((item) => item?.status === "open" || item?.resolved === false);
   if (!rework) return false;
   return alternativeWorkers(members, task?.memberId).length > 0;
 }
 function buildExecutionMapGraph(snapshot = {}) {
-  const tasks = Array.isArray(snapshot?.tasks) ? snapshot.tasks.filter((task) => collapse2(task?.taskId)) : [];
+  const tasks = Array.isArray(snapshot?.tasks) ? snapshot.tasks.filter((task) => collapse3(task?.taskId)) : [];
   const executions = Array.isArray(snapshot?.executions) ? snapshot.executions : [];
   const requests = Array.isArray(snapshot?.requests) ? snapshot.requests : [];
-  const teamName = collapse2(snapshot?.teamName) || collapse2(snapshot?.metadata?.teamName) || "\u56E2\u961F";
-  const commanderId = collapse2(snapshot?.metadata?.commander?.id) || "commander";
+  const teamName = collapse3(snapshot?.teamName) || collapse3(snapshot?.metadata?.teamName) || "\u56E2\u961F";
+  const commanderId = collapse3(snapshot?.metadata?.commander?.id) || "commander";
   const members = Array.isArray(snapshot?.members) ? snapshot.members : Array.isArray(snapshot?.metadata?.members) ? snapshot.metadata.members : [];
-  const taskIds = new Set(tasks.map((task) => collapse2(task.taskId)));
+  const taskIds = new Set(tasks.map((task) => collapse3(task.taskId)));
   const taskNodes = tasks.map((task) => {
-    const taskId = collapse2(task.taskId);
+    const taskId = collapse3(task.taskId);
     const activeExecution = pickActiveExecution(executions, taskId);
     const pendingRequest = pickPendingRequest(requests, taskId);
     const latestSteer = Array.isArray(task.steers) && task.steers.length > 0 ? task.steers[task.steers.length - 1] : null;
-    const stackedFromTaskId = collapse2(task?.worktree?.stackedFromTaskId) || collapse2(task?.stackedFromTaskId);
+    const stackedFromTaskId = collapse3(task?.worktree?.stackedFromTaskId) || collapse3(task?.stackedFromTaskId);
     const status = normalizeTaskStatus(task, activeExecution, pendingRequest);
     const isActive = Boolean(activeExecution) || ["waiting_approval", "waiting_input"].includes(status);
     const reviewActive = task.state === "review" || task.viewState === "review" ? {
-      memberId: collapse2(task?.reviewDispatch?.memberId) || collapse2(task?.review?.memberId) || "",
-      executionId: collapse2(task?.reviewDispatch?.executionId) || ""
+      memberId: collapse3(task?.reviewDispatch?.memberId) || collapse3(task?.review?.memberId) || "",
+      executionId: collapse3(task?.reviewDispatch?.executionId) || ""
     } : null;
     return {
       id: taskId,
       kind: "task",
       taskId,
-      title: collapse2(task.title) || taskId,
+      title: collapse3(task.title) || taskId,
       status,
       isActive,
-      memberId: collapse2(task.memberId) || collapse2(activeExecution?.memberId),
+      memberId: collapse3(task.memberId) || collapse3(activeExecution?.memberId),
       attempt: finite(task.attempt, 1),
       activeExecution: activeExecution ? {
         executionId: activeExecution.executionId,
-        memberId: collapse2(activeExecution.memberId),
-        state: collapse2(activeExecution.state),
+        memberId: collapse3(activeExecution.memberId),
+        state: collapse3(activeExecution.state),
         createdAt: activeExecution.createdAt || null,
-        connectorId: collapse2(activeExecution.connectorId),
-        kind: collapse2(activeExecution.kind) || "worker"
+        connectorId: collapse3(activeExecution.connectorId),
+        kind: collapse3(activeExecution.kind) || "worker"
       } : null,
       pendingRequest: pendingRequest ? {
         requestId: pendingRequest.requestId,
-        kind: collapse2(pendingRequest.kind),
-        executionId: collapse2(pendingRequest.executionId),
-        command: toText(pendingRequest?.payload?.command, 96)
+        kind: collapse3(pendingRequest.kind),
+        executionId: collapse3(pendingRequest.executionId),
+        command: toText2(pendingRequest?.payload?.command, 96)
       } : null,
       latestSteer,
       stackedFromTaskId: stackedFromTaskId && taskIds.has(stackedFromTaskId) && stackedFromTaskId !== taskId ? stackedFromTaskId : "",
@@ -12997,15 +13510,15 @@ function buildExecutionMapGraph(snapshot = {}) {
     }
   };
   for (const task of tasks) {
-    const taskId = collapse2(task.taskId);
+    const taskId = collapse3(task.taskId);
     const deps = Array.isArray(task.dependsOn) ? task.dependsOn : [];
     for (const rawDep of deps) {
-      const depId = collapse2(rawDep);
+      const depId = collapse3(rawDep);
       if (depId) putEdge(depId, taskId, "dependency");
     }
     const stackedFrom = nodeById.get(taskId)?.stackedFromTaskId;
     if (stackedFrom) putEdge(stackedFrom, taskId, "stacked");
-    const hasPredecessor = deps.some((dep) => collapse2(dep) && nodeById.has(collapse2(dep))) || Boolean(stackedFrom);
+    const hasPredecessor = deps.some((dep) => collapse3(dep) && nodeById.has(collapse3(dep))) || Boolean(stackedFrom);
     if (!hasPredecessor) putEdge(EXEC_MAP_ROOT_ID, taskId, "dispatch");
   }
   const edges = [...edgeMap.values()].map((edge) => {
@@ -13041,13 +13554,13 @@ function buildExecutionMapGraph(snapshot = {}) {
     kind: "commander",
     title: teamName,
     memberId: commanderId,
-    status: collapse2(snapshot?.commanderStatus?.phase) || "idle",
+    status: collapse3(snapshot?.commanderStatus?.phase) || "idle",
     commanderStatus: snapshot?.commanderStatus ? {
-      phase: collapse2(snapshot.commanderStatus.phase),
-      summary: toText(snapshot.commanderStatus.summary, 96),
+      phase: collapse3(snapshot.commanderStatus.phase),
+      summary: toText2(snapshot.commanderStatus.summary, 96),
       updatedAt: snapshot.commanderStatus.updatedAt || null
     } : null,
-    planGate: snapshot?.planGate ? { status: collapse2(snapshot.planGate.status), planRef: collapse2(snapshot.planGate.planRef) || null } : null,
+    planGate: snapshot?.planGate ? { status: collapse3(snapshot.planGate.status), planRef: collapse3(snapshot.planGate.planRef) || null } : null,
     goalCompletion: snapshot?.goalCompletion ? { completed: true, completedAt: snapshot.goalCompletion.completedAt || null } : null,
     stats
   };
@@ -13058,7 +13571,7 @@ function filterExecutionMapGraph(graph, { mode = "all", focusTaskId = "" } = {})
   const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
   const edges = Array.isArray(graph?.edges) ? graph.edges : [];
   const normalizedMode = EXEC_MAP_VIEW_MODES.includes(mode) ? mode : "all";
-  const focusId = collapse2(focusTaskId);
+  const focusId = collapse3(focusTaskId);
   const taskNodes = nodes.filter((node) => node.kind === "task");
   if (normalizedMode === "active") {
     const keep = /* @__PURE__ */ new Set([EXEC_MAP_ROOT_ID]);
@@ -13137,7 +13650,7 @@ function filterExecutionMapGraph(graph, { mode = "all", focusTaskId = "" } = {})
 function computeHighlightChain(graph, selectedTaskId) {
   const nodes = Array.isArray(graph?.nodes) ? graph.nodes : [];
   const edges = Array.isArray(graph?.edges) ? graph.edges : [];
-  const focusId = collapse2(selectedTaskId);
+  const focusId = collapse3(selectedTaskId);
   if (!focusId || !nodes.some((node) => node.id === focusId)) return { nodeIds: [], edgeIds: [] };
   const nodeIds = /* @__PURE__ */ new Set([focusId]);
   const edgeIds = /* @__PURE__ */ new Set();
@@ -13379,7 +13892,7 @@ function computeFitCamera(bounds, viewport, padding = 24) {
   };
 }
 function cameraKey(sessionId) {
-  return `${EXEC_MAP_CAMERA_KEY_PREFIX}${collapse2(sessionId) || "default"}`;
+  return `${EXEC_MAP_CAMERA_KEY_PREFIX}${collapse3(sessionId) || "default"}`;
 }
 function readExecutionMapCamera(storage, sessionId) {
   const key = cameraKey(sessionId);
@@ -13408,7 +13921,7 @@ function writeExecutionMapCamera(storage, sessionId, camera) {
 }
 function commandLabel(command) {
   if (!command || typeof command !== "object") return "";
-  const name = collapse2(command.command) || collapse2(command.name);
+  const name = collapse3(command.command) || collapse3(command.name);
   if (!name) return "";
   const failed = command.status === "failed" || command.status === "error" || Number.isFinite(Number(command.exitCode)) && Number(command.exitCode) !== 0;
   const done = command.status === "ok" || command.status === "completed" || Number.isFinite(Number(command.exitCode)) && Number(command.exitCode) === 0;
@@ -13418,7 +13931,7 @@ function commandLabel(command) {
 function fileLabel(file) {
   if (typeof file === "string") return file;
   if (!file || typeof file !== "object") return "";
-  return collapse2(file.path) || collapse2(file.name) || collapse2(file.relPath);
+  return collapse3(file.path) || collapse3(file.name) || collapse3(file.relPath);
 }
 function extractLiveStreamPreview(streamState = {}) {
   const commands = Array.isArray(streamState?.commands) ? streamState.commands : [];
@@ -13429,8 +13942,8 @@ function extractLiveStreamPreview(streamState = {}) {
   const lastCommand = commands.length > 0 ? commandLabel(commands[commands.length - 1]) : "";
   if (lastCommand) latestLabel = lastCommand;
   if (!latestLabel && files.length > 0) latestLabel = fileLabel(files[files.length - 1]);
-  const latestToolLabel = toText(latestLabel, STREAM_LABEL_MAX);
-  const tailLines = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0).slice(-STREAM_TAIL_LINES).map((line) => toText(line, STREAM_TAIL_LINE_MAX));
+  const latestToolLabel = toText2(latestLabel, STREAM_LABEL_MAX);
+  const tailLines = text.split(/\r?\n/).map((line) => line.trim()).filter((line) => line.length > 0).slice(-STREAM_TAIL_LINES).map((line) => toText2(line, STREAM_TAIL_LINE_MAX));
   return { toolCount, latestToolLabel, tailLines };
 }
 
@@ -13527,7 +14040,10 @@ function ExecutionMap({
   onQuickAskTask,
   onQuickAskGlobal,
   onApprove,
-  onFailover
+  onFailover,
+  viewObjects = [],
+  onOpenArtifact = null,
+  onOpenDetail = null
 }) {
   const viewportRef = import_react19.default.useRef(null);
   const stageRef = import_react19.default.useRef(null);
@@ -13542,6 +14058,9 @@ function ExecutionMap({
   const directionRef = import_react19.default.useRef(direction);
   const cameraWriteTimer = import_react19.default.useRef(null);
   const graph = import_react19.default.useMemo(() => buildExecutionMapGraph(snapshot), [snapshot]);
+  const taskList = import_react19.default.useMemo(() => Array.isArray(snapshot?.tasks) ? snapshot.tasks : [], [snapshot?.tasks]);
+  const artifactBadges = import_react19.default.useMemo(() => buildTaskArtifactBadges(viewObjects, taskList), [viewObjects, taskList]);
+  const viewObjectById = import_react19.default.useMemo(() => new Map((viewObjects || []).map((object) => [object.id, object])), [viewObjects]);
   const focusTaskId = selectedTaskId || "";
   const filtered = import_react19.default.useMemo(
     () => filterExecutionMapGraph(graph, { mode, focusTaskId }),
@@ -13730,6 +14249,7 @@ function ExecutionMap({
     const steerChip = describeSteerStatus(node.latestSteer);
     const liveAge = node.activeExecution?.createdAt ? Math.max(0, Math.floor((nowMs - (Date.parse(node.activeExecution.createdAt) || nowMs)) / 1e3)) : 0;
     const ageLabel = node.activeExecution ? `${String(Math.floor(liveAge / 60)).padStart(2, "0")}:${String(liveAge % 60).padStart(2, "0")}` : "";
+    const artifacts = isCommander ? [] : artifactBadges.get(node.id) || [];
     return h(
       "article",
       {
@@ -13782,6 +14302,21 @@ function ExecutionMap({
             node.memberId && h("span", null, node.memberId),
             ageLabel && h("span", { className: "concerto-num" }, ageLabel),
             node.status === "review" && node.reviewActive?.memberId && h("span", null, `\u9A8C\u6536\uFF1A${node.reviewActive.memberId}`)
+          ),
+          artifacts.length > 0 && h(
+            "div",
+            { className: "concerto-map-node-artifacts", "data-concerto-map-artifacts": node.id },
+            artifacts.slice(0, 2).map((badge) => h("button", {
+              key: badge.id,
+              type: "button",
+              className: "concerto-map-artifact-chip",
+              title: `${badge.type}:${badge.id} \xB7 v${badge.version}\uFF08\u70B9\u51FB\u67E5\u770B\uFF09`,
+              onClick: (event) => {
+                event.stopPropagation();
+                onOpenArtifact?.(viewObjectById.get(badge.id) || badge);
+              }
+            }, `${badge.type === "checklist" ? "\u2611" : badge.type === "table" ? "\u25A6" : badge.type === "mindmap" ? "\u{1F9E0}" : "\u25C6"} ${badge.title}`)),
+            artifacts.length > 2 && h("span", { className: "concerto-map-artifact-more concerto-num" }, `+${artifacts.length - 2}`)
           )
         )
       ),
@@ -13816,6 +14351,16 @@ function ExecutionMap({
                 onQuickAskTask?.({ taskId: node.id, title: node.title, memberId: node.memberId, activeExecution: node.activeExecution });
               }
             }, "\u{1F4AC}"),
+            (node.status === "blocked" || node.status === "failed" || node.status === "unknown") && h("button", {
+              type: "button",
+              className: "concerto-btn concerto-btn--primary concerto-map-action concerto-map-action--urgent",
+              "data-concerto-map-fix": node.status,
+              title: "\u6253\u5F00\u8BE6\u60C5\uFF0C\u76F4\u63A5\u89E3\u9664\u963B\u585E\u6216\u63D0\u4EA4\u88C1\u51B3",
+              onClick: (event) => {
+                event.stopPropagation();
+                onOpenDetail?.(node.id);
+              }
+            }, node.status === "unknown" ? "\u53BB\u88C1\u51B3" : "\u89E3\u9664\u963B\u585E"),
             node.pendingRequest?.kind === "approval" && canAct && h(
               import_react19.default.Fragment,
               null,
@@ -13982,6 +14527,7 @@ function ExecutionMap({
 var UI_ACTION_KINDS = Object.freeze({
   unblock: "\u4EFB\u52A1\u89E3\u9664\u963B\u585E",
   resume: "\u56E2\u961F\u6062\u590D\u8FD0\u884C",
+  adjudicate: "\u672A\u77E5\u6267\u884C\u88C1\u51B3",
   review_feedback: "\u7528\u6237\u5BA1\u67E5\u610F\u89C1",
   checklist_edited: "\u7528\u6237\u4FEE\u6539\u5171\u7F16\u9A8C\u6536\u6210\u679C"
 });
@@ -15344,11 +15890,13 @@ function LiveOrchestraStage({
   selectedMemberId,
   deriveMemberActivity: deriveMemberActivity2,
   onOpenMember,
-  onDropTask = null
+  onDropTask = null,
+  compact = false
 }) {
   const stageRef = import_react25.default.useRef(null);
   const nodeRefs = import_react25.default.useRef(/* @__PURE__ */ new Map());
   const [coords, setCoords] = import_react25.default.useState({ width: 0, height: 0, points: {} });
+  const [stageExpanded, setStageExpanded] = import_react25.default.useState(false);
   const seenCompletedRef = import_react25.default.useRef(null);
   const [celebrating, setCelebrating] = import_react25.default.useState(() => /* @__PURE__ */ new Set());
   const [dropTargetMember, setDropTargetMember] = import_react25.default.useState("");
@@ -15408,6 +15956,45 @@ function LiveOrchestraStage({
     ro.observe(stageEl);
     return () => ro.disconnect();
   }, [measure, members.length, tasks.length]);
+  if (compact && tasks.length > 0 && !stageExpanded) {
+    return h(
+      "div",
+      {
+        className: "concerto-roster-strip concerto-live-stage-compact",
+        "data-concerto-section": "roster",
+        "data-concerto-live-stage": "true",
+        "aria-label": "\u4E50\u56E2\u6210\u5458\u7D27\u51D1\u6761"
+      },
+      members.map((member) => {
+        const st2 = memberState(snapshot, member);
+        const memberPending = pending.filter((r) => r.memberId === member.id);
+        return h(
+          "button",
+          {
+            key: member.id,
+            type: "button",
+            className: "concerto-sprite concerto-stage-compact-member",
+            "data-concerto-stage-member": member.id,
+            "data-status": st2,
+            "aria-label": `\u67E5\u770B\u6210\u5458 ${member.id}`,
+            "aria-pressed": selectedMemberId === member.id,
+            title: member.id + (memberPending.length > 0 ? ` \xB7 ${memberPending.length} \u9879\u5F85\u5904\u7406` : ""),
+            onClick: () => onOpenMember?.(member.id)
+          },
+          h(MemberGlyph, { member, state: st2, size: 22 }),
+          h("span", { className: "concerto-stage-compact-name" }, member.id),
+          h("span", { className: "concerto-state-dot", "data-status": st2, "aria-hidden": "true" }),
+          memberPending.length > 0 && h("span", { className: "concerto-stage-compact-count concerto-num", "data-tone": "attention" }, memberPending.length)
+        );
+      }),
+      h("button", {
+        type: "button",
+        className: "concerto-btn concerto-btn--ghost concerto-stage-compact-toggle",
+        "data-concerto-stage-toggle": "expand",
+        onClick: () => setStageExpanded(true)
+      }, "\u5C55\u5F00\u4E50\u56E2\u821E\u53F0 \u25BE")
+    );
+  }
   const renderSprite = (member) => {
     const st2 = memberState(snapshot, member);
     const memberPending = pending.filter((r) => r.memberId === member.id);
@@ -15526,6 +16113,12 @@ function LiveOrchestraStage({
       "data-concerto-live-stage": "true",
       "aria-label": "\u4E50\u56E2\u5B9E\u65F6\u6F14\u594F\u821E\u53F0"
     },
+    compact && h("button", {
+      type: "button",
+      className: "concerto-btn concerto-btn--ghost concerto-stage-collapse",
+      "data-concerto-stage-toggle": "collapse",
+      onClick: () => setStageExpanded(false)
+    }, "\u6536\u8D77\u5230\u6210\u5458\u6761 \u25B4"),
     coords.width > 0 && coords.height > 0 && h(
       "svg",
       {
@@ -16014,38 +16607,72 @@ function LiveNowRunningPanel({
     )
   );
 }
-function LivePulseFeed({ events = [], onJumpTask }) {
-  const interesting = import_react25.default.useMemo(() => {
-    const list = Array.isArray(events) ? events : [];
-    return list.filter((e) => e && e.type && e.type !== "output.delta").slice(-6).reverse();
-  }, [events]);
-  if (interesting.length === 0) return null;
+function LivePulseFeed({ events = [], onJumpTask, onFocusMapTask }) {
+  const [includeTech, setIncludeTech] = import_react25.default.useState(false);
+  const pulse = import_react25.default.useMemo(() => projectStructuredPulse(events, { limit: 12, includeTech }), [events, includeTech]);
+  if (pulse.items.length === 0) return null;
+  const latest = pulse.latest;
+  const latestTaskId = latest?.taskId || "";
   return h(
     "details",
-    { className: "concerto-set-fold concerto-pulse-feed", open: true, "data-concerto-pulse-feed": "true" },
-    h("summary", null, `\u5B9E\u65F6\u8109\u640F \xB7 \u6700\u8FD1 ${interesting.length} \u6761\u52A8\u6001`),
+    {
+      className: "concerto-set-fold concerto-pulse-feed",
+      "data-concerto-pulse-feed": "true"
+    },
     h(
-      "ul",
-      { className: "concerto-pulse-list" },
-      interesting.map((ev) => {
-        const tm = ev.recordedAt ? new Date(ev.recordedAt).toLocaleTimeString([], { hour12: false }) : "";
-        const who = ev.actor?.id || ev.payload?.memberId || "Concerto";
-        const lbl = EVENT_LABEL[ev.type] || ev.type;
-        const detail = ev.payload?.title || ev.payload?.summary || ev.payload?.reason || ev.payload?.command || "";
-        return h(
-          "li",
-          { key: ev.eventId || `${ev.recordedAt}-${ev.type}`, className: "concerto-pulse-item" },
-          h("span", { className: "concerto-pulse-time concerto-num" }, tm),
-          h("strong", { className: "concerto-pulse-who" }, who),
-          h("span", { className: "concerto-pulse-lbl" }, lbl),
-          ev.taskId && h("button", {
-            type: "button",
-            className: "concerto-chip concerto-id",
-            onClick: () => onJumpTask?.(ev.taskId)
-          }, ev.taskId),
-          detail && h("span", { className: "concerto-pulse-detail", title: String(detail) }, String(detail).slice(0, 80))
-        );
-      })
+      "summary",
+      { className: "concerto-pulse-summary" },
+      h("span", { className: "concerto-pulse-summary-label" }, `\u5B9E\u65F6\u52A8\u6001 \xB7 ${pulse.milestoneCount} \u4E2A\u91CC\u7A0B\u7891`),
+      latest && h(
+        "span",
+        { className: "concerto-pulse-latest" },
+        h("span", { className: "concerto-state-chip concerto-pulse-tone", "data-tone": latest.tone }, EVENT_LABEL[latest.type] || latest.type),
+        h("span", { className: "concerto-pulse-who" }, latest.actorId),
+        latestTaskId && h("span", { className: "concerto-chip concerto-id concerto-pulse-task" }, latestTaskId),
+        h("span", { className: "concerto-pulse-detail", title: latest.detail || latest.summary }, latest.repeatCount > 1 ? `${latest.summary} \xD7${latest.repeatCount}` : latest.summary)
+      )
+    ),
+    h(
+      "div",
+      { className: "concerto-pulse-body" },
+      h(
+        "div",
+        { className: "concerto-pulse-head" },
+        h("span", { className: "concerto-quiet" }, `${pulse.milestoneCount} \u4E2A\u91CC\u7A0B\u7891${pulse.techCount > 0 ? ` \xB7 ${pulse.techCount} \u6761\u5E95\u5C42\u6280\u672F\u65E5\u5FD7\u5DF2\u964D\u566A` : ""}`),
+        pulse.techCount > 0 && h("button", {
+          type: "button",
+          className: "concerto-link",
+          "data-concerto-pulse-tech-toggle": includeTech ? "hide" : "show",
+          onClick: () => setIncludeTech((value) => !value)
+        }, includeTech ? "\u9690\u85CF\u5E95\u5C42\u6280\u672F\u65E5\u5FD7" : `\u663E\u793A\u5E95\u5C42\u6280\u672F\u65E5\u5FD7\uFF08${pulse.techCount}\uFF09`)
+      ),
+      h(
+        "ul",
+        { className: "concerto-pulse-list" },
+        pulse.items.map((item) => {
+          const tm = item.recordedAt ? new Date(item.recordedAt).toLocaleTimeString([], { hour12: false }) : "";
+          return h(
+            "li",
+            {
+              key: item.id,
+              className: "concerto-pulse-item",
+              "data-tone": item.tone,
+              "data-concerto-pulse-type": item.type
+            },
+            h("span", { className: "concerto-pulse-time concerto-num" }, tm),
+            h("span", { className: "concerto-pulse-who" }, item.actorId),
+            h("span", { className: "concerto-state-chip concerto-pulse-tone", "data-tone": item.tone }, EVENT_LABEL[item.type] || item.type),
+            item.repeatCount > 1 && h("span", { className: "concerto-pulse-repeat concerto-num", "data-repeat": item.repeatCount }, `\xD7${item.repeatCount}`),
+            item.taskId && h("button", {
+              type: "button",
+              className: "concerto-chip concerto-id",
+              title: "\u5728\u6267\u884C\u5730\u56FE\u4E2D\u5B9A\u4F4D\u8BE5\u4EFB\u52A1",
+              onClick: () => onFocusMapTask ? onFocusMapTask(item.taskId) : onJumpTask?.(item.taskId)
+            }, item.taskId),
+            h("span", { className: "concerto-pulse-detail", title: item.detail || item.summary }, item.summary)
+          );
+        })
+      )
     )
   );
 }
@@ -16736,6 +17363,10 @@ function ConcertoTeamView({ sessionId, openView }) {
   const [activeTab, setActiveTab] = import_react26.default.useState(initialView.activeTab || "overview");
   const [selectedTaskId, setSelectedTaskId] = import_react26.default.useState(initialView.selectedTaskId || "");
   const [mapSelectedTaskId, setMapSelectedTaskId] = import_react26.default.useState("");
+  const [detailTab, setDetailTab] = import_react26.default.useState("overview");
+  import_react26.default.useEffect(() => {
+    setDetailTab("overview");
+  }, [selectedTaskId, mapSelectedTaskId]);
   const [inspectorWide, setInspectorWide] = import_react26.default.useState(false);
   const [artifactFilters, setArtifactFilters] = import_react26.default.useState(initialView.artifactFilters || { taskId: "all", memberId: "all", type: "all" });
   const [savedFilterBeforeJump, setSavedFilterBeforeJump] = import_react26.default.useState(null);
@@ -17155,6 +17786,22 @@ function ConcertoTeamView({ sessionId, openView }) {
       setHighlightTaskId((cur) => cur === taskId ? "" : cur);
     }, 2400);
   }, [sessionId, closeTaskInspector]);
+  const jumpToExecutionMap = import_react26.default.useCallback((object) => {
+    setAttentionOpen(false);
+    const taskId = object?.taskId || "";
+    if (taskId) {
+      setMapSelectedTaskId(taskId);
+      setDetailTab("overview");
+    }
+    if (activeTabRef.current !== "overview") {
+      setActiveTab("overview");
+      writeSessionViewState(sessionId, { activeTab: "overview" });
+    }
+    requestAnimationFrame(() => {
+      const map = typeof document !== "undefined" ? document.querySelector(".concerto-exec-map") : null;
+      map?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+  }, [sessionId]);
   const jumpToStageObject = import_react26.default.useCallback((refOrObj, origin = null) => {
     setAttentionOpen(false);
     if (!refOrObj || !refOrObj.id) {
@@ -17414,6 +18061,285 @@ function ConcertoTeamView({ sessionId, openView }) {
     const pendingTask = task.state === "pending";
     const canUnblock = task.state === "blocked" && !task.needsAdjudication && taskUnknownExecs.length === 0;
     const previousInspector = inspectorStack.at(-1);
+    const hasTerminal = Boolean(task.executionId || task.worktree || task.lastVerification || task.worktreeFallback);
+    const detailTabs = [
+      { id: "overview", label: "\u6982\u89C8\u4E0E\u9A8C\u6536", dot: false, badge: 0 },
+      { id: "terminal", label: "\u7EC8\u7AEF\u4E0E\u6587\u4EF6", dot: hasTerminal, badge: 0 },
+      { id: "review", label: "\u5BA1\u67E5\u4E0E\u52A8\u6001", dot: Boolean(task.review || task.reviewPolicy?.requiresReview), badge: taskEvents.length }
+    ];
+    const renderTaskEvents = () => taskEvents.length === 0 ? h("div", { className: "concerto-quiet" }, "\u6682\u65E0\u4EFB\u52A1\u6D3B\u52A8\u4E8B\u4EF6\u3002") : h(
+      "ul",
+      { className: "concerto-task-event-list" },
+      taskEvents.slice(-8).reverse().map((ev) => {
+        let extra = ev.payload?.note ? " \xB7 " + ev.payload.note : "";
+        if (ev.type === "approval.requested") {
+          const seqTxt = ev.payload?.sequenceIndex ? `\u7B2C ${ev.payload.sequenceIndex} \u6B21` : "";
+          const rawDiff = ev.payload?.diffFromPrevious;
+          const diffJoined = Array.isArray(rawDiff) ? rawDiff.join(" \xB7 ") : rawDiff ? String(rawDiff) : "";
+          const diffTxt = diffJoined ? `\uFF08${diffJoined}\uFF09` : "";
+          const cmdTxt = ev.payload?.payload?.command || ev.payload?.command ? `: ${String(ev.payload?.payload?.command || ev.payload?.command).slice(0, 48)}` : "";
+          extra = [seqTxt, diffTxt, cmdTxt].filter(Boolean).join(" ");
+          if (extra) extra = " \xB7 " + extra;
+        } else if (ev.type === "execution.dispatched" && ev.payload?.dispatchedBy?.kind) {
+          extra = ` \xB7 \u6765\u6E90\uFF1A${ev.payload.dispatchedBy.kind}${ev.payload.memberId ? " \u2192 " + ev.payload.memberId : ""}`;
+        }
+        return h(
+          "li",
+          { key: ev.eventId, className: "concerto-task-event-item" },
+          h("span", { className: "concerto-num" }, new Date(ev.recordedAt).toLocaleTimeString()),
+          " \xB7 ",
+          h("span", { className: "concerto-pulse-lbl" }, EVENT_LABEL[ev.type] || ev.type),
+          extra
+        );
+      })
+    );
+    const renderOverviewPanel = () => h(
+      "div",
+      {
+        className: "concerto-task-inspector-body concerto-task-detail-panel",
+        "data-concerto-task-detail-panel": "overview"
+      },
+      task.dispatchBudget && h(
+        "div",
+        { className: "concerto-quiet concerto-task-budget" },
+        `\u6267\u884C ${task.dispatchBudget.attempts} / ${dispatchLimits.maxAttempts ?? "\u4E0D\u9650"} \xB7 \u8FD4\u5DE5 ${task.dispatchBudget.reworks} / ${dispatchLimits.maxReworks ?? "\u4E0D\u9650"}`,
+        task.dispatchBudget.blockedReason && info.roleKind === "commander" && h("button", {
+          type: "button",
+          className: "concerto-link",
+          disabled: !canAct,
+          onClick: openRunLimits
+        }, "\u8C03\u6574\u672C\u6B21\u8FD0\u884C\u7684\u4E0A\u9650")
+      ),
+      h(
+        "div",
+        { className: "concerto-acc-box" },
+        task.objective && h("p", { className: "concerto-task-objective" }, h("strong", null, "\u76EE\u6807\u4E0E\u8FB9\u754C\uFF1A"), task.objective),
+        Array.isArray(task.dependsOn) && task.dependsOn.length > 0 && h(
+          "div",
+          { className: "concerto-task-meta-line" },
+          h("strong", null, "\u524D\u7F6E\u4F9D\u8D56\uFF1A"),
+          task.dependsOn.map((dep) => h("button", {
+            key: dep,
+            type: "button",
+            className: "concerto-chip concerto-id",
+            onClick: () => jumpToTask(dep)
+          }, dep))
+        ),
+        task.writeScope && h(
+          "div",
+          { className: "concerto-task-meta-line" },
+          h("strong", null, "\u5199\u5165\u8303\u56F4\uFF1A"),
+          h("code", null, task.writeScope)
+        ),
+        Array.isArray(task.acceptance) && task.acceptance.length > 0 && h(
+          "div",
+          null,
+          h("strong", { className: "concerto-group-label" }, "\u9A8C\u6536\u6807\u51C6"),
+          h("ul", { className: "concerto-task-acceptance" }, task.acceptance.map((acc, i) => h("li", { key: i }, acc)))
+        ),
+        taskReqViews.length > 0 && h(
+          "div",
+          { style: { marginTop: 8 } },
+          h("div", { className: "concerto-group-label", style: { marginBottom: 4 } }, "\u5FC5\u9700\u89C6\u56FE\u8981\u6C42"),
+          h(
+            "div",
+            { style: { display: "flex", flexWrap: "wrap", gap: 6 } },
+            taskReqViews.map((rv) => h("span", {
+              key: `${rv.type}:${rv.id}`,
+              className: "concerto-req-view-pill",
+              "data-missing": rv.missing && rv.requiredForAcceptance ? "true" : void 0,
+              "data-suggested": rv.missing && !rv.requiredForAcceptance ? "true" : void 0
+            }, `${rv.type}:${rv.id} \xB7 ${rv.missing ? rv.requiredForAcceptance ? "\u9A8C\u6536\u5FC5\u9700\xB7\u7F3A\u5931" : "\u5EFA\u8BAE\xB7\u672A\u63D0\u4EA4" : "\u5DF2\u5C31\u7EEA"}`))
+          )
+        ),
+        task.blockedReason && h(
+          "div",
+          {
+            role: "status",
+            className: "concerto-task-blocked-line",
+            "data-concerto-task-blocked-reason": "true"
+          },
+          h("span", null, "\u963B\u585E\u539F\u56E0\uFF1A" + task.blockedReason),
+          (taskUnknownExecs.length > 0 || canUnblock) && h("button", {
+            type: "button",
+            className: "concerto-btn concerto-btn--ghost",
+            onClick: (event) => {
+              event.currentTarget.closest(".concerto-task-module")?.querySelector(".concerto-inspector-actions")?.scrollIntoView({ behavior: "smooth", block: "nearest" });
+            }
+          }, "\u2191 \u524D\u5F80\u4E0A\u65B9\u88C1\u51B3 / \u89E3\u9664\u963B\u585E")
+        )
+      ),
+      h(SharedAcceptanceChecklist, {
+        key: task.taskId,
+        task,
+        taskObjects,
+        canWrite: info.roleKind === "commander",
+        disabled: !canAct,
+        onSave: (input, onError) => command("/view-objects/acceptance-checklist", input, onError),
+        onOpenVersion: openArtifactVersion
+      }),
+      task.result && h(
+        "div",
+        { className: "concerto-task-result" },
+        h("strong", { className: "concerto-group-label" }, "\u7ED3\u679C\u6458\u8981"),
+        h(
+          "div",
+          { style: { marginTop: 4 } },
+          h(ReferenceText, {
+            text: task.result.summary,
+            viewObjects,
+            tasks,
+            pinnedRefs: publicView.pinnedRefs,
+            context: { taskId: task.taskId, authorId: task.memberId },
+            sessionId,
+            onJumpTask: jumpToTask,
+            onOpenMember: (mid) => openMemberDrawer(mid, "messages"),
+            onJumpObject: jumpToStageObject,
+            onViewAllArtifacts: () => changeTab("artifacts"),
+            isLight
+          })
+        )
+      ),
+      taskObjects.length > 0 && h(
+        "div",
+        { className: "concerto-task-artifacts", "data-concerto-related-artifacts": "true" },
+        h("div", { className: "concerto-group-label", style: { marginBottom: 6 } }, "\u5173\u8054\u4EA7\u7269\uFF08\u70B9\u51FB\u524D\u5F80\u6210\u679C\u9875\u7B7E\u67E5\u770B\u5F53\u524D\u7248\u672C\uFF09"),
+        h(
+          "div",
+          { style: { display: "flex", flexWrap: "wrap", gap: 6 } },
+          taskObjects.map((obj) => {
+            const roleTag = obj.layer === "review" || obj.roleKind === "reviewer" ? "\u5BA1\u67E5" : "\u4EFB\u52A1";
+            return h("button", {
+              key: "pill-" + obj.id,
+              type: "button",
+              className: "concerto-chip",
+              "data-concerto-object-id": obj.id,
+              "data-concerto-object-version": obj.version,
+              title: `${obj.type}:${obj.id} \xB7 \u4F5C\u8005 ${obj.authorId || "\u672A\u77E5"}`,
+              onClick: () => jumpToStageObject(obj)
+            }, `[${roleTag}] ${obj.title || obj.id} \xB7 ${obj.authorId || ""} `, h("span", { className: "concerto-id" }, `v${obj.version}`), " \u203A");
+          })
+        )
+      )
+    );
+    const renderTerminalPanel = () => h(
+      "div",
+      {
+        className: "concerto-task-inspector-body concerto-task-detail-panel",
+        "data-concerto-task-detail-panel": "terminal"
+      },
+      task.worktree && h(WorktreeActionBar, {
+        sessionId,
+        taskId: task.taskId,
+        worktree: task.worktree,
+        disabled: !canAct
+      }),
+      !task.worktree && task.worktreeFallback && h(
+        "div",
+        { className: "concerto-quiet" },
+        h("strong", null, "\u5DE5\u4F5C\u533A\u6A21\u5F0F\uFF1A"),
+        `\u5171\u4EAB\u76EE\u5F55\u987A\u5E8F\u6267\u884C\uFF08\u672A\u542F\u7528 Git Worktree \u57FA\u7EBF \xB7 ${task.worktreeFallback.reason}\uFF09`
+      ),
+      task.executionId && h(LiveExecutionTerminal, {
+        sessionId,
+        taskId: task.taskId,
+        executionId: task.executionId,
+        isRunning: ["running", "waiting_input", "waiting_approval"].includes(task.viewState || task.state)
+      }),
+      task.lastVerification && h(
+        "div",
+        {
+          className: "concerto-acc-box",
+          "data-concerto-verification-gate": task.lastVerification.ok ? "passed" : "failed",
+          style: {
+            marginBottom: 6,
+            padding: "6px 8px",
+            fontSize: "var(--cc-fs-caption)",
+            borderColor: task.lastVerification.ok ? "var(--cc-state-done)" : "var(--cc-state-blocked)"
+          }
+        },
+        h(
+          "div",
+          { style: { fontWeight: "var(--cc-fw-strong)", color: task.lastVerification.ok ? "var(--cc-state-done)" : "var(--cc-state-blocked)" } },
+          task.lastVerification.ok ? `\u2705 \u81EA\u52A8\u9A8C\u8BC1\u95E8\u7981\u901A\u8FC7\uFF08exit 0 \xB7 ${task.lastVerification.durationMs ?? 0}ms\uFF09` : `\u274C \u81EA\u52A8\u9A8C\u8BC1\u95E8\u7981\u672A\u901A\u8FC7\uFF08exit ${task.lastVerification.exitCode ?? "?"} \xB7 ${task.lastVerification.durationMs ?? 0}ms\uFF09`
+        ),
+        h(
+          "div",
+          { style: { color: "var(--cc-text-secondary)", marginTop: 2 } },
+          "\u547D\u4EE4\uFF1A",
+          h("code", null, task.lastVerification.command)
+        ),
+        task.lastVerification.output && h(
+          "details",
+          { style: { marginTop: 4 } },
+          h("summary", { style: { cursor: "pointer", color: "var(--cc-text-muted)" } }, "\u67E5\u770B\u9A8C\u8BC1\u65E5\u5FD7\u8F93\u51FA"),
+          h(
+            "pre",
+            { style: { margin: "4px 0 0", padding: 6, maxHeight: 180, overflow: "auto", whiteSpace: "pre-wrap", wordBreak: "break-word", background: "var(--cc-card-nested-bg)", borderRadius: "var(--cc-radius-ctrl)" } },
+            task.lastVerification.output
+          )
+        )
+      ),
+      !hasTerminal && h("div", { className: "concerto-empty-guide" }, "\u5C1A\u672A\u4EA7\u751F\u7EC8\u7AEF\u6216 Worktree \u8BB0\u5F55\uFF1A\u4EFB\u52A1\u6D3E\u53D1\u540E\u4F1A\u5728\u8FD9\u91CC\u51FA\u73B0\u5B9E\u65F6\u7EC8\u7AEF\u4E0E\u9A8C\u8BC1\u95E8\u7981\u3002")
+    );
+    const renderReviewPanel = () => h(
+      "div",
+      {
+        className: "concerto-task-inspector-body concerto-task-detail-panel",
+        "data-concerto-task-detail-panel": "review"
+      },
+      task.review && h(
+        "div",
+        { className: "concerto-task-review-verdict" },
+        h(
+          "p",
+          null,
+          h("strong", null, "\u5BA1\u67E5\u7ED3\u8BBA\uFF1A"),
+          label(task.review.verdict),
+          task.review.reviewId ? ` (${task.review.reviewId})` : "",
+          task.review.actor?.id ? ` \xB7 \u5BA1\u67E5\u8005 ${task.review.actor.id}` : "",
+          task.review.reason ? " \xB7 " + task.review.reason : ""
+        ),
+        Array.isArray(task.review.pinnedObjectVersions) && task.review.pinnedObjectVersions.length > 0 && h(
+          "div",
+          { style: { display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6, alignItems: "center" } },
+          h("span", { className: "concerto-group-label" }, "\u56FA\u5B9A\u8BC1\u636E\u7248\u672C\uFF1A"),
+          task.review.pinnedObjectVersions.map((pv) => h("button", {
+            key: `pin-${pv.id}-v${pv.version}`,
+            type: "button",
+            className: "concerto-chip",
+            "data-concerto-pinned-evidence": `${pv.id}@v${pv.version}`,
+            title: `\u67E5\u770B\u5BA1\u67E5\u65F6\u523B\u56FA\u5B9A\u7684 ${pv.type}:${pv.id} v${pv.version}`,
+            onClick: () => openArtifactVersion(pv.id, pv.version, `${pv.type}:${pv.id}@v${pv.version}`)
+          }, `${pv.title || pv.id} `, h("span", { className: "concerto-id" }, `v${pv.version} (\u56FA\u5B9A)`), h(UiIcon, { name: "expand" })))
+        )
+      ),
+      h(TaskReviewFeedback, {
+        key: `${task.taskId}:${task.result?.resultId ?? task.executionId ?? ""}`,
+        task,
+        taskObjects,
+        executions,
+        canWrite: info.roleKind === "commander",
+        disabled: !canAct,
+        onSave: (input, onError) => command("/tasks/review-feedback", input, onError),
+        onOpenVersion: openArtifactVersion
+      }),
+      h(
+        "div",
+        { className: "concerto-acc-box concerto-task-events" },
+        h(
+          "div",
+          { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 } },
+          h("strong", { style: { fontSize: "var(--cc-fs-meta)" } }, "\u6700\u8FD1\u6D3B\u52A8 \xB7 " + taskEvents.length),
+          task.memberId && h("button", {
+            type: "button",
+            className: "concerto-link",
+            onClick: () => openMemberDrawer(task.memberId, "messages")
+          }, "\u67E5\u770B " + task.memberId + " \u8BE6\u60C5 \u203A")
+        ),
+        renderTaskEvents()
+      )
+    );
     return h(
       "article",
       {
@@ -17424,6 +18350,7 @@ function ConcertoTeamView({ sessionId, openView }) {
         },
         className: "concerto-task-module" + (highlightTaskId === task.taskId ? " concerto-task-highlight" : ""),
         "data-concerto-task-id": task.taskId,
+        "data-concerto-task-detail-tab": detailTab,
         tabIndex: -1
       },
       h(
@@ -17599,263 +18526,31 @@ function ConcertoTeamView({ sessionId, openView }) {
       ),
       h(
         "div",
-        { className: "concerto-task-inspector-body", style: { marginTop: 10, paddingTop: 10, borderTop: "1px solid var(--cc-border-subtle)" } },
-        task.dispatchBudget && h(
-          "div",
-          { style: { ...styles.muted, marginBottom: 8 } },
-          `\u6267\u884C ${task.dispatchBudget.attempts} / ${dispatchLimits.maxAttempts ?? "\u4E0D\u9650"} \xB7 \u8FD4\u5DE5 ${task.dispatchBudget.reworks} / ${dispatchLimits.maxReworks ?? "\u4E0D\u9650"}`,
-          task.dispatchBudget.blockedReason && info.roleKind === "commander" && h("button", {
+        {
+          className: "concerto-task-detail-tabs",
+          role: "tablist",
+          "aria-label": "\u4EFB\u52A1\u8BE6\u60C5\u5206\u533A",
+          "data-concerto-task-detail-tabs": "true"
+        },
+        detailTabs.map((tab) => h(
+          "button",
+          {
+            key: tab.id,
             type: "button",
-            className: "concerto-link",
-            disabled: !canAct,
-            onClick: openRunLimits
-          }, "\u8C03\u6574\u672C\u6B21\u8FD0\u884C\u7684\u4E0A\u9650")
-        ),
-        h(
-          "div",
-          { className: "concerto-acc-cols" },
-          h(
-            "div",
-            { className: "concerto-acc-box" },
-            task.objective && h("p", { style: { marginTop: 0, fontSize: "var(--cc-fs-meta)" } }, h("strong", null, "\u76EE\u6807\u4E0E\u8FB9\u754C\uFF1A"), task.objective),
-            Array.isArray(task.dependsOn) && task.dependsOn.length > 0 && h(
-              "div",
-              { style: { fontSize: "var(--cc-fs-caption)", marginBottom: 6 } },
-              h("strong", null, "\u524D\u7F6E\u4F9D\u8D56\uFF1A"),
-              h("span", { className: "concerto-id" }, task.dependsOn.join("\u3001"))
-            ),
-            task.writeScope && h(
-              "div",
-              { style: { fontSize: "var(--cc-fs-caption)", marginBottom: 6, overflowWrap: "anywhere" } },
-              h("strong", null, "\u5199\u5165\u8303\u56F4\uFF1A"),
-              h("code", null, task.writeScope)
-            ),
-            task.worktree && h(WorktreeActionBar, {
-              sessionId,
-              taskId: task.taskId,
-              worktree: task.worktree,
-              disabled: !canAct
-            }),
-            task.executionId && h(LiveExecutionTerminal, {
-              sessionId,
-              taskId: task.taskId,
-              executionId: task.executionId,
-              isRunning: ["running", "waiting_input", "waiting_approval"].includes(task.viewState || task.state)
-            }),
-            task.lastVerification && h(
-              "div",
-              {
-                className: "concerto-acc-box",
-                "data-concerto-verification-gate": task.lastVerification.ok ? "passed" : "failed",
-                style: {
-                  marginBottom: 6,
-                  padding: "6px 8px",
-                  fontSize: "var(--cc-fs-caption)",
-                  borderColor: task.lastVerification.ok ? "var(--cc-state-done)" : "var(--cc-state-blocked)"
-                }
-              },
-              h(
-                "div",
-                { style: { fontWeight: "var(--cc-fw-strong)", color: task.lastVerification.ok ? "var(--cc-state-done)" : "var(--cc-state-blocked)" } },
-                task.lastVerification.ok ? `\u2705 \u81EA\u52A8\u9A8C\u8BC1\u95E8\u7981\u901A\u8FC7\uFF08exit 0 \xB7 ${task.lastVerification.durationMs ?? 0}ms\uFF09` : `\u274C \u81EA\u52A8\u9A8C\u8BC1\u95E8\u7981\u672A\u901A\u8FC7\uFF08exit ${task.lastVerification.exitCode ?? "?"} \xB7 ${task.lastVerification.durationMs ?? 0}ms\uFF09`
-              ),
-              h(
-                "div",
-                { style: { color: "var(--cc-text-secondary)", marginTop: 2 } },
-                "\u547D\u4EE4\uFF1A",
-                h("code", null, task.lastVerification.command)
-              ),
-              task.lastVerification.output && h(
-                "details",
-                { style: { marginTop: 4 } },
-                h("summary", { style: { cursor: "pointer", color: "var(--cc-text-muted)" } }, "\u67E5\u770B\u9A8C\u8BC1\u65E5\u5FD7\u8F93\u51FA"),
-                h(
-                  "pre",
-                  { style: { margin: "4px 0 0", padding: 6, maxHeight: 180, overflow: "auto", whiteSpace: "pre-wrap", wordBreak: "break-word", background: "var(--cc-card-nested-bg)", borderRadius: "var(--cc-radius-ctrl)" } },
-                  task.lastVerification.output
-                )
-              )
-            ),
-            !task.worktree && task.worktreeFallback && h(
-              "div",
-              { style: { fontSize: "var(--cc-fs-caption)", marginBottom: 6, overflowWrap: "anywhere", color: "var(--cc-text-muted)" } },
-              h("strong", null, "\u5DE5\u4F5C\u533A\u6A21\u5F0F\uFF1A"),
-              `\u5171\u4EAB\u76EE\u5F55\u987A\u5E8F\u6267\u884C\uFF08\u672A\u542F\u7528 Git Worktree \u57FA\u7EBF \xB7 ${task.worktreeFallback.reason}\uFF09`
-            ),
-            Array.isArray(task.acceptance) && task.acceptance.length > 0 && h(
-              "div",
-              null,
-              h("strong", { style: { fontSize: "var(--cc-fs-meta)" } }, "\u9A8C\u6536\u6807\u51C6\uFF1A"),
-              h(
-                "ul",
-                { style: { margin: "4px 0", paddingLeft: 18, fontSize: "var(--cc-fs-meta)" } },
-                task.acceptance.map((acc, i) => h("li", { key: i }, acc))
-              )
-            ),
-            taskReqViews.length > 0 && h(
-              "div",
-              { style: { marginTop: 8 } },
-              h("div", { className: "concerto-group-label", style: { marginBottom: 4 } }, "\u5FC5\u9700\u89C6\u56FE\u8981\u6C42"),
-              h(
-                "div",
-                { style: { display: "flex", flexWrap: "wrap", gap: 6 } },
-                taskReqViews.map((rv) => h("span", {
-                  key: `${rv.type}:${rv.id}`,
-                  className: "concerto-req-view-pill",
-                  "data-missing": rv.missing && rv.requiredForAcceptance ? "true" : void 0,
-                  "data-suggested": rv.missing && !rv.requiredForAcceptance ? "true" : void 0
-                }, `${rv.type}:${rv.id} \xB7 ${rv.missing ? rv.requiredForAcceptance ? "\u9A8C\u6536\u5FC5\u9700\xB7\u7F3A\u5931" : "\u5EFA\u8BAE\xB7\u672A\u63D0\u4EA4" : "\u5DF2\u5C31\u7EEA"}`))
-              )
-            )
-          ),
-          h(
-            "div",
-            { className: "concerto-acc-box" },
-            h(
-              "div",
-              { style: { display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 6 } },
-              h("strong", { style: { fontSize: "var(--cc-fs-meta)" } }, "\u6700\u8FD1\u6D3B\u52A8 \xB7 " + taskEvents.length),
-              task.memberId && h("button", {
-                type: "button",
-                className: "concerto-link",
-                onClick: () => openMemberDrawer(task.memberId, "messages")
-              }, "\u67E5\u770B " + task.memberId + " \u8BE6\u60C5 \u203A")
-            ),
-            taskEvents.length === 0 ? h("div", { style: { fontSize: "var(--cc-fs-caption)", color: "var(--cc-text-muted)" } }, "\u6682\u65E0\u4EFB\u52A1\u6D3B\u52A8\u4E8B\u4EF6\u3002") : h(
-              "ul",
-              { style: { margin: 0, paddingLeft: 16, fontSize: "var(--cc-fs-caption)" } },
-              taskEvents.slice(-5).reverse().map((ev) => {
-                let extra = ev.payload?.note ? " \xB7 " + ev.payload.note : "";
-                if (ev.type === "approval.requested") {
-                  const seqTxt = ev.payload?.sequenceIndex ? `\u7B2C ${ev.payload.sequenceIndex} \u6B21` : "";
-                  const rawDiff = ev.payload?.diffFromPrevious;
-                  const diffJoined = Array.isArray(rawDiff) ? rawDiff.join(" \xB7 ") : rawDiff ? String(rawDiff) : "";
-                  const diffTxt = diffJoined ? `\uFF08${diffJoined}\uFF09` : "";
-                  const cmdTxt = ev.payload?.payload?.command || ev.payload?.command ? `: ${String(ev.payload?.payload?.command || ev.payload?.command).slice(0, 48)}` : "";
-                  extra = [seqTxt, diffTxt, cmdTxt].filter(Boolean).join(" ");
-                  if (extra) extra = " \xB7 " + extra;
-                } else if (ev.type === "execution.dispatched" && ev.payload?.dispatchedBy?.kind) {
-                  extra = ` \xB7 \u6765\u6E90\uFF1A${ev.payload.dispatchedBy.kind}${ev.payload.memberId ? " \u2192 " + ev.payload.memberId : ""}`;
-                }
-                return h(
-                  "li",
-                  { key: ev.eventId, style: { marginTop: 4 } },
-                  new Date(ev.recordedAt).toLocaleTimeString() + " \xB7 " + (EVENT_LABEL[ev.type] || ev.type) + extra
-                );
-              })
-            )
-          )
-        ),
-        task.blockedReason && h("p", { role: "status", style: { color: "var(--cc-state-blocked)", marginTop: 8 } }, "\u963B\u585E\u539F\u56E0\uFF1A" + task.blockedReason),
-        task.result && h(
-          "div",
-          { style: { marginTop: 10 } },
-          h("strong", { style: { fontSize: "var(--cc-fs-meta)" } }, "\u7ED3\u679C\u6458\u8981\uFF1A"),
-          h(
-            "div",
-            { style: { marginTop: 4 } },
-            h(ReferenceText, {
-              text: task.result.summary,
-              viewObjects,
-              tasks,
-              pinnedRefs: publicView.pinnedRefs,
-              context: { taskId: task.taskId, authorId: task.memberId },
-              sessionId,
-              onJumpTask: jumpToTask,
-              onOpenMember: (mid) => openMemberDrawer(mid, "messages"),
-              onJumpObject: jumpToStageObject,
-              onViewAllArtifacts: () => changeTab("artifacts"),
-              isLight
-            })
-          ),
-          Array.isArray(task.result.artifactRefs) && (() => {
-            const fileRefs = task.result.artifactRefs.filter((r) => typeof r === "string" && r.trim() && !/^(table|checklist|mindmap|diagram|board|html):|^event-|^view-/i.test(r.trim()));
-            if (fileRefs.length === 0) return null;
-            return h(
-              "div",
-              { style: { display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6, alignItems: "center" } },
-              h("span", { className: "concerto-group-label" }, "\u4EA4\u4ED8\u6587\u4EF6\u9884\u89C8\uFF1A"),
-              fileRefs.map((ref) => h("button", {
-                key: ref,
-                type: "button",
-                className: "concerto-chip",
-                "data-concerto-file-preview": ref,
-                onClick: () => openFilePreview(ref, task.taskId)
-              }, `\u{1F4C4} ${ref}`))
-            );
-          })()
-        ),
-        task.review && h(
-          "div",
-          { style: { marginTop: 6, fontSize: "var(--cc-fs-meta)" } },
-          h(
-            "p",
-            { style: { margin: 0 } },
-            h("strong", null, "\u5BA1\u67E5\u7ED3\u8BBA\uFF1A"),
-            label(task.review.verdict),
-            task.review.reviewId ? ` (${task.review.reviewId})` : "",
-            task.review.actor?.id ? ` \xB7 \u5BA1\u67E5\u8005 ${task.review.actor.id}` : "",
-            task.review.reason ? " \xB7 " + task.review.reason : ""
-          ),
-          Array.isArray(task.review.pinnedObjectVersions) && task.review.pinnedObjectVersions.length > 0 && h(
-            "div",
-            { style: { display: "flex", flexWrap: "wrap", gap: 6, marginTop: 6, alignItems: "center" } },
-            h("span", { className: "concerto-group-label" }, "\u56FA\u5B9A\u8BC1\u636E\u7248\u672C\uFF1A"),
-            task.review.pinnedObjectVersions.map((pv) => h("button", {
-              key: `pin-${pv.id}-v${pv.version}`,
-              type: "button",
-              className: "concerto-chip",
-              "data-concerto-pinned-evidence": `${pv.id}@v${pv.version}`,
-              title: `\u67E5\u770B\u5BA1\u67E5\u65F6\u523B\u56FA\u5B9A\u7684 ${pv.type}:${pv.id} v${pv.version}`,
-              onClick: () => openArtifactVersion(pv.id, pv.version, `${pv.type}:${pv.id}@v${pv.version}`)
-            }, `${pv.title || pv.id} `, h("span", { className: "concerto-id" }, `v${pv.version} (\u56FA\u5B9A)`), h(UiIcon, { name: "expand" })))
-          )
-        ),
-        h(SharedAcceptanceChecklist, {
-          key: task.taskId,
-          task,
-          taskObjects,
-          canWrite: info.roleKind === "commander",
-          disabled: !canAct,
-          onSave: (input, onError) => command("/view-objects/acceptance-checklist", input, onError),
-          onOpenVersion: openArtifactVersion
-        }),
-        h(TaskReviewFeedback, {
-          key: `${task.taskId}:${task.result?.resultId ?? task.executionId ?? ""}`,
-          task,
-          taskObjects,
-          executions,
-          canWrite: info.roleKind === "commander",
-          disabled: !canAct,
-          onSave: (input, onError) => command("/tasks/review-feedback", input, onError),
-          onOpenVersion: openArtifactVersion
-        }),
-        taskObjects.length > 0 && h(
-          "div",
-          { style: { marginTop: 10 } },
-          h(
-            "div",
-            { className: "concerto-group-label", style: { marginBottom: 6 } },
-            "\u5173\u8054\u4EA7\u7269\uFF08\u70B9\u51FB\u524D\u5F80\u6210\u679C\u9875\u7B7E\u67E5\u770B\u5F53\u524D\u7248\u672C\uFF09"
-          ),
-          h(
-            "div",
-            { style: { display: "flex", flexWrap: "wrap", gap: 6 } },
-            taskObjects.map((obj) => {
-              const roleTag = obj.layer === "review" || obj.roleKind === "reviewer" ? "\u5BA1\u67E5" : "\u4EFB\u52A1";
-              return h("button", {
-                key: "pill-" + obj.id,
-                type: "button",
-                className: "concerto-chip",
-                "data-concerto-object-id": obj.id,
-                "data-concerto-object-version": obj.version,
-                title: `${obj.type}:${obj.id} \xB7 \u4F5C\u8005 ${obj.authorId || "\u672A\u77E5"}`,
-                onClick: () => jumpToStageObject(obj)
-              }, `[${roleTag}] ${obj.title || obj.id} \xB7 ${obj.authorId || ""} `, h("span", { className: "concerto-id" }, `v${obj.version}`), " \u203A");
-            })
-          )
-        )
-      )
+            role: "tab",
+            className: "concerto-task-detail-tab",
+            "aria-selected": detailTab === tab.id,
+            "data-concerto-task-detail-tab": tab.id,
+            onClick: () => setDetailTab(tab.id)
+          },
+          tab.label,
+          tab.dot && h("span", { className: "concerto-task-detail-dot", "aria-hidden": "true" }),
+          tab.badge > 0 && h("span", { className: "concerto-tag concerto-num concerto-task-detail-count" }, tab.badge)
+        ))
+      ),
+      detailTab === "overview" && renderOverviewPanel(),
+      detailTab === "terminal" && renderTerminalPanel(),
+      detailTab === "review" && renderReviewPanel()
     );
   }
   function renderHeroStatus() {
@@ -18061,6 +18756,7 @@ function ConcertoTeamView({ sessionId, openView }) {
       }, h(StructuredObjectCard, {
         ...item.cardProps,
         sizeHint: sizes[idx],
+        onJumpMap: jumpToExecutionMap,
         pinBusy: Boolean(pinningRef),
         isApprovedPlan: Boolean(planGate?.planRef?.id && item.cardProps.object?.id === planGate.planRef.id && planGate.status === "approved"),
         goalCompleted: snapshot.goalCompletion?.state === "completed"
@@ -18219,6 +18915,7 @@ function ConcertoTeamView({ sessionId, openView }) {
           snapshot,
           tasks,
           pending,
+          compact: true,
           capByMemberId,
           selectedMemberId: drawerState.memberId,
           deriveMemberActivity,
@@ -18244,7 +18941,13 @@ function ConcertoTeamView({ sessionId, openView }) {
             selectedTaskId: mapSelectedTaskId,
             inspectorWide,
             canAct,
+            viewObjects,
             onSelectTask: (taskId) => setMapSelectedTaskId((prev) => prev === taskId ? "" : taskId),
+            onOpenDetail: (taskId) => {
+              setMapSelectedTaskId(taskId);
+              setDetailTab("overview");
+            },
+            onOpenArtifact: (object) => jumpToStageObject(object),
             onQuickAskTask: (task) => openTaskQuickAsk(task, { sourceLabel: "\u6267\u884C\u5730\u56FE", activeExecution: task.activeExecution }),
             onQuickAskGlobal: () => openQuickAsk({}),
             onApprove: (reqItem, decision) => command("/requests/respond", { requestId: reqItem.requestId, answer: { decision } }),
@@ -18268,7 +18971,14 @@ function ConcertoTeamView({ sessionId, openView }) {
           }, renderTaskDetailModule(mapSelectedTask, true))
         );
       })(),
-      h(LivePulseFeed, { events: snapshot.events ?? snapshot.recentEvents ?? [], onJumpTask: (tid) => jumpToTask(tid) }),
+      h(LivePulseFeed, {
+        events: snapshot.events ?? snapshot.recentEvents ?? [],
+        onJumpTask: (tid) => jumpToTask(tid),
+        onFocusMapTask: (tid) => {
+          setMapSelectedTaskId(tid);
+          setDetailTab("overview");
+        }
+      }),
       (() => {
         const wtTasks = tasks.filter((t) => t.worktree?.path);
         if (wtTasks.length < 2 && !(snapshot?.goalCompletion && wtTasks.length >= 1)) return null;
@@ -18363,21 +19073,30 @@ ${String(mergeRes.verification?.output || "").slice(-1e3)}
           )
         ),
         briefing.extraText && h(
-          "div",
-          { style: { marginTop: "var(--cc-space-2)" } },
-          h(ReferenceText, {
-            text: briefing.extraText,
-            viewObjects,
-            tasks,
-            pinnedRefs: publicView.pinnedRefs,
-            skipPinnedIds: overviewShownKeys,
-            sessionId,
-            onJumpTask: jumpToTask,
-            onOpenMember: (mid) => openMemberDrawer(mid, "messages"),
-            onJumpObject: jumpToStageObject,
-            onViewAllArtifacts: () => changeTab("artifacts"),
-            isLight
-          })
+          "details",
+          {
+            className: "concerto-briefing-extra",
+            "data-concerto-briefing-extra": "true",
+            open: briefing.extraText.length <= 280 && /\b(?:table|checklist|mindmap|diagram|board|html):[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}/.test(briefing.extraText) ? true : void 0
+          },
+          h("summary", null, "\u5C55\u5F00\u8BE6\u7EC6\u7B80\u62A5"),
+          h(
+            "div",
+            { className: "concerto-briefing-extra-body" },
+            h(ReferenceText, {
+              text: briefing.extraText,
+              viewObjects,
+              tasks,
+              pinnedRefs: publicView.pinnedRefs,
+              skipPinnedIds: overviewShownKeys,
+              sessionId,
+              onJumpTask: jumpToTask,
+              onOpenMember: (mid) => openMemberDrawer(mid, "messages"),
+              onJumpObject: jumpToStageObject,
+              onViewAllArtifacts: () => changeTab("artifacts"),
+              isLight
+            })
+          )
         )
       ),
       stats.total > 0 && h(
@@ -18422,15 +19141,14 @@ ${String(mergeRes.verification?.output || "").slice(-1e3)}
               h(
                 "span",
                 { className: "concerto-key-task-main" },
-                tk.memberId ? h(MemberGlyph, { member: members.find((m) => m.id === tk.memberId) || { id: tk.memberId, roleKind: "worker" }, state: tk.viewState || tk.state, size: 22 }) : h("span", { className: "concerto-empty-avatar", "aria-hidden": "true" }),
-                h("strong", null, tk.title),
-                h("span", { className: "concerto-key-task-member" }, tk.memberId || "\u5F85\u5206\u914D")
+                tk.memberId ? h(MemberGlyph, { member: members.find((m) => m.id === tk.memberId) || { id: tk.memberId, roleKind: "worker" }, state: tk.viewState || tk.state, size: 18 }) : h("span", { className: "concerto-empty-avatar", "aria-hidden": "true" }),
+                h("strong", null, tk.title)
               ),
               h(
                 "span",
                 { className: "concerto-key-task-side" },
-                h(StateChip, { status: tk.viewState || tk.state, text: meta.label }),
                 h("span", { className: "concerto-id" }, tk.taskId),
+                h(StateChip, { status: tk.viewState || tk.state, text: meta.label }),
                 h("button", {
                   type: "button",
                   className: "concerto-btn concerto-btn--ghost concerto-quick-ask-mini",
@@ -18932,7 +19650,8 @@ ${String(mergeRes.verification?.output || "").slice(-1e3)}
             highlighted: highlightObjectId === obj.id,
             userPinned: isUserPinned,
             onTogglePin: handleTogglePin,
-            badgeLabel: isUserPinned ? "\u7528\u6237\u7F6E\u9876" : isCmdPinned ? "\u6307\u6325\u8005\u63A8\u8350" : ""
+            badgeLabel: isUserPinned ? "\u7528\u6237\u7F6E\u9876" : isCmdPinned ? "\u6307\u6325\u8005\u63A8\u8350" : "",
+            onJumpMap: jumpToExecutionMap
           }
         };
       }), "art")

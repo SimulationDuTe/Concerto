@@ -1,8 +1,9 @@
 import React from 'react'
 import { createPortal } from 'react-dom'
-import { h, label, request, styles, useHostTheme } from '../api.js'
+import { h, label, request, styles, useHostTheme, STATE_META } from '../api.js'
 import { DEFAULT_RENDERER, ALLOWED_RENDERERS } from '../../../lib/domain/view_objects.mjs'
 import { mindmapToDiagramData, normalizeMindmapTree, parseMarkdownToMindmap, defaultPreviewCollapsedIdsWithinBudget } from '../../../lib/domain/view_layout.mjs'
+import { parseStructuredChecklistItem, projectPlanStages } from '../../../lib/domain/structured_workspace.mjs'
 import { useTeamCss } from '../styles.js'
 import { useCanvasSession } from './renderers/useCanvasSession.js'
 import { useModalDialog } from './overlay.js'
@@ -110,6 +111,7 @@ export function StructuredObjectCard({
   badgeLabel = '',
   isApprovedPlan = false,
   goalCompleted = false,
+  onJumpMap = null,
 }) {
   const [modalOpen, setModalOpen] = React.useState(false)
   const [infoOpen, setInfoOpen] = React.useState(false)
@@ -119,6 +121,8 @@ export function StructuredObjectCard({
   const [pointSending, setPointSending] = React.useState(false)
   const [pointNotice, setPointNotice] = React.useState('')
   const [pointErr, setPointErr] = React.useState('')
+  const [checklistView, setChecklistView] = React.useState('list')
+  const [allDetailsOpen, setAllDetailsOpen] = React.useState(false)
 
   const handleSelectDiagramNode = sessionId
     ? (nodeInfo) => {
@@ -246,29 +250,143 @@ export function StructuredObjectCard({
     } else if (object.type === 'checklist') {
       const items = Array.isArray(object.data?.items) ? object.data.items : []
       const isLiveChecklist = object.semanticKind === 'live_execution'
-      content = h('ul', { className: 'concerto-checklist' }, items.map((item, idx) => {
-        const linkedTask = item.taskId ? tasks.find((t) => t.taskId === item.taskId) : null
-        const checked = (isLiveChecklist && linkedTask)
-          ? linkedTask.state === 'completed'
-          : item.checked === true
-        const subHint = isLiveChecklist && linkedTask
-          ? '只读实时任务状态：' + label(linkedTask.viewState) + '（' + linkedTask.taskId + '）'
-          : (object.semanticKind === 'snapshot' && item.taskId
-              ? '历史快照（关联 ' + item.taskId + '）'
-              : (item.taskId ? '关联任务 ' + item.taskId : ''))
-        return h('li', { key: item.id || idx },
+      const parsed = items.map((item, idx) => ({ item, idx, parsed: parseStructuredChecklistItem(item, tasks) }))
+      const stagesInfo = projectPlanStages(items, tasks)
+      const hasVerbose = parsed.some((entry) => entry.parsed.isVerboseDetail)
+      const isPlanCard = isApprovedPlan || String(object.title || '').includes('计划')
+      const stateLabelOf = (entry) => {
+        const linkedTask = entry.parsed.linkedTask
+        return linkedTask ? (STATE_META[linkedTask.viewState] || STATE_META[linkedTask.state] || STATE_META.pending).label : ''
+      }
+      const isChecked = (entry) => (isLiveChecklist && entry.parsed.linkedTask
+        ? entry.parsed.linkedTask.state === 'completed'
+        : entry.item.checked === true)
+      const renderDetail = (entry, key) => {
+        const detailText = entry.parsed.detailText
+        if (!detailText) return null
+        if (!entry.parsed.isVerboseDetail) return h('div', { key, className: 'concerto-checklist-note' }, detailText)
+        return h('details', {
+          key,
+          className: 'concerto-checklist-detail',
+          'data-concerto-checklist-detail': 'verbose',
+          open: allDetailsOpen || undefined,
+        },
+        h('summary', null, `契约与细则（${detailText.length} 字）`),
+        h('p', null, detailText))
+      }
+      const renderMetaChips = (entry) => {
+        const parsedItem = entry.parsed
+        const linkedTask = parsedItem.linkedTask
+        const statusLabel = stateLabelOf(entry)
+        return [
+          parsedItem.taskId && (onJumpTask
+            ? h('button', {
+              key: 'task',
+              type: 'button',
+              className: 'concerto-chip concerto-id',
+              title: `在任务里定位 ${parsedItem.taskId}`,
+              onClick: (event) => { event.preventDefault(); onJumpTask(parsedItem.taskId) },
+            }, parsedItem.taskId)
+            : h('span', { key: 'task', className: 'concerto-chip concerto-id' }, parsedItem.taskId)),
+          parsedItem.memberId && (onOpenMember
+            ? h('button', {
+              key: 'member',
+              type: 'button',
+              className: 'concerto-chip',
+              title: `查看成员 ${parsedItem.memberId}`,
+              onClick: (event) => { event.preventDefault(); onOpenMember(parsedItem.memberId) },
+            }, parsedItem.memberId)
+            : h('span', { key: 'member', className: 'concerto-chip' }, parsedItem.memberId)),
+          parsedItem.dependsOn.length > 0 && h('span', {
+            key: 'deps',
+            className: 'concerto-chip concerto-id',
+            title: `依赖 ${parsedItem.dependsOn.join('、')}`,
+          }, `依赖 ${parsedItem.dependsOn.join('、')}`),
+          linkedTask && statusLabel && h('span', {
+            key: 'live',
+            className: 'concerto-checklist-live',
+            'data-status': linkedTask.viewState || linkedTask.state,
+          }, h('span', { className: 'concerto-state-dot', 'data-status': linkedTask.viewState || linkedTask.state }), statusLabel),
+        ].filter(Boolean)
+      }
+      const renderListItem = (entry) => {
+        const checked = isChecked(entry)
+        const parsedItem = entry.parsed
+        return h('li', { key: entry.item.id || entry.idx, 'data-concerto-checklist-item': parsedItem.taskId || '' },
           h('span', {
             'aria-hidden': true,
             className: 'concerto-state-chip ' + (checked ? 'concerto-state-done' : 'concerto-state-idle'),
           }, h(UiIcon, { name: checked ? 'checkbox-checked' : 'checkbox' })),
-          h('div', { style: { flex: 1, minWidth: 0 } },
-            h('div', null, item.label),
+          h('div', { className: 'concerto-checklist-main' },
+            h('div', { className: 'concerto-checklist-line' },
+              h('span', { className: 'concerto-checklist-label', title: parsedItem.rawLabel }, parsedItem.cleanLabel),
+              renderMetaChips(entry)),
             h('span', { className: 'concerto-sr-only' }, checked ? '已完成' : '未完成'),
-            (subHint || item.note) && h('div', { style: { ...styles.muted, fontSize: 'var(--cc-fs-caption)' } },
-              subHint,
-              subHint && item.note ? ' · ' : '',
-              item.note || '')))
-      }))
+            (isLiveChecklist && parsedItem.linkedTask) && h('div', { className: 'concerto-checklist-subhint' },
+              '只读实时任务状态：' + label(parsedItem.linkedTask.viewState) + '（' + parsedItem.linkedTask.taskId + '）'),
+            (object.semanticKind === 'snapshot' && parsedItem.taskId) && h('div', { className: 'concerto-checklist-subhint' },
+              '历史快照（关联 ' + parsedItem.taskId + '）'),
+            renderDetail(entry, 'detail')))
+      }
+      const renderStageCard = (stage) => h('div', {
+        key: `stage-${stage.index}`,
+        className: 'concerto-checklist-stage',
+        'data-parallel': stage.parallel ? 'true' : undefined,
+        'data-concerto-checklist-stage': String(stage.index),
+      },
+      h('div', { className: 'concerto-checklist-stage-head' },
+        h('strong', null, stage.title),
+        stage.parallel && h('span', { className: 'concerto-state-chip concerto-state-running' }, '并行'),
+        h('span', { className: 'concerto-tag concerto-num' }, `${stage.items.length} 项`)),
+      h('ul', { className: 'concerto-checklist concerto-checklist--stage' },
+        stage.items.map((parsedItem, index) => h('li', { key: `stage-${stage.index}-${index}`, 'data-concerto-checklist-item': parsedItem.taskId || '' },
+          h('span', { className: 'concerto-state-dot', 'data-status': parsedItem.linkedTask ? (parsedItem.linkedTask.viewState || parsedItem.linkedTask.state) : 'pending' }),
+          h('div', { className: 'concerto-checklist-main' },
+            h('div', { className: 'concerto-checklist-line' },
+              h('span', { className: 'concerto-checklist-label', title: parsedItem.rawLabel }, parsedItem.cleanLabel),
+              [
+                parsedItem.taskId && (onJumpTask
+                  ? h('button', {
+                    key: 'task',
+                    type: 'button',
+                    className: 'concerto-chip concerto-id',
+                    onClick: (event) => { event.preventDefault(); onJumpTask(parsedItem.taskId) },
+                  }, parsedItem.taskId)
+                  : parsedItem.taskId && h('span', { key: 'task', className: 'concerto-chip concerto-id' }, parsedItem.taskId)),
+                parsedItem.memberId && h('span', { key: 'member', className: 'concerto-chip' }, parsedItem.memberId),
+                parsedItem.linkedTask && h('span', {
+                  key: 'status',
+                  className: 'concerto-checklist-live',
+                  'data-status': parsedItem.linkedTask.viewState || parsedItem.linkedTask.state,
+                }, (STATE_META[parsedItem.linkedTask.viewState] || STATE_META[parsedItem.linkedTask.state] || STATE_META.pending).label),
+              ].filter(Boolean)),
+            renderDetail({ parsed: parsedItem }, 'stage-detail'))))))
+      const showToolbar = stagesInfo.canRenderStages || hasVerbose || (isPlanCard && Boolean(onJumpMap))
+      content = h('div', { className: 'concerto-checklist-block', 'data-concerto-checklist-view': checklistView },
+        showToolbar && h('div', { className: 'concerto-checklist-toolbar' },
+          stagesInfo.canRenderStages && h('div', { className: 'concerto-map-seg concerto-checklist-view-seg', role: 'group', 'aria-label': '计划展示方式' },
+            [['list', '清单'], ['stages', '阶段流程']].map(([value, text]) => h('button', {
+              key: value,
+              type: 'button',
+              className: 'concerto-map-tool-btn',
+              'aria-pressed': checklistView === value,
+              'data-concerto-checklist-view-btn': value,
+              onClick: () => setChecklistView(value),
+            }, text))),
+          hasVerbose && h('button', {
+            type: 'button',
+            className: 'concerto-link',
+            'data-concerto-checklist-detail-toggle': allDetailsOpen ? 'collapse' : 'expand',
+            onClick: () => setAllDetailsOpen((value) => !value),
+          }, allDetailsOpen ? '收起全部细则' : '展开全部细则'),
+          isPlanCard && onJumpMap && h('button', {
+            type: 'button',
+            className: 'concerto-btn concerto-btn--ghost concerto-checklist-map-btn',
+            onClick: () => onJumpMap(object),
+          }, '🗺 在执行地图中查看')),
+        checklistView === 'stages' && stagesInfo.canRenderStages
+          ? h('div', { className: 'concerto-checklist-stages' }, stagesInfo.stages.map(renderStageCard))
+          : h('ul', { className: 'concerto-checklist' }, parsed.map(renderListItem)))
     } else if (object.type === 'mindmap') {
       if (renderer === 'excalidraw') {
         content = h(ExcalidrawRenderer, { object, sessionId, inModal: false })

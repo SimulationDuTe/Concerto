@@ -2,6 +2,7 @@ import React from 'react'
 import { h, request, subscribeExecutionStream, STATE_META } from '../api.js'
 import { MemberGlyph } from './MemberSprite.js'
 import { describeSteerStatus } from '../../../lib/domain/quick_ask.mjs'
+import { buildTaskArtifactBadges } from '../../../lib/domain/structured_workspace.mjs'
 import {
   EXEC_MAP_MAX_SCALE,
   EXEC_MAP_MIN_SCALE,
@@ -105,6 +106,9 @@ export function ExecutionMap({
   onQuickAskGlobal,
   onApprove,
   onFailover,
+  viewObjects = [],
+  onOpenArtifact = null,
+  onOpenDetail = null,
 }) {
   const viewportRef = React.useRef(null)
   const stageRef = React.useRef(null)
@@ -120,6 +124,9 @@ export function ExecutionMap({
   const cameraWriteTimer = React.useRef(null)
 
   const graph = React.useMemo(() => buildExecutionMapGraph(snapshot), [snapshot])
+  const taskList = React.useMemo(() => (Array.isArray(snapshot?.tasks) ? snapshot.tasks : []), [snapshot?.tasks])
+  const artifactBadges = React.useMemo(() => buildTaskArtifactBadges(viewObjects, taskList), [viewObjects, taskList])
+  const viewObjectById = React.useMemo(() => new Map((viewObjects || []).map((object) => [object.id, object])), [viewObjects])
   const focusTaskId = selectedTaskId || ''
   const filtered = React.useMemo(
     () => filterExecutionMapGraph(graph, { mode, focusTaskId }),
@@ -329,6 +336,7 @@ export function ExecutionMap({
       ? Math.max(0, Math.floor((nowMs - (Date.parse(node.activeExecution.createdAt) || nowMs)) / 1000))
       : 0
     const ageLabel = node.activeExecution ? `${String(Math.floor(liveAge / 60)).padStart(2, '0')}:${String(liveAge % 60).padStart(2, '0')}` : ''
+    const artifacts = isCommander ? [] : (artifactBadges.get(node.id) || [])
 
     return h('article', {
       key: node.id,
@@ -371,7 +379,19 @@ export function ExecutionMap({
             h('span', { className: 'concerto-id' }, `${node.id} · 第 ${node.attempt} 次`),
             node.memberId && h('span', null, node.memberId),
             ageLabel && h('span', { className: 'concerto-num' }, ageLabel),
-            node.status === 'review' && node.reviewActive?.memberId && h('span', null, `验收：${node.reviewActive.memberId}`)))),
+            node.status === 'review' && node.reviewActive?.memberId && h('span', null, `验收：${node.reviewActive.memberId}`)),
+          artifacts.length > 0 && h('div', { className: 'concerto-map-node-artifacts', 'data-concerto-map-artifacts': node.id },
+            artifacts.slice(0, 2).map((badge) => h('button', {
+              key: badge.id,
+              type: 'button',
+              className: 'concerto-map-artifact-chip',
+              title: `${badge.type}:${badge.id} · v${badge.version}（点击查看）`,
+              onClick: (event) => {
+                event.stopPropagation()
+                onOpenArtifact?.(viewObjectById.get(badge.id) || badge)
+              },
+            }, `${badge.type === 'checklist' ? '☑' : badge.type === 'table' ? '▦' : badge.type === 'mindmap' ? '🧠' : '◆'} ${badge.title}`)),
+            artifacts.length > 2 && h('span', { className: 'concerto-map-artifact-more concerto-num' }, `+${artifacts.length - 2}`)))),
 
     h('footer', { className: 'concerto-map-node-foot' },
       node.stackedFromTaskId && h('span', { className: 'concerto-map-badge', title: `堆叠自 ${node.stackedFromTaskId}` }, `⎇ ${node.stackedFromTaskId}`),
@@ -398,6 +418,16 @@ export function ExecutionMap({
                 onQuickAskTask?.({ taskId: node.id, title: node.title, memberId: node.memberId, activeExecution: node.activeExecution })
               },
             }, '💬'),
+            (node.status === 'blocked' || node.status === 'failed' || node.status === 'unknown') && h('button', {
+              type: 'button',
+              className: 'concerto-btn concerto-btn--primary concerto-map-action concerto-map-action--urgent',
+              'data-concerto-map-fix': node.status,
+              title: '打开详情，直接解除阻塞或提交裁决',
+              onClick: (event) => {
+                event.stopPropagation()
+                onOpenDetail?.(node.id)
+              },
+            }, node.status === 'unknown' ? '去裁决' : '解除阻塞'),
             node.pendingRequest?.kind === 'approval' && canAct && h(React.Fragment, null,
               h('button', {
                 type: 'button',

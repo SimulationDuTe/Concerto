@@ -19,6 +19,7 @@ export const UI_ACTION_PROMPT_MAX = 8000
 export const UI_ACTION_KINDS = Object.freeze({
   unblock: '任务解除阻塞',
   resume: '团队恢复运行',
+  adjudicate: '未知执行裁决',
   review_feedback: '用户审查意见',
   checklist_edited: '用户修改共编验收成果',
 })
@@ -26,6 +27,7 @@ export const UI_ACTION_KINDS = Object.freeze({
 const TYPE_HINTS = {
   unblock: '该任务已可派发：请确认依赖与成员空闲后派发，或向用户说明阻塞原因。',
   resume: '团队已恢复运行：请把已就绪的任务派发出去，并继续推进剩余工作。',
+  adjudicate: '用户已在团队页完成裁决：请立刻依据新任务状态重新派发该任务或推进后续依赖流水线，无需等待用户在对话页重复确认。',
   review_feedback: '这是用户新增或补交的审查意见：请逐条处理（修订、返工或说明为何不采纳）。',
   checklist_edited: '用户直接修改了验收清单/表格/图表/脑图：请按修改后的口径调整交付与验收。',
 }

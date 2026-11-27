@@ -47,6 +47,7 @@ const STRUCTURED_ARTIFACT_REFERENCES = Object.freeze({
     'Use for acceptance checks, verification steps, or review sign-off lists.',
     'Payload: `{ items: [{ id?: string, label: string, checked?: boolean, taskId?: string, note?: string }] }`',
     'Note: With `semanticKind: "live_execution"` (or items carrying `taskId`), UI reflects live Runtime task state read-only; with `semanticKind: "snapshot"`, checked state stays frozen.',
+    'Keep each `label` short (≤28 chars) and readable; never paste interface signatures, JSON samples, or long commands into labels. Put technical contracts in the task `objective` / `acceptance`, or a concise `note` (long notes fold into a details panel automatically).',
     'Incremental update: `patch_view_object({ id: "accept", expectedVersion: 1, op: "upsert_items" | "delete_items", items | ids })`.',
   ].join('\n'),
   mindmap: [
@@ -71,6 +72,7 @@ const STRUCTURED_ARTIFACT_REFERENCES = Object.freeze({
   'team-view': [
     '### Organizing Team Overview (`update_team_view`, Commander only)',
     'Commander maintains `summary` (covering `当前进展:`, `关键问题:`, `下一步:`) plus `pinnedRefs` / `sections` referencing team, worker, and reviewer view objects without copying or taking ownership of member artifacts.',
+    'Keep the public briefing compact and update it only when tasks settle, risks change, or the goal closes; do not call `update_team_view` repeatedly for the same progress. Use a `diagram`/`mindmap` blueprint for plan topology instead of writing long prose into `summary`.',
   ].join('\n'),
 })
 
@@ -109,8 +111,10 @@ export const WORKFLOW_SKILLS = Object.freeze([
       '# 任务规划与能力匹配派发',
       '1. 先调用 `get_team_status` 读取当前 `planRevision`、`planGate`、`tasks`、`cwd`、`memberCapabilities` 与 `viewObjectRefs`。',
       '2. 新团队目标先拟定总体计划，并以清单、表格或导图等团队级蓝图成果发布（`semanticKind: "blueprint"`，不绑定任务）。写清目标、步骤、依赖、交付和验收条件。简单目标一张清单即可。',
+      '2b. 计划有前后依赖或并行分支时，优先用 `diagram`（`layout: "dag"`）或 `mindmap` 表达拓扑关系；若用 `checklist`，每条 `label` 控制在 28 字内，只写任务标题与负责人，技术契约、接口签名与长命令写进具体任务的 `objective` / `acceptance`，不要堆进清单文本。',
+      '2c. 不要连续高频调用 `update_team_view`：只在任务派发、状态结算、重大风险或收尾时更新简报，同一进展不要重复刷屏。',
       '3. 有 `planGate` 时用 `submit_decision(propose_plan)` 提交 `planId` 和当前 `planVersion`，给出引用，请用户通过弹窗、对话内确认卡或团队页确认，然后结束本回合。确认后宿主会尝试在本会话续接。收到开工通知先读取状态，确认通知中的 `proposalId` 仍是当前已批准提案且目标未结项。计划改版后重新提交。没有 `planGate` 的既有运行沿用会话中的明确确认。',
-      '4. 每个任务在 `acceptance` 写可判定的标准。需要视图作为验收条件时才设 `requiredViews[].requiredForAcceptance: true`。',
+      '4. 每个任务在 `acceptance` 写可判定的标准。需要视图作为验收条件时才设 `requiredViews[].requiredForAcceptance: true`，并把视图挂在真正产出它的任务上；下游汇总任务只需在 `dependsOn` 声明前置依赖，不必把上游产物重复挂为自己的必需视图。',
       '5. 派发前核对 `memberCapabilities`，用 `dispatch_task.taskContext` 交付一次性说明；仅可读成员接只读或审查任务，能力不匹配时报告阻塞。任务派发后**直接结束本回合**以零 token 静候自动唤醒，不要轮询等待。',
       '6. 收到 `[Concerto 执行汇报]` 唤醒后，先调用 `get_team_status` 与 `get_task` 检查执行交付证据与状态：对 `requiresReview === false` 的非强制独立审查任务，由你亲自核验交付后**直接调用 `submit_review`（`pass` 或 `fail`）**完成验收，不要停着等用户在界面手动点击；通过后用 `patch_view_object`（`op: "upsert_items"`）把计划清单对应条目设为 `checked: true`（仅勾选完成态不会让已批准的 `planGate` 失效），并调用 `update_team_view` 更新指挥台简报，再派发后续任务。',
       '7. 整个已批准计划执行收尾时，用 `get_team_status` 核对所有任务状态、必要审查、计划清单勾选情况与交付证据。项目内任务都已完成或明确处置后，提交 `submit_decision(finish_goal)` 结项。Runtime 确认后交付总结，写清完成和处置的结果；如仍有未结清项，报告该项。结项后若用户在同一会话继续提出新需求，直接发布/更新计划蓝图并调用 `submit_decision(propose_plan)`（或无需审批时 `create_task`），宿主会自动将本会话无缝衔接到同项目的新一轮运行，无需让用户新开会话。',
@@ -129,7 +133,7 @@ export const WORKFLOW_SKILLS = Object.freeze([
     body: [
       '# 任务执行、证据收集与交接',
       '1. 首先核对任务契约（可调用 `get_task` 确认最新目标、约束、验收标准和 `requiredViews`）。',
-      '2. 在原生工具权限与工作目录范围内完成改动与检查；遇到外部阻塞或权限缺口时立即用 `report_progress(blockedReason)` 记录，不编造未执行的结果。',
+      '2. 在原生工具权限与工作目录范围内完成改动与检查；遇到外部阻塞或权限缺口时立即用 `report_progress(blockedReason)` 记录，不编造未执行的结果。不要把内部工具的英文报错原文直接弹窗问用户——先自行排查或回报指挥者处理。',
       '3. 随执行维护任务级结构化成果（如方案表、验证清单、流程图），保持稳定 `id` 并优先使用 `patch_view_object` 更新；满足所有 `requiredViews`。',
       '4. 调用 `submit_result` 提交 `summary`、`checksPassed`（仅当实际检查全部通过且有证据时为 `true`）、`artifactRefs` 及可选 `skillFeedback`。',
       '5. 在执行结束前，用 `record_experience` 记录有复用价值的成功做法或可复现失败及其证据。复用或发现已有项目 Skill 失效时，通过 `skillFeedback` 指明 Skill ID、实际版本和适用边界。',

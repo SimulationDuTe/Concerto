@@ -1065,3 +1065,53 @@ test('parallel dispatch allows concurrent read-only or non-overlapping worktree 
   })
   assert.equal(e4.ok, true, JSON.stringify(e4))
 })
+
+test('downstream aggregation task accepts completed upstream dependency view provenance while unrelated sibling is rejected', async () => {
+  const rt = createTeamRuntime()
+  const scope = 'run-dag-prov'
+  rt.bindSession(scope, scope, {
+    projectId: 'p-prov', teamId: 't-prov', teamName: 'DAG 归属团', objective: '测上游产物复用',
+    configVersion: 1, commanderId: 'c1', commander: { id: 'c1', source: 'hosted' },
+    reviewPolicy: { requiresReview: false, policyVersion: 1 },
+    members: [
+      { id: 'w1', source: 'hosted', roleKind: 'worker' },
+      { id: 'w2', source: 'hosted', roleKind: 'worker' },
+    ],
+  })
+  rt.submit({ decisionId: 'd1', expectedPlanRevision: 1, action: 'create_task', payload: { ...payload, title: 'T1', requiredViews: [{ type: 'mindmap', id: 'repo-map', requiredForAcceptance: true }], requiresReview: false } }, scope)
+  rt.submit({ decisionId: 'd2', expectedPlanRevision: 2, action: 'create_task', payload: { ...payload, title: 'T2', dependsOn: ['task-1'], requiresReview: false } }, scope)
+  rt.submit({ decisionId: 'd3', expectedPlanRevision: 3, action: 'create_task', payload: { ...payload, title: 'T3 汇总', dependsOn: ['task-2'], requiredViews: [{ type: 'mindmap', id: 'repo-map', requiredForAcceptance: true }], requiresReview: false } }, scope)
+  rt.submit({ decisionId: 'd4', expectedPlanRevision: 4, action: 'create_task', payload: { ...payload, title: 'T4 无关旁支', dependsOn: [], requiredViews: [{ type: 'mindmap', id: 'repo-map', requiredForAcceptance: true }], requiresReview: false } }, scope)
+
+  const e1 = rt.startExecution(scope, 'task-1', { memberId: 'w1' }).executionId
+  assert.equal((await executeMemberToolCall(rt, { roleKind: 'worker', memberId: 'w1', teamSessionId: scope, taskId: 'task-1', executionId: e1 }, 'publish_view_object', {
+    id: 'repo-map', type: 'mindmap', title: 'Repo Map', data: { root: { id: 'r', label: 'Repo', children: [] } },
+  })).ok, true)
+  assert.equal((await executeMemberToolCall(rt, { roleKind: 'worker', memberId: 'w1', teamSessionId: scope, taskId: 'task-1', executionId: e1 }, 'submit_result', {
+    taskId: 'task-1', executionId: e1, checksPassed: true, summary: 't1 done', artifactRefs: ['mindmap:repo-map'],
+  })).ok, true)
+  rt.settleExecution(scope, 'task-1', e1, { status: 'finished' })
+  assert.equal(rt.submitReview({ taskId: 'task-1', executionId: e1, resultId: rt.getTask({ taskId: 'task-1' }, scope).task.result.resultId, verdict: 'pass', reason: 'ok', evidenceRefs: ['mindmap:repo-map'] }, scope, { kind: 'member', role: 'commander', id: 'c1' }).ok, true)
+
+  const e2 = rt.startExecution(scope, 'task-2', { memberId: 'w1' }).executionId
+  assert.equal((await executeMemberToolCall(rt, { roleKind: 'worker', memberId: 'w1', teamSessionId: scope, taskId: 'task-2', executionId: e2 }, 'submit_result', {
+    taskId: 'task-2', executionId: e2, checksPassed: true, summary: 't2 done', artifactRefs: ['mindmap:repo-map'],
+  })).ok, true)
+  rt.settleExecution(scope, 'task-2', e2, { status: 'finished' })
+  assert.equal(rt.submitReview({ taskId: 'task-2', executionId: e2, resultId: rt.getTask({ taskId: 'task-2' }, scope).task.result.resultId, verdict: 'pass', reason: 'ok', evidenceRefs: ['mindmap:repo-map'] }, scope, { kind: 'member', role: 'commander', id: 'c1' }).ok, true)
+
+  // Downstream T3 (dependsOn task-2 -> task-1) can validate & submit with repo-map!
+  const e3 = rt.startExecution(scope, 'task-3', { memberId: 'w2' }).executionId
+  const res3 = await executeMemberToolCall(rt, { roleKind: 'worker', memberId: 'w2', teamSessionId: scope, taskId: 'task-3', executionId: e3 }, 'submit_result', {
+    taskId: 'task-3', executionId: e3, checksPassed: true, summary: 'all validated', artifactRefs: ['mindmap:repo-map'],
+  })
+  assert.equal(res3.ok, true, JSON.stringify(res3))
+
+  // Unrelated sibling T4 (no dependsOn) MUST still be rejected!
+  const e4 = rt.startExecution(scope, 'task-4', { memberId: 'w1' }).executionId
+  const res4 = await executeMemberToolCall(rt, { roleKind: 'worker', memberId: 'w1', teamSessionId: scope, taskId: 'task-4', executionId: e4 }, 'submit_result', {
+    taskId: 'task-4', executionId: e4, checksPassed: true, summary: 'spoof attempt', artifactRefs: ['mindmap:repo-map'],
+  })
+  assert.equal(res4.ok, false)
+  assert.equal(res4.code, 'precondition_failed')
+})
