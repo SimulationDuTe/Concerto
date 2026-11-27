@@ -1,12 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Readable } from 'node:stream'
-import { registerConcertoRoutes } from '../packages/dsh-concerto/lib/routes.mjs'
-import { createTeamStore } from '../packages/dsh-concerto/lib/team_store.mjs'
+import { fileURLToPath } from 'node:url'
+import { registerConcertoRoutes } from '../packages/concerto-core/runtime/routes.mjs'
+import { createTeamStore } from '../packages/concerto-core/runtime/team_store.mjs'
 
 function setup(deps = {}) {
   const routes = new Map()
   registerConcertoRoutes({ register: ({ path, handler }) => { routes.set(path, handler); return () => {} } }, '/concerto', {
+    assetsDir: fileURLToPath(new URL('./fixtures/assets', import.meta.url)),
     store: {},
     sessionInfo: (sessionId) => sessionId === 'owned' ? { ok: true, snapshot: { teamSessionId: 'run-owned', tasks: [{ taskId: 'mine' }] } } : { ok: false },
     memberActivity: (sessionId, opts) => ({ ok: true, sessionId, ...opts, items: [{ activityId: 'act-1', kind: 'message', summary: 'hello' }], hasMore: false }),

@@ -1,0 +1,27 @@
+{
+  "name": "concerto-desktop",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Concerto 独立桌面工作台：Electron 外壳 + 单实例租约调度 + 多项目协作舞台",
+  "main": "electron/main.mjs",
+  "scripts": {
+    "build:renderer": "node scripts/build-renderer.mjs",
+    "dev:web": "node scripts/dev-web.mjs",
+    "start": "npm run build:renderer && electron .",
+    "test": "node --test \"test/*.test.mjs\"",
+    "verify:contrast": "node scripts/verify-theme-contrast.mjs",
+    "smoke": "node scripts/smoke.mjs"
+  },
+  "dependencies": {
+    "@dagrejs/dagre": "^3.1.4",
+    "@microsoft/focusgroup-polyfill": "^1.6.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "roughjs": "^4.6.6"
+  },
+  "devDependencies": {
+    "electron": "^35.7.5",
+    "esbuild": "^0.28.2"
+  }
+}

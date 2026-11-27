@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, writeFileSync, mkdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createTeamRuntime } from '../packages/dsh-concerto/lib/team_runtime.mjs'
-import { executeMemberToolCall, REVIEWER_TOOL_SCHEMAS, WORKER_TOOL_SCHEMAS } from '../packages/dsh-concerto/lib/tools.mjs'
+import { createTeamRuntime } from '../packages/concerto-core/runtime/team_runtime.mjs'
+import { executeMemberToolCall, REVIEWER_TOOL_SCHEMAS, WORKER_TOOL_SCHEMAS } from '../packages/concerto-core/runtime/tools.mjs'
 
 const payload = { title: 'Task', objective: 'Deliver', acceptance: ['Evidence'], constraints: [], dependsOn: [], assigneeRole: 'worker' }
 function seed(runtime, scope = 'run') {

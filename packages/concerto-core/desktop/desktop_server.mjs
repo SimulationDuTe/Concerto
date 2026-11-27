@@ -1,0 +1,3205 @@
+/**
+ * Concerto 桌面工作台服务端。
+ *
+ * 职责（Phase 1）：
+ * 1. 在 127.0.0.1 上以随机端口启动独立 Node HTTP + SSE 服务。
+ * 2. 装配团队运行时、团队配置存储、连接器注册表、任务 Runner、界面动作桥、
+ *    多项目工作区存储与跨项目单实例租约调度器。
+ * 3. 挂载既有 `registerConcertoRoutes` 受管 RPC，并额外提供 `desktop/*` 工作台接口。
+ * 4. 托管打包后的渲染器（dist/renderer）静态资源，并提供 `/concerto/desktop/bootstrap`。
+ *
+ * 安全边界：只监听回环地址；写请求必须同源，或携带启动时生成的随机 authToken。
+ */
+import http from 'node:http'
+import os from 'node:os'
+import { AsyncLocalStorage } from 'node:async_hooks'
+import { randomBytes, randomUUID } from 'node:crypto'
+import { dirname, extname, join, resolve } from 'node:path'
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs'
+import { createTeamStore } from '../runtime/team_store.mjs'
+import { createTeamRuntime } from '../runtime/team_runtime.mjs'
+import { registerConcertoTools } from '../runtime/tools.mjs'
+import { buildCloseoutReport } from '../domain/closeout_report.mjs'
+import { checkApiEndpoint, listApiModels } from '../connector/commander-runner.mjs'
+import { DEFAULT_RUNTIME_PATH } from '../runtime/runtime_storage.mjs'
+import { registerConcertoRoutes } from '../runtime/routes.mjs'
+import { sameOrigin, sendJson, readJsonBody } from '../runtime/http.mjs'
+import { createConnectorRegistry } from '../connector/registry.mjs'
+import { createCodexAdapter } from '../connector/codex-adapter.mjs'
+import { createAcpAdapter } from '../connector/acp-adapter.mjs'
+import { createClaudeAdapter } from '../connector/claude-adapter.mjs'
+import { createCustomConnectorStore, validateCustomConnectorInput, buildCustomConnectorAdapter } from '../connector/custom-store.mjs'
+import { createTaskRunner } from '../runtime/runner.mjs'
+import { createUiActionBridge, formatUiActionWakePrompt, resolveUiWakeTarget } from '../domain/ui_action_bridge.mjs'
+import {
+  batchMergeWorktrees,
+  createGitWorktree,
+  createGitWorktreeWithHost,
+  inspectBatchWorktrees,
+  inspectGitWorkspace,
+  inspectGitWorktreeDelivery,
+  inspectGitWorktreeDiff,
+  mergeGitWorktree,
+  removeGitWorktree,
+  runVerificationCommand,
+  scopesOverlap,
+} from '../runtime/workspace_scope.mjs'
+import { expectedCapabilitiesForMember } from '../domain/team_profile.mjs'
+import { buildAgentCatalog } from './agent_catalog.mjs'
+import { createAgentLeaseManager } from './agent_lease.mjs'
+import { createWorkspaceStore } from './workspace_store.mjs'
+import { createWindowDocker } from './window_docker.mjs'
+import { createTriggerEngine } from './trigger_engine.mjs'
+
+const DEFAULT_STATE_DIR = join(os.homedir(), '.concerto')
+const DEFAULT_RENDERER_DIR = resolve(import.meta.dirname, '../../../dist/renderer')
+
+const MIME_TYPES = Object.freeze({
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.woff2': 'font/woff2',
+})
+
+/**
+ * 启动桌面工作台服务。
+ *
+ * @param {object} options
+ * @param {string} [options.stateDir] 配置与运行态目录（默认 ~/.concerto）
+ * @param {string} [options.statePath] 团队配置 JSON 路径
+ * @param {string} [options.runtimePath] 运行态存储路径（SQLite 或 JSON）
+ * @param {string} [options.rendererDir] 渲染器打包产物目录（默认 <repo>/dist/renderer）
+ * @param {string} [options.authToken] 显式指定 token（测试用），缺省随机生成
+ * @param {number} [options.port] 指定端口（测试用），缺省 0（随机）
+ * @param {string} [options.host] 监听地址，只允许回环
+ * @param {Function} [options.logger]
+ * @returns {Promise<{url:string, port:number, token:string, server:import('node:http').Server, runtime:object, store:object, workspaceStore:object, agentLease:object, close:Function}>}
+ */
+export function createDesktopApp(options = {}) {
+  const stateDir = typeof options.stateDir === 'string' && options.stateDir.trim() ? options.stateDir.trim() : DEFAULT_STATE_DIR
+  const config = {
+    apiBase: '/concerto',
+    maxTeams: 64,
+    statePath: join(stateDir, 'teams.json'),
+    runtimePath: DEFAULT_RUNTIME_PATH,
+    defaultCwd: '',
+    antigravityBin: '',
+    claudeBin: '',
+    codexBin: '',
+    geminiBin: '',
+    opencodeBin: '',
+    codexPlanModel: '',
+    policyRequiresReview: false,
+    hostedTimeoutMs: 600000,
+    uiActionDebounceMs: 1500,
+    ...options.config,
+  }
+  const rendererDir = typeof options.rendererDir === 'string' && options.rendererDir ? options.rendererDir : DEFAULT_RENDERER_DIR
+  const authToken = typeof options.authToken === 'string' && options.authToken ? options.authToken : randomBytes(24).toString('hex')
+  const logger = options.logger ?? console
+
+  /** 桌面工作台内的「会话」只是项目指挥官作用域，不再有宿主 Agent 会话。 */
+  const hostSessions = new Map()
+  const externalSessions = options.sessions && typeof options.sessions.get === 'function' ? options.sessions : null
+  const setSession = (id, value) => {
+    if (externalSessions && typeof externalSessions.set === 'function') externalSessions.set(id, value)
+    else hostSessions.set(String(id), value)
+  }
+  const dropSession = (id) => {
+    if (externalSessions && typeof externalSessions.delete === 'function') externalSessions.delete(id)
+    else hostSessions.delete(String(id))
+  }
+  const hostTools = new Map()
+  const host = {
+    logger,
+    sessions: externalSessions ?? {
+      get: (id) => hostSessions.get(String(id)) ?? null,
+      list: async () => [...hostSessions.values()],
+    },
+    agents: { get: () => null },
+    agentPresets: null,
+    sessionController: null,
+    workspaceRegistry: null,
+    tools: {
+      register(definition) {
+        if (!definition || typeof definition.name !== 'string' || !definition.name) return () => {}
+        hostTools.set(definition.name, definition)
+        return () => { hostTools.delete(definition.name) }
+      },
+      get: (toolName) => hostTools.get(toolName) ?? null,
+      all: () => [...hostTools.values()],
+      schemas: () => [...hostTools.values()].map((definition) => ({
+        name: definition.name,
+        description: definition.description ?? '',
+        parameters: definition.parameters ?? definition.inputSchema ?? { type: 'object', properties: {} },
+      })),
+    },
+    get() { return undefined },
+    effect(fn) { return fn() },
+  }
+
+  /** 极小路由器：与 registerConcertoRoutes 期望的 webServer 接口一致。 */
+  const httpRoutes = new Map()
+  const webServer = {
+    register({ path, handler }) {
+      httpRoutes.set(path, handler)
+      return () => { httpRoutes.delete(path) }
+    },
+  }
+  host.webServer = webServer
+
+  const rawBase = typeof config.apiBase === 'string' ? config.apiBase : '/concerto'
+  const base = rawBase.startsWith('/') ? rawBase.replace(/\/+$/, '') : `/${rawBase}`
+  const maxTeams = Number.isInteger(config.maxTeams) ? config.maxTeams : 64
+  const defaultCwd = typeof config.defaultCwd === 'string' ? config.defaultCwd : ''
+
+  const store = createTeamStore({
+    maxTeams,
+    statePath: typeof config.statePath === 'string' ? config.statePath : '',
+  })
+  const runtime = createTeamRuntime({
+    policyRequiresReview: config.policyRequiresReview === true,
+    statePath: typeof config.runtimePath === 'string' ? config.runtimePath : '',
+  })
+
+  const workspaceStore = createWorkspaceStore({ stateDir })
+  const agentLease = createAgentLeaseManager({ catalog: buildAgentCatalog() })
+  const windowDocker = createWindowDocker()
+  const triggerEngine = createTriggerEngine({ agentLease })
+
+  const antigravityBin = typeof config.antigravityBin === 'string' ? config.antigravityBin : ''
+  const claudeBin = typeof config.claudeBin === 'string' ? config.claudeBin : ''
+  const codexBin = typeof config.codexBin === 'string' ? config.codexBin : ''
+  const geminiBin = typeof config.geminiBin === 'string' ? config.geminiBin : ''
+  const opencodeBin = typeof config.opencodeBin === 'string' ? config.opencodeBin : ''
+
+  /** Connector 注册表：Runtime 只按 id 取适配器，不认具体后端。 */
+  const connectorRegistry = createConnectorRegistry()
+  connectorRegistry.register(createAcpAdapter({
+    id: 'antigravity',
+    displayName: 'Antigravity (agy)',
+    bin: antigravityBin,
+    binNames: ['agy', 'antigravity'],
+    args: ['acp'],
+    defaultCwd,
+    description: 'Google Antigravity CLI（ACP 协议 + Concerto MCP 工具桥接）',
+  }))
+  connectorRegistry.register(createClaudeAdapter({ bin: claudeBin, defaultCwd }))
+  connectorRegistry.register(createCodexAdapter({ bin: codexBin, defaultCwd, planModel: config.codexPlanModel?.trim() ?? '' }))
+  connectorRegistry.register(createAcpAdapter({
+    id: 'gemini',
+    displayName: 'Gemini CLI',
+    bin: geminiBin,
+    binNames: ['gemini'],
+    args: ['--experimental-acp'],
+    defaultCwd,
+    description: 'Gemini CLI（ACP 协议 + Concerto MCP 工具桥接）',
+  }))
+  connectorRegistry.register(createAcpAdapter({
+    id: 'opencode',
+    displayName: 'OpenCode',
+    bin: opencodeBin,
+    binNames: ['opencode'],
+    args: ['acp'],
+    defaultCwd,
+    description: 'OpenCode（ACP 协议 + Concerto MCP 工具桥接）',
+  }))
+
+  const builtinConnectorIds = new Set(connectorRegistry.list().map((c) => c.id))
+  const statePathStr = typeof config.statePath === 'string' ? config.statePath.trim() : ''
+  const customConnectorStore = createCustomConnectorStore({
+    filePath: statePathStr ? join(dirname(statePathStr), 'connectors.json') : '',
+  })
+  for (const record of customConnectorStore.list()) {
+    if (builtinConnectorIds.has(record.id)) continue
+    try {
+      connectorRegistry.upsert(buildCustomConnectorAdapter(record, { defaultCwd }))
+    } catch (error) {
+      host.logger?.warn?.(`Skip invalid custom connector "${record.id}": ${error?.message || error}`)
+    }
+  }
+
+  const saveCustomConnector = (input) => {
+    const checked = validateCustomConnectorInput(input, builtinConnectorIds)
+    if (!checked.ok) return checked
+    try {
+      const saved = customConnectorStore.upsert(checked.record)
+      connectorRegistry.upsert(buildCustomConnectorAdapter(saved, { defaultCwd }))
+      return {
+        ok: true,
+        connector: connectorRegistry.list().find((c) => c.id === saved.id) ?? saved,
+        connectors: connectorRegistry.list(),
+      }
+    } catch (error) {
+      return { ok: false, code: 'invalid', detail: String(error?.message || error) }
+    }
+  }
+
+  const deleteCustomConnector = (id) => {
+    const key = typeof id === 'string' ? id.trim() : ''
+    if (!key) return { ok: false, code: 'invalid', detail: 'connector id required' }
+    if (builtinConnectorIds.has(key)) {
+      return { ok: false, code: 'forbidden', detail: '内置连接器不可删除' }
+    }
+    const removed = customConnectorStore.remove(key)
+    connectorRegistry.unregister(key)
+    if (!removed) return { ok: false, code: 'not_found', detail: `未找到自定义连接器 "${key}"` }
+    return { ok: true, id: key, connectors: connectorRegistry.list() }
+  }
+
+  const connectorProbeCache = new Map()
+  const listConnectorsWithProbe = async () => {
+    const now = Date.now()
+    const items = connectorRegistry.list()
+    return await Promise.all(items.map(async (item) => {
+      const cached = connectorProbeCache.get(item.id)
+      if (cached && now - cached.at < 15000) {
+        return { ...item, probe: cached.probe }
+      }
+      const adapter = connectorRegistry.get(item.id)
+      if (!adapter || typeof adapter.probe !== 'function') {
+        return { ...item, probe: { ok: false, code: 'unavailable' } }
+      }
+      let timer
+      try {
+        const probe = await Promise.race([
+          adapter.probe({ cwd: defaultCwd }),
+          new Promise((resolve) => { timer = setTimeout(() => resolve({ ok: false, code: 'timeout', detail: 'probe timeout' }), 3500) }),
+        ])
+        connectorProbeCache.set(item.id, { at: Date.now(), probe })
+        return { ...item, probe }
+      } catch (error) {
+        const probe = { ok: false, code: 'error', detail: String(error?.message || error) }
+        connectorProbeCache.set(item.id, { at: Date.now(), probe })
+        return { ...item, probe }
+      } finally {
+        clearTimeout(timer)
+      }
+    }))
+  }
+
+  const probeCustomConnectorDraft = async (input) => {
+    const checked = validateCustomConnectorInput({
+      displayName: input?.displayName || '测试连接器',
+      mode: input?.mode || 'acp',
+      command: input?.command || '',
+      id: 'draft-probe',
+    }, new Set())
+    if (!checked.ok) return checked
+    try {
+      const adapter = buildCustomConnectorAdapter(checked.record, { defaultCwd })
+      return await adapter.probe({ cwd: input?.cwd || defaultCwd })
+    } catch (error) {
+      return { ok: false, code: 'invalid', detail: String(error?.message || error) }
+    }
+  }
+
+  const safeGet = () => undefined
+
+  // 桌面工作台不承载平台托管成员：与 hosted 相关的探测如实返回不可用。
+  async function checkHostedConnection() {
+    return { state: 'unknown', reason: 'desktop_hosted_unavailable', checked: ['config'] }
+  }
+
+  async function listLlmCatalog() {
+    return { ok: true, available: false, providers: [] }
+  }
+
+  const checkApiConnection = (input = {}) => checkApiEndpoint({
+    ...input,
+    apiKey: store.resolveApiKey(input.teamId, { id: input.memberId, apiKey: input.apiKey, apiKeyRef: input.apiKeyRef }),
+  })
+  const listApiModelsWithSecrets = (input = {}) => listApiModels({
+    ...input,
+    apiKey: store.resolveApiKey(input.teamId, { id: input.memberId, apiKey: input.apiKey, apiKeyRef: input.apiKeyRef }),
+  })
+
+  // 桌面端没有宿主 Workspace 注册表：项目目录与工作区绑定由 workspace_store 维护。
+  const findWorkspaceForCwd = () => null
+  const ensureWorkspaceForCwd = async () => null
+
+  // executionId -> 该执行真实驻留的宿主 Worker 会话 id（仅执行存活期间有效）。
+  const executionHostSessionById = new Map()
+
+  /** Phase 1：平台托管成员已随旧插件宿主退役，这里只返回清晰的能力边界。 */
+  const startHosted = async () => ({
+    ok: false,
+    code: 'hosted_unavailable',
+    detail: 'Phase 1 桌面工作台不承载平台托管成员，请为该席位选择外部桌面端连接器',
+  })
+
+  const commanderHostSessionByRun = new Map()
+  const reviewWakeups = new Set()
+  const settledCommanderWakes = new Set()
+  const queuedSettlements = new Map()
+  let disposing = false
+
+  async function triggerAutoCascade(teamSessionId, sessionId) {
+    if (disposing || !sessionId) return []
+    const candidates = runtime.findAutoCascadeCandidates(teamSessionId)
+    if (!Array.isArray(candidates) || candidates.length === 0) return []
+    const snapshot = runtime.getStatus(teamSessionId)
+    const teamId = snapshot?.metadata?.teamId || ''
+    const workers = (snapshot?.metadata?.members ?? []).filter((m) => m?.roleKind === 'worker')
+    if (workers.length === 0) return []
+    const busyMembers = new Set(
+      (snapshot?.executions ?? [])
+        .filter((e) => e?.memberId && ['running', 'waiting_input', 'waiting_approval', 'interrupting'].includes(e.state))
+        .map((e) => e.memberId),
+    )
+    const dispatched = []
+    for (const cand of candidates) {
+      const fullTask = runtime.getTask({ taskId: cand.taskId }, teamSessionId)?.task
+      if (!fullTask) continue
+      const isCapableWorker = (w) => {
+        if (!w || busyMembers.has(w.id)) return false
+        if (w.source === 'external') {
+          const cached = connectorProbeCache.get(w.connector)?.probe
+          if (cached && !cached.ok) return false
+        }
+        const cap = inspectMemberCapabilitySync(teamId, w, snapshot)
+        return !dispatchBlockReason(w, cap, fullTask, {})
+      }
+      const preferred = cand.preferredMemberId ? workers.find((w) => w.id === cand.preferredMemberId) : null
+      const target = (preferred && isCapableWorker(preferred))
+        ? preferred
+        : workers.find((w) => isCapableWorker(w))
+      if (!target) {
+        host.logger?.warn?.(`Auto-cascade skipped for ${cand.taskId}: no idle capable worker available`)
+        continue
+      }
+      try {
+        const out = await tasks.dispatch({
+          sessionId,
+          taskId: cand.taskId,
+          memberId: target.id,
+          commandId: `auto-cascade-${cand.taskId}-${Date.now()}`,
+        }, { kind: 'auto_cascade', actorId: 'concerto-dag' })
+        if (out?.ok && out.executionId) {
+          busyMembers.add(target.id)
+          runtime.recordAutoCascade(teamSessionId, {
+            taskId: cand.taskId,
+            memberId: target.id,
+            executionId: out.executionId,
+            dependsOn: cand.dependsOn,
+          })
+          dispatched.push({ taskId: cand.taskId, memberId: target.id, executionId: out.executionId })
+        }
+      } catch (err) {
+        host.logger?.warn?.(`Auto-cascade dispatch failed for ${cand.taskId}: ${err?.message || err}`)
+      }
+    }
+    return dispatched
+  }
+
+  async function wakeCommanderAfterSettlement(teamSessionId, settled) {
+    if (disposing || !settled?.executionId) return
+    const sessionId = commanderHostSessionByRun.get(teamSessionId)
+    let snapshot = runtime.getStatus(teamSessionId)
+    if (!snapshot || snapshot.goalCompletion || snapshot.paused) return
+    const controller = safeGet('sessionController')
+    if (!sessionId || !host.sessions?.get?.(sessionId) || typeof controller?.prompt !== 'function') return
+    let task = snapshot.tasks.find((t) => t.taskId === settled.taskId)
+    const exec = snapshot.executions.find((e) => e.executionId === settled.executionId)
+    if (!task || task.state === 'cancelled') return
+    if (task.state === 'review' && task.reviewExecutionId) {
+      const activeReview = snapshot.executions.find((e) => e.executionId === task.reviewExecutionId)
+      if (activeReview && ['running', 'waiting_input', 'waiting_approval', 'interrupting'].includes(activeReview.state)) {
+        return
+      }
+    }
+    const wakeKey = `${teamSessionId}:${settled.executionId}`
+    if (settledCommanderWakes.has(wakeKey)) return
+    settledCommanderWakes.add(wakeKey)
+
+    const hasReviewerMember = Array.isArray(snapshot.metadata?.members) &&
+      snapshot.metadata.members.some((m) => m?.roleKind === 'reviewer')
+    if (task.state === 'review' && !task.reviewPolicy?.requiresReview && !hasReviewerMember &&
+        exec?.state === 'finished' && !task.needsAdjudication && (task.result?.delivery?.evidence?.length > 0)) {
+      const autoOut = runtime.submitReview({
+        taskId: task.taskId,
+        executionId: settled.executionId,
+        resultId: task.result.resultId,
+        verdict: 'pass',
+        reason: task.lastVerification?.ok
+          ? `普通任务（requiresReview=false）交付物已通过受管确定性校验与自动验证门禁（${task.lastVerification.command}，exit 0，${task.lastVerification.durationMs}ms），自动完成验收`
+          : '普通任务（requiresReview=false）交付物已通过受管确定性校验且原生执行正常结束，自动完成验收',
+        evidenceRefs: task.result.artifactRefs ?? [],
+        autoAccepted: true,
+      }, teamSessionId, { kind: 'member', role: 'commander', id: snapshot.metadata?.commanderId || 'commander' })
+      if (autoOut.ok) {
+        snapshot = runtime.getStatus(teamSessionId)
+        task = snapshot.tasks.find((t) => t.taskId === settled.taskId) ?? task
+      }
+    }
+
+    // 依赖任务自动瀑布接力（零 Token 延迟）：若本任务已完成，自动派发已就绪的下游任务并暂不唤醒指挥者
+    if (task.state === 'completed') {
+      const cascaded = await triggerAutoCascade(teamSessionId, sessionId || snapshot.metadata?.commanderSessionId)
+      if (cascaded.length > 0) return
+    }
+
+    const who = settled.memberId || exec?.memberId || '成员'
+    const roleLabel = settled.roleKind === 'reviewer' ? '独立审查者' : '执行成员'
+    let directive
+    if (task.state === 'review') {
+      if (task.reviewDispatch?.status === 'needs_assignment') {
+        directive = `自动派审未就绪（${task.reviewDispatch.detail || task.reviewDispatch.code}）。请调用 get_team_status 查看原因，使用 dispatch_review 指定独立审查者或向用户说明阻塞。`
+      } else if (!task.reviewPolicy?.requiresReview) {
+        const resId = task.result?.resultId ?? ''
+        const refsJson = JSON.stringify(task.result?.artifactRefs ?? [])
+        const evidenceJson = JSON.stringify(task.result?.delivery?.evidence ?? [])
+        const sumJson = JSON.stringify(task.result?.summary ?? '')
+        const planInfo = snapshot.planGate?.planRef ? `planRef=${JSON.stringify(snapshot.planGate.planRef)}，` : ''
+        directive = [
+          `该任务无需独立审查且不需等待用户人工验收（Runtime 已完成交付物确定性校验：resultId="${resId}"，artifactRefs=${refsJson}，deliveryEvidence=${evidenceJson}，summary=${sumJson}，当前 planRevision=${snapshot.planRevision}，goalId="${snapshot.goalId}"，${planInfo}无需再调用 get_task 或 get_team_status）。`,
+          `请直接在本轮一步连续调用：1) submit_review（taskId="${task.taskId}", executionId="${settled.executionId}", resultId="${resId}", verdict="pass", evidenceRefs=${refsJson}, reason="交付证据已核验通过"）；2) 用 patch_view_object（op: "upsert_items"）勾选计划清单对应完成项并调用 update_team_view；3) 若无后续待派任务，直接调用 submit_decision（action: "finish_goal", expectedPlanRevision: ${snapshot.planRevision}, payload: { goalId: "${snapshot.goalId}", summary: "...", artifactRefs: ${refsJson} }）结项。`,
+        ].join('\n')
+      } else {
+        directive = '请调用 get_team_status 查看当前审查状态并按需处理。'
+      }
+    } else if (task.state === 'completed') {
+      const refsJson = JSON.stringify(task.result?.artifactRefs ?? [])
+      const planInfo = snapshot.planGate?.planRef ? `planRef=${JSON.stringify(snapshot.planGate.planRef)}，` : ''
+      directive = `该任务已自动完成确定性交付验收（无需独立审查或用户手动验收，当前 planRevision=${snapshot.planRevision}，goalId="${snapshot.goalId}"，${planInfo}artifactRefs=${refsJson}，summary=${JSON.stringify(task.result?.summary ?? '')}）。无需再调用 get_task 或 submit_review（除非发现问题需记录），请直接在本轮一步调用：1) patch_view_object（op: "upsert_items"）勾选计划清单对应完成项并刷新 update_team_view；2) 如有后续任务继续派发，若全部完成则直接调用 submit_decision（action: "finish_goal", expectedPlanRevision: ${snapshot.planRevision}, payload: { goalId: "${snapshot.goalId}", summary: "...", artifactRefs: ${refsJson} }）结项。`
+    } else if (task.state === 'pending') {
+      if (task.lastVerification && task.lastVerification.ok === false) {
+        const v = task.lastVerification
+        const logSnippet = String(v.output || '').slice(-1200)
+        directive = [
+          `自动验证门禁未通过（命令：\`${v.command}\`，exit ${v.exitCode}，目录：${v.cwd}），Runtime 已自动将任务打回 pending 等待返工。`,
+          logSnippet ? `真实错误日志片段：\n\`\`\`\n${logSnippet}\n\`\`\`` : '',
+          '请将上述真实报错附带在 dispatch_task.taskContext 中重新派发给执行者修复，直到验证通过。',
+        ].filter(Boolean).join('\n')
+      } else {
+        directive = '该任务已退回 pending（例如审查未通过待返工）。请调用 get_team_status 与 get_task 查看审查意见和返工预算，重新派发或向用户说明情况。'
+      }
+    } else {
+      const reason = task.blockedReason || exec?.unknownReason || '未确认完成'
+      directive = `任务当前处于 ${task.state}（${reason}）。请调用 get_team_status 核查原因、刷新 update_team_view，并按情况解除/调整或向用户汇报处理。`
+    }
+
+    const text = [
+      `[Concerto 执行汇报] 任务 ${task.taskId}「${task.title}」的${roleLabel} ${who} 已结束本次执行（executionId=${settled.executionId}，executionState=${exec?.state ?? 'unknown'}，taskState=${task.state}）。`,
+      directive,
+    ].join('\n')
+
+    try {
+      await controller.prompt({
+        requestId: `req-exec-settled-${settled.executionId}`,
+        sessionId,
+        mode: 'queue',
+        content: [{ type: 'text', text }],
+      }, new AbortController().signal)
+    } catch (error) {
+      host.logger?.warn?.(error)
+    }
+  }
+
+  const verificationRan = new Set()
+
+  async function runVerificationGateIfConfigured(teamSessionId, settled) {
+    if (!settled?.executionId || settled.roleKind === 'reviewer') return
+    const key = `${teamSessionId}:${settled.executionId}`
+    if (verificationRan.has(key)) return
+    const snapshot = runtime.getStatus(teamSessionId)
+    if (!snapshot || snapshot.goalCompletion) return
+    const teamId = snapshot.metadata?.teamId
+    const team = teamId ? store.getTeam(teamId)?.team : null
+    const verificationCommand = typeof team?.verificationCommand === 'string' ? team.verificationCommand.trim() : ''
+    if (!verificationCommand) return
+    const task = snapshot.tasks.find((t) => t.taskId === settled.taskId)
+    const exec = snapshot.executions.find((e) => e.executionId === settled.executionId)
+    if (!task || task.state !== 'review' || exec?.state !== 'finished' || task.needsAdjudication) return
+    if (!task.result?.resultId) return
+    const targetCwd = exec.worktree?.path || exec.cwd || snapshot.metadata?.cwd || defaultCwd
+    if (!targetCwd) return
+    verificationRan.add(key)
+
+    const vRes = await runVerificationCommand({
+      command: verificationCommand,
+      cwd: targetCwd,
+      timeoutMs: team?.verificationTimeoutMs ?? 60000,
+    })
+    runtime.recordVerificationGate(teamSessionId, {
+      taskId: task.taskId,
+      executionId: settled.executionId,
+      result: vRes,
+    })
+    if (!vRes.ok) {
+      const logTail = String(vRes.output || '').slice(-800)
+      const reason = `自动验证门禁失败（\`${vRes.command}\` exit ${vRes.exitCode}）${logTail ? `：\n${logTail}` : ''}`
+      runtime.submitReview({
+        taskId: task.taskId,
+        executionId: settled.executionId,
+        resultId: task.result.resultId,
+        verdict: 'fail',
+        reason,
+        evidenceRefs: task.result.artifactRefs ?? [],
+      }, teamSessionId, { kind: 'member', role: 'commander', id: snapshot.metadata?.commanderId || 'commander' })
+    }
+  }
+
+  function wakeAutomaticReview(teamSessionId, settled = null) {
+    if (disposing) return
+    if (settled?.executionId) {
+      const list = queuedSettlements.get(teamSessionId) ?? []
+      list.push(settled)
+      queuedSettlements.set(teamSessionId, list)
+    }
+    if (reviewWakeups.has(teamSessionId)) return
+    reviewWakeups.add(teamSessionId)
+    queueMicrotask(async () => {
+      try {
+        if (disposing) return
+        const drained = queuedSettlements.get(teamSessionId) ?? []
+        queuedSettlements.delete(teamSessionId)
+        for (const item of drained) {
+          await runVerificationGateIfConfigured(teamSessionId, item)
+        }
+        const pending = runtime.nextAutomaticReview(teamSessionId)
+        let autoDispatchedTaskId = null
+        if (pending) {
+          const { metadata } = runtime.getStatus(teamSessionId)
+          const scope = { teamId: metadata.teamId, teamSessionId, sessionId: commanderHostSessionByRun.get(teamSessionId) }
+          const out = await tasks.dispatchReview({
+            taskId: pending.taskId, commandId: `auto-review-${pending.resultId}`,
+          }, { kind: 'runtime', actorId: 'concerto' }, { scope, metadata, pending })
+          if (out.ok) autoDispatchedTaskId = pending.taskId
+          else runtime.recordReviewDispatchBlock(teamSessionId, pending, out)
+        }
+        for (const item of drained) {
+          if (autoDispatchedTaskId && item.taskId === autoDispatchedTaskId && item.roleKind !== 'reviewer') {
+            continue
+          }
+          await wakeCommanderAfterSettlement(teamSessionId, item)
+        }
+      } catch (error) {
+        host.logger.error(error)
+      } finally {
+        reviewWakeups.delete(teamSessionId)
+        if (!disposing && queuedSettlements.get(teamSessionId)?.length) {
+          wakeAutomaticReview(teamSessionId)
+        }
+      }
+    })
+  }
+  /** 界面动作唤醒：顶栏 CommanderLiveBar 立刻亮起，提示“正在响应界面操作”。 */
+  function recordUiWakeHint(teamSessionId, summary = '收到界面操作，正在响应…') {
+    try {
+      if (teamSessionId) runtime.recordCommanderActivity(teamSessionId, { phase: 'thinking', summary })
+    } catch { /* 仅提示用途，失败不影响真实唤醒 */ }
+  }
+
+  /** 任务当前是否有活跃 Hosted 执行，并返回其真实宿主会话 id。 */
+  function activeHostedExecution(snapshot, taskId) {
+    const ACTIVE = ['running', 'waiting_input', 'waiting_approval']
+    const exec = [...(snapshot?.executions ?? [])].reverse()
+      .find((item) => item?.taskId === taskId && ACTIVE.includes(item.state))
+    if (!exec) return null
+    const hostSessionId = executionHostSessionById.get(exec.executionId) || ''
+    return hostSessionId ? { ...exec, hostSessionId } : null
+  }
+
+  async function promptMemberSession(hostSessionId, text) {
+    const controller = safeGet('sessionController')
+    if (!hostSessionId || typeof controller?.prompt !== 'function' || !host.sessions?.get?.(hostSessionId)) return false
+    try {
+      await controller.prompt({
+        requestId: `req-ui-member-${randomUUID()}`,
+        sessionId: hostSessionId,
+        mode: 'queue',
+        content: [{ type: 'text', text }],
+      }, new AbortController().signal)
+      return true
+    } catch (error) {
+      host.logger?.warn?.(error)
+      return false
+    }
+  }
+
+  async function wakeCommanderWithActions(teamSessionId, actions, { sessionId = null, reason = 'ui_action' } = {}) {
+    if (disposing) return false
+    const snapshot = runtime.getStatus(teamSessionId)
+    if (!snapshot || snapshot.goalCompletion || snapshot.paused) return false
+    const sid = sessionId || commanderHostSessionByRun.get(teamSessionId)
+    const controller = safeGet('sessionController')
+    if (!sid || !host.sessions?.get?.(sid) || typeof controller?.prompt !== 'function') return false
+    const text = formatUiActionWakePrompt(actions)
+    if (!text) return false
+    recordUiWakeHint(teamSessionId)
+    try {
+      await controller.prompt({
+        requestId: `req-ui-${reason}-${randomUUID()}`,
+        sessionId: sid,
+        mode: 'queue',
+        content: [{ type: 'text', text }],
+      }, new AbortController().signal)
+      return true
+    } catch (error) {
+      host.logger?.warn?.(error)
+      return false
+    }
+  }
+
+  // 防抖合并：连续勾选/连续留评只唤醒一次，绝不刷屏打断 Agent 当前回合。
+  const uiActionBridge = createUiActionBridge({
+    debounceMs: config.uiActionDebounceMs,
+    onFlush: async (key, actions) => {
+      const teamSessionId = actions[0]?.teamSessionId || key.split(':')[0] || ''
+      if (!teamSessionId) return
+      const memberActions = actions.filter((action) => action.target === 'member' && action.hostSessionId)
+      const commanderActions = actions.filter((action) => action.target !== 'member')
+      for (const action of memberActions) {
+        const text = [
+          `[Concerto 用户界面操作] ${action.summary || '用户更新了共编成果'}`,
+          `任务 ${action.taskId || ''}${action.taskTitle ? `「${action.taskTitle}」` : ''}${action.detail ? `：${action.detail}` : ''}`,
+          '请调用 get_task 核对变更，并在当前回合内按新口径调整；不要重复用户已经完成的修改。',
+        ].join('\n')
+        recordUiWakeHint(teamSessionId)
+        await promptMemberSession(action.hostSessionId, text)
+      }
+      if (commanderActions.length > 0) {
+        await wakeCommanderWithActions(teamSessionId, commanderActions, { reason: 'debounced_ui' })
+      }
+    },
+    onError: (error) => host.logger?.warn?.(error),
+  })
+
+  const runner = createTaskRunner({
+    runtime, registry: connectorRegistry, defaultCwd, hostedStart: null, hostedTimeoutMs: config.hostedTimeoutMs ?? 600000,
+    // 桌面工作台没有可唤醒的宿主指挥者会话：把成员提问落成 Runtime 事件，交给界面提示与真人/外部指挥者处理。
+    async notifyCommander(scope, requestId) {
+      try {
+        runtime.recordCommanderActivity(scope, {
+          phase: 'notice',
+          summary: `成员提问待处理：${requestId}`,
+        })
+      } catch { /* 通知只是尽力而为 */ }
+    },
+    onExecutionSettled: wakeAutomaticReview,
+    onError: (error) => host.logger.error(error),
+  })
+  const commanderLaunch = new AsyncLocalStorage()
+  const startingProjects = new Set()
+
+  const resolveSessionCwd = (session) => {
+    if (!session || typeof session !== 'object') return null
+    const raw = session?.header?.cwd ?? session?.cwd ?? session?.metadata?.cwd ?? null
+    return typeof raw === 'string' && raw.trim() !== '' ? raw.trim() : null
+  }
+
+  /**
+   * 成员能力摘要（桌面版）。
+   *
+   * 外部桌面端成员的能力由连接器注册表与探活缓存决定；平台托管成员在 Phase 1 明确标记为
+   * hosted_unavailable，不再假装检查 DSH 预设工具。
+   */
+  const inspectMemberCapabilitySync = (teamId, member, _snapshot = null, roleKindOverride = null) => {
+    const m = { ...member, roleKind: roleKindOverride ?? member?.roleKind ?? 'worker' }
+    const persona = typeof m.persona === 'string' && m.persona.trim() ? m.persona.trim() : null
+    const expected = expectedCapabilitiesForMember(m)
+    if (m.source === 'api') {
+      const configured = Boolean(typeof m.baseUrl === 'string' && m.baseUrl.trim() && typeof m.model === 'string' && m.model.trim())
+      return {
+        memberId: m.id,
+        roleKind: m.roleKind,
+        source: 'api',
+        ...(persona ? { persona } : {}),
+        connector: `api:${m.model || 'custom'}`,
+        ...expected,
+        actualTools: [],
+        verificationStatus: configured ? 'connector_registered' : 'connector_missing',
+        verifiedAt: new Date().toISOString(),
+        detail: configured ? null : `自定义 API 成员 "${m.id}" 缺少 baseUrl 或 model`,
+      }
+    }
+    if (m.source === 'hosted' || m.source === 'web') {
+      return {
+        memberId: m.id,
+        roleKind: m.roleKind,
+        source: m.source,
+        ...(persona ? { persona } : {}),
+        ...expected,
+        actualTools: [],
+        liveVerified: false,
+        verificationStatus: 'hosted_unavailable',
+        detail: 'Phase 1 桌面工作台不承载平台托管成员，请为该席位选择外部桌面端连接器',
+      }
+    }
+    const adapter = connectorRegistry.get(m.connector)
+    const cachedProbe = m.connector ? connectorProbeCache.get(m.connector)?.probe ?? null : null
+    return {
+      memberId: m.id,
+      roleKind: m.roleKind,
+      source: m.source,
+      ...(persona ? { persona } : {}),
+      connector: m.connector ?? null,
+      ...expected,
+      verificationStatus: adapter ? 'connector_registered' : 'connector_missing',
+      ...(cachedProbe ? { probeReady: Boolean(cachedProbe.ok), probeDetail: cachedProbe.userAgent || cachedProbe.detail || null } : {}),
+      liveVerified: Boolean(cachedProbe?.ok),
+      actualTools: [],
+      detail: adapter
+        ? (cachedProbe && !cachedProbe.ok ? `连接器 "${m.connector}" 本机探活未就绪：${cachedProbe.detail || cachedProbe.code}` : null)
+        : `外部连接器 "${m.connector ?? ''}" 未在本机注册`,
+    }
+  }
+
+  const inspectTeamCapabilities = async (teamId, snapshot = null) => {
+    const team = store.getTeam(teamId)?.team ?? snapshot?.metadata
+    if (!team) return []
+    const list = []
+    if (team.commander) list.push(inspectMemberCapabilitySync(teamId, team.commander, snapshot, 'commander'))
+    for (const member of (team.members ?? [])) {
+      list.push(inspectMemberCapabilitySync(teamId, member, snapshot))
+    }
+    return list
+  }
+
+  const inspectTeamCapabilitiesSync = (teamId, snapshot = null) => {
+    const team = store.getTeam(teamId)?.team ?? snapshot?.metadata
+    if (!team) return []
+    const list = []
+    if (team.commander) list.push(inspectMemberCapabilitySync(teamId, team.commander, snapshot, 'commander'))
+    for (const member of (team.members ?? [])) list.push(inspectMemberCapabilitySync(teamId, member, snapshot))
+    return list
+  }
+
+  const inspectMemberCapabilityForScope = async (scope) => {
+    if (!scope?.teamSessionId || !scope?.memberId) return null
+    const snapshot = runtime.getStatus(scope.teamSessionId)
+    const meta = snapshot?.metadata
+    if (!meta) return null
+    const member = meta.commander?.id === scope.memberId
+      ? { ...meta.commander, roleKind: 'commander' }
+      : (meta.members ?? []).find((m) => m.id === scope.memberId)
+    if (!member) return null
+    return inspectMemberCapabilitySync(scope.teamId, member, snapshot, scope.roleKind)
+  }
+
+  const listTeamsWithCapabilities = () => store.listTeams().map((t) => ({
+    ...t,
+    memberCapabilities: inspectTeamCapabilitiesSync(t.id, null),
+  }))
+
+  const commanderMetadata = (record, projectId, cwd, workspaceId) => ({
+    projectId,
+    teamId: record.id,
+    configVersion: record.version,
+    teamName: record.name,
+    commanderId: record.team.commander.id,
+    requirePlanApproval: true,
+    reviewPolicy: {
+      version: `${record.id}@v${record.version}/profile-v1:${Number(config.policyRequiresReview === true)}`,
+      requiresReview: record.team.policyRequiresReview === true || config.policyRequiresReview === true,
+    },
+    ...(cwd ? { cwd } : {}),
+    ...(workspaceId ? { workspaceId } : {}),
+    members: structuredClone(record.team.members),
+    commander: structuredClone(record.team.commander),
+    ...(typeof record.team.objective === 'string' && record.team.objective.trim() ? { objective: record.team.objective.trim() } : {}),
+    ...(Array.isArray(record.team.requiredViews) && record.team.requiredViews.length > 0 ? { requiredViews: structuredClone(record.team.requiredViews) } : {}),
+    ...(record.team.dispatchLimits ? { dispatchLimits: structuredClone(record.team.dispatchLimits) } : {}),
+  })
+
+  /**
+   * 桌面工作台的会话作用域：项目会话在创建时已绑定 Runtime。
+   * 这里只读取绑定并补齐 cwd，不再依赖宿主 preset 推断角色。
+   */
+  const scopeOf = (session) => {
+    if (!session) return null
+    const sessionId = String(session.id)
+    const bound = runtime.getBinding(sessionId)
+    if (!bound) return null
+    if (bound.roleKind === 'commander') commanderHostSessionByRun.set(bound.teamSessionId, sessionId)
+    const sessionCwd = resolveSessionCwd(session)
+    if (sessionCwd && !runtime.getStatus(bound.teamSessionId)?.metadata?.cwd) {
+      try { runtime.bindSession(sessionId, bound.teamSessionId, { cwd: sessionCwd }) } catch { /* ignore */ }
+    }
+    return bound
+  }
+  const sessionInfo = (sessionId) => {
+    const liveSession = host.sessions.get(String(sessionId))
+    const scope = scopeOf(liveSession)
+    if (!scope) return { ok: false, code: 'not_found', detail: 'session is not a managed team entry' }
+    const snapshot = runtime.getStatus(scope.teamSessionId)
+    const liveCwd = resolveSessionCwd(liveSession)
+    const effectiveCwd = snapshot.metadata?.cwd ?? liveCwd ?? null
+    const memberCapabilities = inspectTeamCapabilitiesSync(scope.teamId, snapshot)
+    return {
+      ok: true,
+      ...scope,
+      ...snapshot.metadata,
+      ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
+      memberCapabilities,
+      snapshot: {
+        ...snapshot,
+        metadata: {
+          ...snapshot.metadata,
+          ...(effectiveCwd ? { cwd: effectiveCwd } : {}),
+          memberCapabilities,
+        },
+      },
+    }
+  }
+
+  const collectRuntimeActivities = (teamSessionId, memberId) => {
+    const pages = []
+    let before = null
+    for (let guard = 0; guard < 10; guard += 1) {
+      const page = runtime.getMemberActivity(teamSessionId, { memberId, before, limit: 100 })
+      if (!page?.ok || !Array.isArray(page.items) || page.items.length === 0) break
+      pages.unshift(...page.items)
+      if (!page.hasMore || !page.nextBefore) break
+      before = page.nextBefore
+    }
+    return pages
+  }
+
+  const memberActivity = (sessionId, query) => {
+    const scope = scopeOf(host.sessions.get(String(sessionId)))
+    if (!scope) return { ok: false, code: 'not_found', detail: 'session is not a managed team entry' }
+    const snapshot = runtime.getStatus(scope.teamSessionId)
+    const meta = snapshot.metadata
+    const targetMemberId = query?.memberId ?? ''
+    const member = targetMemberId && meta?.commander?.id === targetMemberId
+      ? { ...meta.commander, roleKind: 'commander' }
+      : meta?.members?.find((m) => m.id === targetMemberId)
+
+    const backendHistoryMode = member?.connector === 'codex'
+      ? 'codex_normalized'
+      : (member?.source === 'external' && member?.connector ? 'connector_normalized' : 'runtime_only')
+    const out = runtime.getMemberActivity(scope.teamSessionId, query)
+    return {
+      ...out,
+      backendHistoryMode,
+      historySources: {
+        runtime: true,
+        dshSessionEvents: false,
+        dshDerivedMessages: false,
+        liveHostVerified: false,
+      },
+    }
+  }
+
+  const readViewObject = (sessionId, query = {}) => {
+    const scope = scopeOf(host.sessions.get(String(sessionId)))
+    if (!scope) return { ok: false, code: 'not_found', detail: 'session is not a managed team entry' }
+    return runtime.readViewObject(scope.teamSessionId, query)
+  }
+
+  const getSkillsInfo = async (sessionId, query = {}) => {
+    const scope = scopeOf(host.sessions.get(String(sessionId)))
+    if (!scope) return { ok: false, code: 'not_found', detail: 'session is not a managed team entry' }
+    const caps = await inspectMemberCapabilityForScope(scope)
+    const available = runtime.listSkills(scope.teamSessionId, { kind: query.kind || 'all', includeIneligible: query.includeIneligible === true }, {
+      roleKind: scope.roleKind,
+      capabilities: caps,
+    })
+    const ledger = runtime.getSkillLedger(scope.teamSessionId)
+    return { ok: true, ...ledger, availableSkills: available.skills }
+  }
+
+  const importExcalidrawBoard = (sessionId, filename, scene) => {
+    const scope = scopeOf(host.sessions.get(sessionId))
+    if (!scope) return { ok: false, code: 'not_found', detail: '找不到受管团队会话。' }
+    if (scope.roleKind !== 'commander') return { ok: false, code: 'unauthorized', detail: '请在指挥者会话的成果页导入白板。' }
+    return runtime.importExcalidrawBoard(scope.teamSessionId, filename, scene)
+  }
+
+  const saveUserLayout = (sessionId, input) => {
+    const scope = scopeOf(host.sessions.get(String(sessionId)))
+    if (!scope) return { ok: false, code: 'not_found', detail: 'session is not a managed team entry' }
+    return runtime.updateViewObjectUserLayout(scope.teamSessionId, input)
+  }
+
+  const saveUserViewPreferences = (sessionId, input) => {
+    const scope = scopeOf(host.sessions.get(String(sessionId)))
+    if (!scope) return { ok: false, code: 'not_found', detail: 'session is not a managed team entry' }
+    return runtime.updateUserViewPreferences(scope.teamSessionId, input)
+  }
+
+  const reconcileCache = new Map()
+
+  const verifyBackendStopped = async (execution) => {
+    const ref = execution?.nativeSessionRef ?? null
+    const isHosted = ref?.backend === 'hosted' || String(execution?.connectorId || '').startsWith('hosted:')
+    if (isHosted) {
+      const nativeSid = ref?.sessionId ? String(ref.sessionId) : ''
+      if (!nativeSid) {
+        return { checked: false, confirmedStopped: false, kind: 'hosted_unconfirmed', reason: '无 Hosted 原生会话引用，无法核对停止状态' }
+      }
+      // 严禁把 sessions.get(id) === undefined 视为原生执行已停止：重启后 sessions/agents 为空并不能证明后端已结束
+      const agent = host.agents?.get?.(nativeSid)
+      if (!agent) {
+        return {
+          checked: true,
+          confirmedStopped: false,
+          kind: 'hosted_unconfirmed',
+          sessionId: nativeSid,
+          reason: `Hosted 成员会话 "${nativeSid}" 未加载于当前宿主 agents（重启后未加载不代表已停止），请保留原工作区并使用隔离恢复`,
+        }
+      }
+      const jobs = safeGet('jobs')
+      let activeJob = false
+      if (typeof jobs?.list === 'function') {
+        try {
+          const allJobs = jobs.list()
+          if (Array.isArray(allJobs)) {
+            activeJob = allJobs.some((j) => j && j.ownerSessionId === nativeSid && !['completed', 'failed', 'cancelled', 'settled'].includes(j.status))
+          }
+        } catch { /* ignore */ }
+      }
+      if (agent.status === 'idle' && !activeJob) {
+        return {
+          checked: true,
+          confirmedStopped: true,
+          kind: 'hosted_idle',
+          sessionId: nativeSid,
+          evidence: { kind: 'hosted_idle', verified: true, sessionId: nativeSid, observedAt: new Date().toISOString() },
+          reason: `Hosted 成员代理 ${nativeSid} 已确认处于 idle 且无活跃后台作业`,
+        }
+      }
+      return {
+        checked: true,
+        confirmedStopped: false,
+        kind: 'hosted_active',
+        sessionId: nativeSid,
+        reason: `Hosted 成员代理 ${nativeSid} 状态为 ${String(agent.status)}${activeJob ? '（仍有活跃作业）' : ''}，未确认停止`,
+      }
+    }
+
+    const backendId = ref?.backend && ref.backend !== 'hosted'
+      ? ref.backend
+      : (execution?.connectorId && !String(execution.connectorId).startsWith('hosted:') ? execution.connectorId : '')
+    if (backendId) {
+      const adapter = connectorRegistry.get(backendId)
+      if (!adapter || typeof adapter.reconcile !== 'function') {
+        return { checked: false, confirmedStopped: false, kind: `${backendId}_unavailable`, reason: `${backendId} adapter reconcile unavailable` }
+      }
+      const sameHostBoot = (execution?.hostBootId ?? ref?.hostBootId ?? null) === runtime.getHostBootId()
+      const rec = await adapter.reconcile(ref, { cwd: execution?.writeScope, sameHostBoot })
+      if (rec?.evidence) rec.evidence.verified = Boolean(rec.confirmedStopped)
+      return rec
+    }
+
+    return { checked: false, confirmedStopped: false, kind: 'unsupported_backend', reason: '无可用的原生后端停止核对通道，保留 unknown' }
+  }
+
+  const establishIsolatedDirectory = (previousWriteScope) => {
+    try {
+      const root = realpathSync(os.tmpdir())
+      let previous = ''
+      if (typeof previousWriteScope === 'string' && previousWriteScope.trim() !== '') {
+        try { previous = realpathSync(previousWriteScope) } catch { previous = previousWriteScope }
+      }
+      const gitInfo = previous ? inspectGitWorkspace(previous) : null
+      if (gitInfo?.isGit && gitInfo.available) {
+        const wt = createGitWorktree({
+          repositoryRoot: gitInfo.repositoryRoot,
+          baseCommit: gitInfo.baseCommit,
+          taskId: 'retry',
+          executionId: `iso-${randomUUID().slice(0, 8)}`,
+        })
+        if (wt.ok && (!previous || !scopesOverlap(previous, wt.worktree.path))) {
+          return {
+            ok: true,
+            evidence: {
+              kind: 'fresh_directory',
+              cwd: wt.worktree.path,
+              previous: previous || null,
+              worktree: wt.worktree,
+              observedAt: new Date().toISOString(),
+            },
+          }
+        }
+        if (wt.ok) removeGitWorktree(wt.worktree)
+      }
+      const probeCandidate = join(root, `concerto-isolated-${randomUUID().slice(0, 8)}`)
+      if (previous && scopesOverlap(previous, probeCandidate)) {
+        return { ok: false, detail: 'temporary isolation root overlaps the old workspace' }
+      }
+      const cwd = realpathSync(mkdtempSync(join(root, 'concerto-isolated-')))
+      return { ok: true, evidence: { kind: 'fresh_directory', cwd, previous: previous || null, observedAt: new Date().toISOString() } }
+    } catch (error) {
+      return { ok: false, detail: `cannot establish isolation: ${error.message}` }
+    }
+  }
+
+  const executeAdjudication = async (scope, input, actor = { kind: 'user', id: 'local-owner' }) => {
+    const replay = runtime.replayCommand(scope, input.commandId, { type: 'adjudicate', input })
+    if (replay) return replay
+    const snapshot = runtime.getStatus(scope)
+    const execution = snapshot.executions.find((e) => e.executionId === input.executionId && e.taskId === input.taskId)
+    if (!execution || execution.state !== 'unknown') return { ok: false, code: 'precondition_failed', detail: 'unknown execution required' }
+    let evidence
+    if (input.action === 'confirm_failed') {
+      const rec = await verifyBackendStopped(execution)
+      reconcileCache.set(execution.executionId, { ...rec, checkedAt: new Date().toISOString() })
+      if (rec?.confirmedStopped && rec?.evidence) {
+        evidence = rec.evidence
+      }
+    }
+    if (input.action === 'force_release') {
+      if (input.confirmUnverifiedRelease !== true || typeof input.reason !== 'string' || !input.reason.trim()) {
+        return { ok: false, code: 'precondition_failed', detail: 'confirmUnverifiedRelease and reason required' }
+      }
+      const rec = await verifyBackendStopped(execution)
+      reconcileCache.set(execution.executionId, { ...rec, checkedAt: new Date().toISOString() })
+      if (
+        rec?.kind === 'hosted_active'
+        || rec?.pidAlive === true
+        || (rec?.checked === true && !rec?.confirmedStopped && /^codex thread .* is not terminal/.test(String(rec?.reason || '')))
+      ) {
+        return { ok: false, code: 'precondition_failed', detail: rec.reason || 'backend execution is still active; cannot force release' }
+      }
+      evidence = rec?.confirmedStopped && rec?.evidence
+        ? rec.evidence
+        : {
+            kind: 'user_force_release',
+            verified: false,
+            acknowledgedUnverified: true,
+            reconcileKind: rec?.kind ?? null,
+            reconcileReason: rec?.reason ?? null,
+            observedAt: new Date().toISOString(),
+          }
+    }
+    if (input.action === 'retry_isolated') {
+      if (execution.quarantined) return { ok: false, code: 'precondition_failed', detail: 'the original workspace already has an adjudication' }
+      const isHosted = String(execution.connectorId || '').startsWith('hosted:') || execution.nativeSessionRef?.backend === 'hosted'
+      const isBoundedExternal = !isHosted && Boolean(execution.connectorId) && ['read-only', 'workspace-write'].includes(execution.sandbox)
+      const isBoundedHosted = isHosted && execution.sandbox !== 'danger-full-access'
+      if ((!isBoundedExternal && !isBoundedHosted) || input.externalEffectsReviewed !== true || typeof input.reason !== 'string' || !input.reason.trim()) {
+        return { ok: false, code: 'precondition_failed', detail: 'bounded sandbox, reason and externalEffectsReviewed required' }
+      }
+      const iso = establishIsolatedDirectory(execution.writeScope)
+      if (!iso.ok) return { ok: false, code: 'precondition_failed', detail: iso.detail }
+      evidence = iso.evidence
+    }
+    const out = runtime.adjudicate(scope, input, actor, evidence)
+    if (out.ok && out.executionState === 'stopped') wakeAutomaticReview(scope)
+    if (!out.ok || out.replayed) return out
+    if (disposing) return { ...out, agentWake: 'none' }
+    const commanderSid = commanderHostSessionByRun.get(scope) || ''
+    const cascaded = commanderSid ? await triggerAutoCascade(scope, commanderSid) : []
+    const afterSnap = runtime.getStatus(scope)
+    const target = resolveUiWakeTarget({
+      action: 'adjudicate',
+      paused: Boolean(afterSnap?.paused),
+      goalCompletion: Boolean(afterSnap?.goalCompletion),
+      disposing,
+    })
+    if (target === 'commander' && commanderSid) {
+      const updatedTask = afterSnap?.tasks?.find((t) => t.taskId === input.taskId)
+      const actionLabel = {
+        confirm_failed: '确认已停止并改派',
+        retry_isolated: '带隔离目录重试',
+        accept: '接收已验证交付',
+        force_release: '强制释放原工作区',
+      }[input.action] || input.action
+      const woke = await wakeCommanderWithActions(scope, [{
+        type: 'adjudicate',
+        taskId: input.taskId,
+        taskTitle: updatedTask?.title || '',
+        summary: `已执行「${actionLabel}」，任务当前状态为 ${updatedTask?.state || out.taskState || 'pending'}`,
+        detail: [
+          input.reason ? `裁决说明：${input.reason}` : '',
+          updatedTask?.retryCwd ? `隔离重试目录：${updatedTask.retryCwd}` : '',
+          cascaded.length > 0 ? `已自动接力：${cascaded.map((c) => `${c.taskId}→${c.memberId}`).join('、')}` : '',
+        ].filter(Boolean).join('；'),
+      }], { sessionId: commanderSid, reason: 'adjudicate' })
+      return { ...out, agentWake: cascaded.length > 0 ? 'cascaded' : (woke ? 'woke_commander' : 'none') }
+    }
+    return { ...out, agentWake: cascaded.length > 0 ? 'cascaded' : 'none' }
+  }
+
+  const ownedRun = (input) => {
+    const scope = scopeOf(host.sessions.get(String(input?.sessionId ?? '')))
+    if (!scope || scope.roleKind !== 'commander') return { ok: false, code: 'unauthorized', detail: 'a managed commander session is required' }
+    if (typeof input.commandId !== 'string' || !input.commandId) return { ok: false, code: 'invalid', detail: 'commandId required' }
+    return { ok: true, scope, metadata: runtime.getStatus(scope.teamSessionId).metadata }
+  }
+
+  const haltRun = async (input) => {
+    const owned = ownedRun(input)
+    if (!owned.ok) return owned
+    const { teamSessionId, sessionId } = owned.scope
+    const wasPaused = runtime.getStatus(teamSessionId)?.paused === true
+    const out = runtime.haltTeam(teamSessionId, input, { kind: 'user', id: 'local-owner' })
+    if (out.ok && !out.paused) wakeAutomaticReview(teamSessionId)
+    if (!out.ok || out.replayed) return out
+    // 只有“用户把团队从暂停恢复”这一种明确意图才自动接力/唤醒；继续暂停不打扰 Agent。
+    if (!(wasPaused && out.paused === false)) return out
+    if (disposing) return { ...out, agentWake: 'none' }
+    const cascaded = await triggerAutoCascade(teamSessionId, sessionId)
+    const snapshot = runtime.getStatus(teamSessionId)
+    if (!snapshot || snapshot.goalCompletion) return { ...out, agentWake: cascaded.length > 0 ? 'cascaded' : 'none' }
+    const pendingTasks = (snapshot.tasks ?? []).filter((task) => task.state === 'pending')
+    if (cascaded.length > 0 && pendingTasks.length === 0) return { ...out, agentWake: 'cascaded', cascaded }
+    const woke = await wakeCommanderWithActions(teamSessionId, [{
+      teamSessionId,
+      type: 'resume',
+      taskId: pendingTasks[0]?.taskId || '',
+      taskTitle: pendingTasks[0]?.title || '',
+      summary: cascaded.length > 0
+        ? `团队已恢复运行，已自动接力派发 ${cascaded.map((item) => item.taskId).join('、')}；仍有 ${pendingTasks.length} 个待派任务`
+        : `团队已恢复运行，当前有 ${pendingTasks.length} 个待派任务`,
+    }], { sessionId, reason: 'resume' })
+    return { ...out, agentWake: woke ? 'woke_commander' : (cascaded.length > 0 ? 'cascaded' : 'none'), cascaded }
+  }
+
+  const approveRunPlan = async (input) => {
+    const owned = ownedRun(input)
+    if (!owned.ok) return owned
+    const { teamSessionId, sessionId } = owned.scope
+    const approved = runtime.approvePlan(teamSessionId, input, { kind: 'user', id: 'local-owner' })
+    if (!approved.confirmedNow || approved.replayed) return approved
+
+    const { proposalId, planRef } = approved.planGate
+    const ref = `${planRef.type}:${planRef.id}@v${planRef.version}`
+    const kickoffText = `[Concerto 开工确认] 用户在团队页确认了计划 ${ref}（提案 ${proposalId}）。请先调用 get_team_status。只有 planGate.status 为 approved、proposalId 与本通知一致且目标尚未结项时，才按该计划继续创建和派发尚未安排的任务。请检查暂停状态。`
+    let commanderWake = 'manual'
+    const controller = safeGet('sessionController')
+    if (typeof controller?.prompt === 'function') {
+      try {
+        const ack = await controller.prompt({
+          requestId: `req-kickoff-${proposalId}`,
+          sessionId,
+          mode: 'queue',
+          content: [{ type: 'text', text: kickoffText }],
+        }, new AbortController().signal)
+        if (ack?.accepted === true) commanderWake = 'accepted'
+      } catch (error) {
+        host.logger.warn(error)
+      }
+    }
+    const wake = runtime.recordPlanWake(teamSessionId, proposalId, commanderWake)
+    return wake.ok ? { ...approved, planGate: wake.planGate } : approved
+  }
+
+  const setRunDispatchLimits = (input) => {
+    const owned = ownedRun(input)
+    if (!owned.ok) return owned
+    return runtime.setDispatchLimits(owned.scope.teamSessionId, input, { kind: 'user', id: 'local-owner' })
+  }
+
+  const editAcceptanceChecklist = async (input) => {
+    const owned = ownedRun(input)
+    if (!owned.ok) return owned
+    const { teamSessionId } = owned.scope
+    const out = runtime.editAcceptanceChecklist(teamSessionId, input, { kind: 'user', id: 'local-owner' })
+    if (!out.ok || out.replayed) return out
+    const snapshot = runtime.getStatus(teamSessionId)
+    const taskId = typeof input?.taskId === 'string' ? input.taskId : ''
+    const task = (snapshot?.tasks ?? []).find((item) => item.taskId === taskId)
+    const hosted = activeHostedExecution(snapshot, taskId)
+    const decision = resolveUiWakeTarget({
+      action: 'checklist_edited',
+      paused: snapshot?.paused === true,
+      goalCompletion: Boolean(snapshot?.goalCompletion),
+      disposing,
+      hostedMemberSessionId: hosted?.hostSessionId || '',
+    })
+    // 结项 / 暂停 / 卸载时不越权唤醒：用户明确表达“先别动”时必须尊重。
+    if (decision === 'none') return { ...out, agentWake: 'none' }
+    if (decision === 'skipped_paused') return { ...out, agentWake: 'skipped_paused' }
+    const change = out.change ?? {}
+    const summary = String(change.label || change.viewType || '用户更新了共编验收成果').slice(0, 600)
+    const queueKey = `${teamSessionId}:${taskId || 'run'}:checklist`
+    if (decision === 'member') {
+      // 成员正在跑：防抖后把变更轻推给该 Worker，避免打断它当前正在写的回合。
+      uiActionBridge.schedule(queueKey, {
+        teamSessionId,
+        target: 'member',
+        hostSessionId: hosted.hostSessionId,
+        type: 'checklist_edited',
+        taskId,
+        taskTitle: task?.title || '',
+        summary,
+      })
+      return { ...out, agentWake: 'scheduled_member' }
+    }
+    uiActionBridge.schedule(queueKey, {
+      teamSessionId,
+      type: 'checklist_edited',
+      taskId,
+      taskTitle: task?.title || '',
+      summary,
+    })
+    return { ...out, agentWake: 'scheduled_commander' }
+  }
+
+  let askUserQuestions
+  host.inject?.(['userQuestions'], (questionCtx) => {
+    questionCtx.effect(() => {
+      askUserQuestions = (request) => questionCtx.userQuestions.ask(request)
+      return () => { askUserQuestions = undefined }
+    }, 'concerto: native user questions')
+  })
+
+  const offerProjectSkill = async (input, exec, scope) => {
+    const ask = askUserQuestions
+    if (!ask) return { ok: false, code: 'host_unavailable', detail: 'DSH userQuestions is unavailable' }
+    const { teamSessionId, memberId } = scope
+    const offered = runtime.offerCloseoutSkill(teamSessionId, input, { kind: 'member', id: memberId, role: 'commander' })
+    if (!offered.ok || offered.replayed) return offered
+
+    const questionId = 'save-closeout-skill'
+    const choices = { '保存为项目 Skill': 'approved', '不保存': 'declined', '暂不处理': 'deferred' }
+    let status
+    try {
+      const result = await ask({
+        agent: exec.agent,
+        signal: exec.signal,
+        questions: [{
+          id: questionId,
+          question: '是否将本项目中已验证的成功经验整理为项目 Skill？',
+          detail: [offered.offer.summary, '', ...offered.offer.sourceRefs].join('\n'),
+          options: Object.keys(choices).map((label) => ({ label })),
+        }],
+      })
+      const answer = result.answers.find((item) => item.id === questionId)
+      const choice = answer?.selected.length === 1 && !answer.custom ? answer.selected[0] : ''
+      status = Object.hasOwn(choices, choice) ? choices[choice] : 'deferred'
+    } catch (error) {
+      status = error?.code === 'ASK_CANCELLED' ? 'deferred' : 'interrupted'
+      if (status === 'interrupted') host.logger.warn(error)
+    }
+    const actor = status === 'interrupted' ? { kind: 'runtime', id: 'concerto' } : { kind: 'user', id: 'local-owner' }
+    return runtime.settleCloseoutSkill(teamSessionId, status, actor)
+  }
+
+  const openPlanApprovals = new Set()
+  const summarizePlanArtifactForPrompt = (obj) => {
+    if (!obj) return []
+    const lines = []
+    if (typeof obj.summary === 'string' && obj.summary.trim()) lines.push(obj.summary.trim())
+    const data = obj.data
+    if (obj.type === 'checklist' && Array.isArray(data?.items)) {
+      for (const item of data.items.slice(0, 6)) {
+        const text = item?.title || item?.label || item?.text
+        if (typeof text === 'string' && text.trim()) lines.push(`- ${text.trim()}`)
+      }
+    } else if (obj.type === 'table' && Array.isArray(data?.rows)) {
+      for (const row of data.rows.slice(0, 6)) {
+        if (Array.isArray(row) && row.length > 0) lines.push(`- ${row.slice(0, 3).map((cell) => String(cell ?? '')).join(' | ')}`)
+      }
+    } else if (obj.type === 'diagram' && Array.isArray(data?.nodes)) {
+      for (const node of data.nodes.slice(0, 6)) {
+        const text = node?.label || node?.title || node?.id
+        if (typeof text === 'string' && text.trim()) lines.push(`- ${text.trim()}`)
+      }
+    } else if (obj.type === 'mindmap' && data?.root) {
+      const rootLabel = data.root.label || data.root.text || data.root.title
+      if (typeof rootLabel === 'string' && rootLabel.trim()) lines.push(`- ${rootLabel.trim()}`)
+      for (const child of (Array.isArray(data.root.children) ? data.root.children : []).slice(0, 5)) {
+        const text = child?.label || child?.text || child?.title
+        if (typeof text === 'string' && text.trim()) lines.push(`  - ${text.trim()}`)
+      }
+    }
+    return lines.slice(0, 7)
+  }
+
+  const submitDecision = async (args, teamSessionId, actor, exec, scope) => {
+    let activeTeamSessionId = teamSessionId
+    let continuedFrom = null
+    const hostSessionId = scope?.sessionId ?? commanderHostSessionByRun.get(teamSessionId) ?? null
+    if (
+      hostSessionId
+      && actor?.kind === 'member'
+      && actor?.role === 'commander'
+      && (args?.action === 'propose_plan' || args?.action === 'create_task')
+    ) {
+      const currentStatus = runtime.getStatus(activeTeamSessionId)
+      if (currentStatus?.goalCompletion?.state === 'completed') {
+        const continued = runtime.continueCompletedRun(hostSessionId, {
+          decisionId: args?.decisionId,
+          carryBlueprintId: args?.action === 'propose_plan' ? args?.payload?.planId : null,
+        })
+        if (continued?.ok && continued.rotated && continued.binding?.teamSessionId) {
+          continuedFrom = activeTeamSessionId
+          activeTeamSessionId = continued.binding.teamSessionId
+          commanderHostSessionByRun.set(activeTeamSessionId, hostSessionId)
+        }
+      }
+    }
+    const out = await runner.submitDecision(args, activeTeamSessionId, actor)
+    const withContinuation = (res) => (continuedFrom && res?.ok
+      ? { ...res, continuedFromRun: continuedFrom, teamSessionId: activeTeamSessionId }
+      : res)
+    if (args?.action !== 'propose_plan' || !out?.ok || out.replayed || out.result?.status !== 'pending' || !out.result?.proposalId) {
+      return withContinuation(out)
+    }
+    const ask = askUserQuestions
+    if (!ask || !exec?.agent) return withContinuation(out)
+    const { proposalId, planRef } = out.result
+    if (openPlanApprovals.has(proposalId)) return withContinuation({ ...out, confirmationPrompt: 'already_open' })
+    openPlanApprovals.add(proposalId)
+    const snapshot = runtime.getStatus(activeTeamSessionId)
+    const planObj = snapshot?.viewObjects?.find((item) => item.id === planRef?.id && item.version === planRef?.version)
+      || snapshot?.viewObjects?.find((item) => item.id === planRef?.id)
+    const summaryLines = summarizePlanArtifactForPrompt(planObj)
+    const version = planRef?.version ?? args.planVersion ?? 1
+    const title = planRef?.title || planRef?.id || '当前计划'
+    const detail = [
+      `计划：${planRef?.type || 'blueprint'}:${planRef?.id || args.planId}@v${version}`,
+      ...summaryLines,
+      '如已在对话卡片或团队页确认，可直接选择“暂缓”。',
+    ].join('\n')
+    const approveLabel = `确认开工 v${version}`
+    const deferLabel = '暂缓 / 在聊天卡片或团队页确认'
+    try {
+      const response = await ask({
+        agent: exec.agent,
+        signal: exec.signal,
+        questions: [{
+          id: 'confirm-plan-kickoff',
+          question: `是否确认按计划「${title}」(v${version}) 开工？`,
+          detail,
+          options: [{ label: approveLabel }, { label: deferLabel }],
+        }],
+      })
+      if (disposing || exec.signal?.aborted) {
+        return withContinuation({ ...out, result: runtime.getStatus(activeTeamSessionId).planGate ?? out.result, confirmedViaNativePrompt: false })
+      }
+      const answer = response?.answers?.find((entry) => entry.id === 'confirm-plan-kickoff')
+      const pickedApprove = answer?.selected?.length === 1 && answer.selected[0] === approveLabel && !answer.custom
+      if (!pickedApprove) {
+        return withContinuation({ ...out, result: runtime.getStatus(activeTeamSessionId).planGate ?? out.result, confirmedViaNativePrompt: false })
+      }
+      const approved = runtime.approvePlan(
+        activeTeamSessionId,
+        { proposalId, commandId: `native-plan-${proposalId}` },
+        { kind: 'user', id: 'local-owner' },
+      )
+      return withContinuation({
+        ...out,
+        result: approved.ok ? approved.planGate : (runtime.getStatus(activeTeamSessionId).planGate ?? out.result),
+        confirmedViaNativePrompt: Boolean(approved.ok),
+      })
+    } catch (error) {
+      if (error?.code !== 'ASK_CANCELLED') host.logger?.warn?.(error)
+      return withContinuation({ ...out, result: runtime.getStatus(activeTeamSessionId).planGate ?? out.result, confirmedViaNativePrompt: false })
+    } finally {
+      openPlanApprovals.delete(proposalId)
+    }
+  }
+
+  const openReviewExemptions = new Set()
+  const requestReviewExemption = async (input, exec, { teamSessionId }) => {
+    const prepared = runtime.prepareReviewExemption(teamSessionId, input)
+    if (!prepared.ok || prepared.replayed) return prepared
+    const ask = askUserQuestions
+    if (!ask || !exec?.agent) return { ok: false, code: 'host_unavailable', detail: 'DSH userQuestions is unavailable' }
+    const { request } = prepared
+    const key = JSON.stringify([teamSessionId, request.taskId])
+    if (openReviewExemptions.has(key)) return { ok: false, code: 'precondition_failed', detail: 'a review exemption confirmation is already open for this task' }
+    openReviewExemptions.add(key)
+    const questionId = 'confirm-task-review-exemption'
+    const approveLabel = '豁免本任务的强制独立审查'
+    try {
+      let response
+      try {
+        response = await ask({
+          agent: exec.agent, signal: exec.signal,
+          questions: [{
+            id: questionId,
+            question: `是否豁免「${request.title}」的强制独立审查？`,
+            detail: [
+              `任务 ${request.taskId} · 策略 ${request.policyVersion}`,
+              `申请理由：${request.reason}`,
+              '仅适用于本任务。首次派发时冻结决定，交付证据仍须核对。',
+            ].join('\n'),
+            options: [{ label: '保留强制审查' }, { label: approveLabel }],
+          }],
+        })
+      } catch (error) {
+        return { ok: false, code: 'precondition_failed', detail: error.message }
+      }
+      if (disposing || exec.signal?.aborted) return { ok: false, code: 'precondition_failed', detail: 'the confirmation was interrupted' }
+      const answer = response.answers.find((entry) => entry.id === questionId)
+      const approved = answer?.selected.length === 1 && answer.selected[0] === approveLabel && !answer.custom
+      return runtime.settleReviewExemption(teamSessionId, request, approved, { kind: 'user', id: 'local-owner' })
+    } finally {
+      openReviewExemptions.delete(key)
+    }
+  }
+
+  const openMemberQuestions = new Set()
+  const askMemberQuestionUser = async ({ requestId }, exec, scope) => {
+    const { teamSessionId } = scope
+    const request = runtime.getStatus(teamSessionId).requests.find((entry) => entry.requestId === requestId && entry.kind === 'question')
+    if (!request || request.status !== 'pending') return { ok: false, code: 'precondition_failed', detail: 'member question is no longer pending in this run' }
+    if (!askUserQuestions || !exec?.agent || openMemberQuestions.has(requestId)) {
+      return { ok: false, code: 'precondition_failed', detail: 'Native question unavailable or already open. The pending question is also available in the task inspector.' }
+    }
+    openMemberQuestions.add(requestId)
+    try {
+      const response = await askUserQuestions({
+        agent: exec.agent, signal: exec.signal,
+        questions: request.payload.questions.map((question) => ({
+          id: question.id, question: question.question,
+          detail: `${request.taskId} · ${request.memberId}`,
+          ...(question.options?.length ? { options: question.options.map(({ label, description }) => ({ label, ...(description ? { description } : {}) })) } : {}),
+        })),
+      })
+      const answers = Object.fromEntries(response.answers.map(({ id, selected, custom }) => [id, {
+        answers: [...selected, ...(custom?.trim() ? [custom.trim()] : [])],
+      }]))
+      return await runner.answer(teamSessionId, { requestId, commandId: `user-question-${requestId}`, answer: { answers } }, { kind: 'user', id: 'local-owner' })
+    } catch (error) {
+      return { ok: false, code: 'precondition_failed', detail: error.message }
+    } finally {
+      openMemberQuestions.delete(requestId)
+    }
+  }
+
+  const memberDutiesRequest = (input, write) => {
+    const scope = scopeOf(host.sessions.get(String(input.sessionId ?? '')))
+    if (!scope || scope.roleKind !== 'commander') {
+      return { ok: false, code: 'unauthorized', detail: '请在指挥者会话中管理成员职责。' }
+    }
+    return write
+      ? runtime.updateMemberDuties(scope.teamSessionId, input, { kind: 'user', id: 'local-owner' })
+      : runtime.readMemberDuties(scope.teamSessionId, input.memberId)
+  }
+
+  const detectTaskRequiresWrite = (task, input) => {
+    if (input?.sandbox === 'workspace-write' || input?.sandbox === 'danger-full-access') return true
+    if (input?.sandbox === 'read-only') return false
+    const reqCaps = Array.isArray(task?.requiredCapabilities) ? task.requiredCapabilities : []
+    if (reqCaps.some((c) => ['write', 'edit', 'shell', 'exec'].includes(String(c).toLowerCase()))) return true
+    const text = `${task?.title ?? ''} ${task?.objective ?? ''}`
+    return /\b(write|create|edit|modify|fix|implement|patch|delete|run|execute)\b|写入|修改|编辑|创建|新建|修复|实现|运行|执行/i.test(text)
+  }
+
+  const validateSkillAndTaskContextInput = (input) => {
+    if (input.taskContext !== undefined && typeof input.taskContext !== 'string') {
+      return { ok: false, error: { ok: false, code: 'invalid', detail: 'taskContext must be a string' } }
+    }
+    if (typeof input.taskContext === 'string' && Buffer.byteLength(input.taskContext, 'utf8') > 16 * 1024) {
+      return { ok: false, error: { ok: false, code: 'invalid', detail: 'taskContext exceeds 16 KiB limit' } }
+    }
+    if (input.skillRefs !== undefined && !Array.isArray(input.skillRefs)) {
+      return { ok: false, error: { ok: false, code: 'invalid', detail: 'skillRefs must be an array' } }
+    }
+    return { ok: true }
+  }
+
+  function dispatchBlockReason(target, cap, task, input) {
+    if (target.source === 'hosted' || target.source === 'web') {
+      return `成员 "${target.id}" 是平台托管/网页成员，Phase 1 桌面工作台无法承载，请改用外部桌面端连接器席位`
+    }
+    if (target.source === 'api') {
+      return (typeof target.baseUrl === 'string' && target.baseUrl.trim() && typeof target.model === 'string' && target.model.trim())
+        ? null
+        : `自定义 API 成员 "${target.id}" 缺少 baseUrl 或 model 配置`
+    }
+    if (target.source !== 'hosted') {
+      return connectorRegistry.get(target.connector) ? null : `外部成员 "${target.id}" 所需连接器 "${target.connector}" 未注册`
+    }
+    if (cap.coordinatorOnly || cap.profile === 'none') {
+      return `成员 "${target.id}" 配置为仅协调（toolProfile: none），不具备任务执行能力，拒绝派发`
+    }
+    if (['preset_unreloaded', 'preset_stale', 'preset_broken'].includes(cap.verificationStatus)) {
+      return `成员 "${target.id}" 预设工具能力未就绪（${cap.verificationStatus}${cap.detail ? `: ${cap.detail}` : ''}），请先在设置 -> Concerto 重新生成并重载`
+    }
+    if (!cap.fileWrite && detectTaskRequiresWrite(task, input)) {
+      return `成员 "${target.id}" 当前仅具备只读权限（toolProfile: readonly），无法执行写入/修改/执行类任务，拒绝静默回退`
+    }
+    return null
+  }
+
+  function dispatchResponse(result) {
+    // Recording the blockage succeeded; the requested dispatch still failed.
+    return result.ok && result.state === 'blocked'
+      ? { ...result, ok: false, code: 'capability_mismatch', detail: result.blockedReason }
+      : result
+  }
+
+  const tasks = {
+    async dispatch(input, caller = { kind: 'http_api', actorId: 'local-owner' }) {
+      const owned = ownedRun(input)
+      if (!owned.ok) return owned
+      const { scope, metadata } = owned
+      const members = metadata.members
+      if (input.member && input.memberId && input.member !== input.memberId) return { ok: false, code: 'invalid', detail: 'member and memberId conflict' }
+      for (const field of ['memberId', 'member']) if (input[field] !== undefined && (typeof input[field] !== 'string' || !input[field].trim())) return { ok: false, code: 'invalid', detail: `${field} must be a non-empty string` }
+      const extraValid = validateSkillAndTaskContextInput(input)
+      if (!extraValid.ok) return extraValid.error
+      const wantedMember = input.memberId ?? input.member ?? ''
+      const target = wantedMember ? members.find((m) => m.id === wantedMember)
+        : members.find((m) => m.roleKind === 'worker' && (!input.connector || m.connector === input.connector))
+      if (!target) return { ok: false, code: 'invalid', detail: 'member is not in the frozen team configuration' }
+      if (target.roleKind !== 'worker') return { ok: false, code: 'unsupported', detail: 'use dispatch_review to dispatch a reviewer member' }
+      if (input.connector && target.connector !== input.connector) return { ok: false, code: 'invalid', detail: 'connector does not match member' }
+
+      const worktreeMode = input.worktreeMode ?? 'auto'
+      if (!['auto', 'worktree', 'isolated_clean', 'shared'].includes(worktreeMode)) {
+        return { ok: false, code: 'invalid', detail: 'worktreeMode must be auto | worktree | isolated_clean | shared' }
+      }
+
+      const foundTask = runtime.getTask({ taskId: input.taskId }, scope.teamSessionId)
+      if (!foundTask.ok) return foundTask
+
+      const liveCmdCwd = resolveSessionCwd(host.sessions.get(scope.sessionId))
+      const resolvedCwd = (typeof input.cwd === 'string' && input.cwd.trim() !== '')
+        ? input.cwd.trim()
+        : (foundTask.task.retryCwd || metadata.cwd || liveCmdCwd || defaultCwd)
+      const requestedWriteScope = resolvedCwd
+        ? (process.platform === 'win32' ? resolve(resolvedCwd).toLowerCase() : resolve(resolvedCwd))
+        : null
+
+      const defaultExternalSandbox = target.roleKind === 'worker' && detectTaskRequiresWrite(foundTask.task, input)
+        ? 'workspace-write'
+        : 'read-only'
+      const resolvedSandbox = target.source === 'hosted'
+        ? (input.sandbox ?? 'read-only')
+        : (input.sandbox ?? defaultExternalSandbox)
+      const requestedSandbox = input.sandbox ?? (target.source === 'hosted' ? 'host-controlled' : resolvedSandbox)
+
+      const replayPrecheck = input.commandId
+        ? runtime.replayCommand(scope.teamSessionId, input.commandId, {
+            type: 'dispatch',
+            taskId: input.taskId,
+            memberId: target.id,
+            connectorId: target.source === 'hosted' ? `hosted:${target.id}` : target.connector,
+            sandbox: requestedSandbox,
+            approvals: input.approvals ?? 'ask',
+            writeScope: requestedWriteScope,
+            ...(input.worktreeMode !== undefined ? { worktreeMode: input.worktreeMode } : {}),
+            taskContext: typeof input.taskContext === 'string' && input.taskContext.trim() !== '' ? input.taskContext.trim() : null,
+            requestedSkillRefs: input.skillRefs ?? null,
+          })
+        : null
+      if (replayPrecheck) return dispatchResponse(replayPrecheck)
+
+      const snapshot = runtime.getStatus(scope.teamSessionId)
+      const cap = inspectMemberCapabilitySync(scope.teamId, target, snapshot)
+      const blockedReason = dispatchBlockReason(target, cap, foundTask.task, input)
+      const skillResolved = blockedReason ? null : runtime.resolveSkillRefsForDispatch(scope.teamSessionId, input.skillRefs, {
+        roleKind: target.roleKind, capabilities: cap,
+      })
+      if (skillResolved && !skillResolved.ok) return skillResolved
+
+      let effectiveCwd = resolvedCwd
+      let preboundExecutionId
+      let worktree = null
+      let worktreeFallback = null
+
+      if (!blockedReason) {
+        const usingQuarantinedRetry = Boolean(!input.cwd && foundTask.task.retryCwd &&
+          snapshot.executions?.some((e) => e.state === 'unknown' && e.quarantined))
+        if (usingQuarantinedRetry) {
+          worktree = foundTask.task.retryWorktree ? structuredClone(foundTask.task.retryWorktree) : null
+        } else {
+          const isWriteExecution = target.source === 'hosted'
+            ? (cap.fileWrite && input.sandbox !== 'read-only' && detectTaskRequiresWrite(foundTask.task, input))
+            : (['workspace-write', 'danger-full-access'].includes(resolvedSandbox) ||
+              (resolvedSandbox !== 'read-only' && detectTaskRequiresWrite(foundTask.task, input)))
+          if (worktreeMode === 'shared') {
+            const gitInfo = resolvedCwd ? inspectGitWorkspace(resolvedCwd) : null
+            if (gitInfo?.isGit) {
+              worktreeFallback = {
+                reason: 'explicit_shared',
+                detail: '使用共享目录顺序执行（未创建独立 Worktree）',
+                repositoryRoot: gitInfo.repositoryRoot,
+              }
+            }
+          } else if (isWriteExecution || worktreeMode === 'worktree' || worktreeMode === 'isolated_clean') {
+            const ready = runtime.checkDispatchReady(scope.teamSessionId, input.taskId, {
+              memberId: target.id,
+              connectorId: target.source === 'hosted' ? `hosted:${target.id}` : target.connector,
+              sandbox: target.source === 'hosted' ? 'host-controlled' : resolvedSandbox,
+              requestedSandbox,
+              approvals: input.approvals ?? 'ask',
+              writeScope: requestedWriteScope,
+            }, { checkWriteScope: false })
+            if (!ready.ok) return ready
+            const gitInfo = inspectGitWorkspace(resolvedCwd)
+            if (!gitInfo.isGit || !gitInfo.available) {
+              if (worktreeMode === 'worktree') {
+                return { ok: false, code: 'precondition_failed', detail: gitInfo.detail || 'target directory is not an available Git repository' }
+              }
+              worktreeFallback = {
+                reason: gitInfo.reason || 'not_git_repository',
+                detail: gitInfo.detail || '',
+                ...(gitInfo.repositoryRoot ? { repositoryRoot: gitInfo.repositoryRoot } : {}),
+              }
+            } else if (gitInfo.dirty && worktreeMode !== 'isolated_clean') {
+              const warned = runtime.recordWorktreeDirtyWarning(scope.teamSessionId, input.taskId, gitInfo, {
+                kind: caller?.kind || 'http_api',
+                id: caller?.actorId || scope.memberId || 'local-owner',
+              })
+              if (!warned.ok) return warned
+              return {
+                ok: false,
+                code: 'worktree_dirty',
+                detail: warned.worktreeWarning.detail,
+                worktreeWarning: warned.worktreeWarning,
+              }
+            } else {
+              preboundExecutionId = `exec-${randomUUID()}`
+              // 依赖链叠分支（Stacked Worktree）：若上游依赖任务在同一仓库的 Worktree 有已提交改动，则直接基于上游 headCommit 拉出新 Worktree
+              let stackedParent = null
+              const depIds = Array.isArray(foundTask.task.dependsOn) ? foundTask.task.dependsOn : []
+              for (let i = depIds.length - 1; i >= 0; i -= 1) {
+                const depTask = (snapshot.tasks ?? []).find((t) => t.taskId === depIds[i])
+                const depWt = depTask?.worktree
+                if (depTask?.state === 'completed' && depWt?.repositoryRoot) {
+                  const sameRepo = (process.platform === 'win32'
+                    ? depWt.repositoryRoot.toLowerCase() === gitInfo.repositoryRoot.toLowerCase()
+                    : depWt.repositoryRoot === gitInfo.repositoryRoot)
+                  if (!sameRepo) continue
+                  const liveDepWt = depWt.path && existsSync(depWt.path) ? inspectGitWorktreeDelivery(depWt) : depWt
+                  const depHead = liveDepWt?.headCommit || depWt.headCommit || ''
+                  if (depHead && depHead !== depWt.baseCommit && depHead !== gitInfo.baseCommit) {
+                    stackedParent = { taskId: depTask.taskId, branch: liveDepWt?.branch || depWt.branch || null, headCommit: depHead }
+                    break
+                  }
+                }
+              }
+              const hostWorktrees = safeGet('worktrees')
+              const wt = hostWorktrees?.concertoVerified === true
+                ? await createGitWorktreeWithHost({
+                    repositoryRoot: gitInfo.repositoryRoot,
+                    baseCommit: gitInfo.baseCommit,
+                    ...(stackedParent ? { baseRef: stackedParent.headCommit, stackedFromTaskId: stackedParent.taskId, stackedFromBranch: stackedParent.branch } : {}),
+                    taskId: input.taskId,
+                    executionId: preboundExecutionId,
+                    hostWorktrees,
+                  })
+                : createGitWorktree({
+                    repositoryRoot: gitInfo.repositoryRoot,
+                    baseCommit: gitInfo.baseCommit,
+                    ...(stackedParent ? { baseRef: stackedParent.headCommit, stackedFromTaskId: stackedParent.taskId, stackedFromBranch: stackedParent.branch } : {}),
+                    taskId: input.taskId,
+                    executionId: preboundExecutionId,
+                  })
+              if (wt.ok && (!requestedWriteScope || !scopesOverlap(requestedWriteScope, wt.worktree.path))) {
+                effectiveCwd = wt.worktree.path
+                worktree = {
+                  ...wt.worktree,
+                  ...(gitInfo.dirty ? { dirtySourceSkipped: true } : {}),
+                }
+              } else {
+                if (wt.ok) removeGitWorktree(wt.worktree)
+                if (worktreeMode === 'worktree') {
+                  return { ok: false, code: 'precondition_failed', detail: wt.ok ? 'worktree overlaps locked workspace' : (wt.detail || 'git worktree creation failed') }
+                }
+                worktreeFallback = {
+                  reason: wt.ok ? 'worktree_overlaps_workspace' : (wt.reason || 'worktree_create_failed'),
+                  detail: wt.ok ? 'temporary worktree overlaps source workspace' : (wt.detail || ''),
+                  repositoryRoot: gitInfo.repositoryRoot,
+                }
+              }
+            }
+          } else {
+            worktreeFallback = {
+              reason: 'read_only_task',
+              detail: '只读任务共享工作目录，不创建写入 Worktree',
+            }
+          }
+        }
+      }
+
+      const out = runner.dispatch({
+        scope: scope.teamSessionId,
+        taskId: input.taskId,
+        ...(preboundExecutionId ? { executionId: preboundExecutionId } : {}),
+        memberId: target.id,
+        roleKind: target.roleKind,
+        identity: { roleId: target.roleId ?? target.roleKind, source: target.source, toolProfile: cap.profile },
+        memberCapabilities: cap,
+        commandId: input.commandId,
+        cwd: effectiveCwd,
+        requestedWriteScope,
+        ...(input.worktreeMode !== undefined ? { worktreeMode: input.worktreeMode } : {}),
+        ...(worktree ? { worktree } : {}),
+        ...(worktreeFallback ? { worktreeFallback } : {}),
+        sandbox: resolvedSandbox,
+        requestedSandbox,
+        approvals: input.approvals ?? 'ask',
+        ...(blockedReason ? { dispatchBlockReason: blockedReason } : {}),
+        ...(input.skillRefs !== undefined ? { requestedSkillRefs: input.skillRefs } : {}),
+        ...(skillResolved?.deliveries.length > 0 ? { skillDeliveries: skillResolved.deliveries } : {}),
+        ...(typeof input.taskContext === 'string' && input.taskContext.trim() !== '' ? { taskContext: input.taskContext.trim() } : {}),
+        dispatchedBy: {
+          kind: caller?.kind || 'http_api',
+          actorId: caller?.actorId || scope.memberId || 'local-owner',
+          ...(caller?.callId ? { callId: caller.callId } : {}),
+        },
+        ...(target.source === 'hosted'
+          ? { hosted: { agentPreset: `${scope.teamId}--${target.id}`, memberId: target.id } }
+          : (target.source === 'api'
+            ? { apiMember: { baseUrl: target.baseUrl, apiKey: store.resolveApiKey(scope.teamId, target), model: target.model } }
+            : { connector: target.connector })),
+      })
+      if (worktree && (!out?.ok || !out?.executionId)) {
+        removeGitWorktree(worktree)
+      }
+      return dispatchResponse(out)
+    },
+    async dispatchReview(input, caller = { kind: 'http_api', actorId: 'local-owner' }, automatic = null) {
+      const owned = automatic ?? ownedRun(input)
+      if (!automatic && !owned.ok) return owned
+      const { scope, metadata } = owned
+      const members = metadata.members
+      for (const field of ['memberId', 'member']) if (input[field] !== undefined && (typeof input[field] !== 'string' || !input[field].trim())) return { ok: false, code: 'invalid', detail: `${field} must be a non-empty string` }
+      const extraValid = validateSkillAndTaskContextInput(input)
+      if (!extraValid.ok) return extraValid.error
+      const snapshot = runtime.getStatus(scope.teamSessionId)
+      const capabilitiesFor = (member) => inspectMemberCapabilitySync(scope.teamId, member, snapshot, 'reviewer')
+      let autoTarget
+      if (automatic) {
+        const candidates = members.filter((member) => member.roleKind === 'reviewer' && member.id !== automatic.pending.memberId)
+          .filter((member) => {
+            if (member.source !== 'hosted') return connectorRegistry.get(member.connector)?.capabilities.dynamicTools === true
+            const cap = capabilitiesFor(member)
+            return cap.profile === 'readonly' && cap.fileRead && !cap.fileWrite &&
+              cap.actualTools.includes('read') && !cap.actualTools.some((tool) => ['write', 'edit', 'apply_patch', 'pwsh', 'bash'].includes(tool)) &&
+              !['preset_unreloaded', 'preset_stale', 'preset_broken'].includes(cap.verificationStatus)
+          })
+        if (candidates.length !== 1) return { ok: false, code: 'capability_mismatch', detail: candidates.length
+          ? '有多位可用的独立审查成员，请由指挥者选择。' : '没有可自动派发的只读独立审查成员，请检查团队配置。' }
+        autoTarget = candidates[0]
+      }
+      const wantedMember = input.memberId ?? input.member ?? ''
+      const target = autoTarget ?? (wantedMember
+        ? members.find((m) => m.id === wantedMember)
+        : members.find((m) => m.roleKind === 'reviewer'))
+      if (!target) return { ok: false, code: 'invalid', detail: 'reviewer member is not in the frozen team configuration' }
+      if (target.roleKind !== 'reviewer') return { ok: false, code: 'invalid', detail: `member "${target.id}" is ${target.roleKind}, not reviewer` }
+
+      const foundTask = runtime.getTask({ taskId: input.taskId }, scope.teamSessionId)
+      if (!foundTask.ok) return foundTask
+
+      const cap = capabilitiesFor(target)
+      if (target.source === 'hosted') {
+        if (cap.coordinatorOnly || cap.profile === 'none') {
+          return { ok: false, code: 'capability_mismatch', detail: `审查成员 "${target.id}" 配置为仅协调（toolProfile: none），无法读取工作区证据` }
+        }
+        if (['preset_unreloaded', 'preset_stale', 'preset_broken'].includes(cap.verificationStatus)) {
+          return { ok: false, code: 'capability_mismatch', detail: `审查成员 "${target.id}" 预设未就绪（${cap.verificationStatus}），请先在设置 -> Concerto 重新生成并重载` }
+        }
+      } else if (target.source === 'api') {
+        if (!target.baseUrl || !target.model) {
+          return { ok: false, code: 'capability_mismatch', detail: `自定义 API 审查成员 "${target.id}" 缺少 baseUrl 或 model` }
+        }
+      } else if (!connectorRegistry.get(target.connector)) {
+        return { ok: false, code: 'capability_mismatch', detail: `外部审查成员 "${target.id}" 所需连接器 "${target.connector}" 未注册` }
+      }
+
+      const skillResolved = runtime.resolveSkillRefsForDispatch(scope.teamSessionId, input.skillRefs, {
+        roleKind: 'reviewer',
+        capabilities: cap,
+      })
+      if (!skillResolved.ok) return skillResolved
+
+      const liveCmdCwd = resolveSessionCwd(host.sessions.get(scope.sessionId))
+      const targetExecId = automatic?.pending.executionId ?? foundTask.task.executionId ?? null
+      const targetWorkerExec = targetExecId
+        ? (snapshot.executions ?? []).find((e) => e.executionId === targetExecId)
+        : null
+      const resolvedCwd = foundTask.task.retryCwd || automatic?.pending.cwd || targetWorkerExec?.worktree?.path || targetWorkerExec?.writeScope || metadata.cwd || liveCmdCwd || defaultCwd
+      const reviewWorktree = foundTask.task.retryCwd
+        ? (foundTask.task.retryWorktree ?? targetWorkerExec?.worktree ?? null)
+        : (targetWorkerExec?.worktree ?? foundTask.task.worktree ?? null)
+      const reviewFallback = targetWorkerExec?.worktreeFallback ?? foundTask.task.worktreeFallback ?? null
+
+      return runner.dispatchReview({
+        scope: scope.teamSessionId,
+        taskId: input.taskId,
+        memberId: target.id,
+        identity: { roleId: target.roleId ?? 'reviewer', source: target.source, toolProfile: cap.profile },
+        memberCapabilities: cap,
+        commandId: input.commandId,
+        ...(automatic ? { targetExecutionId: automatic.pending.executionId, targetResultId: automatic.pending.resultId } : {}),
+        cwd: resolvedCwd,
+        ...(reviewWorktree ? { worktree: reviewWorktree } : {}),
+        ...(reviewFallback ? { worktreeFallback: reviewFallback } : {}),
+        approvals: input.approvals ?? 'ask',
+        ...(input.skillRefs !== undefined ? { requestedSkillRefs: input.skillRefs } : {}),
+        ...(skillResolved.deliveries.length > 0 ? { skillDeliveries: skillResolved.deliveries } : {}),
+        ...(typeof input.taskContext === 'string' && input.taskContext.trim() !== '' ? { taskContext: input.taskContext.trim() } : {}),
+        dispatchedBy: {
+          kind: caller?.kind || 'http_api',
+          actorId: caller?.actorId || scope.memberId || 'local-owner',
+          ...(caller?.callId ? { callId: caller.callId } : {}),
+        },
+        ...(target.source === 'hosted'
+          ? { hosted: { agentPreset: `${scope.teamId}--${target.id}`, memberId: target.id } }
+          : (target.source === 'api'
+            ? { apiMember: { baseUrl: target.baseUrl, apiKey: store.resolveApiKey(scope.teamId, target), model: target.model } }
+            : { connector: target.connector })),
+      })
+    },
+    cancel(input) {
+      const owned = ownedRun(input)
+      if (!owned.ok) return owned
+      if (input.executionId !== undefined && (typeof input.executionId !== 'string' || !input.executionId.trim())) return { ok: false, code: 'invalid', detail: 'executionId must be a non-empty string' }
+      return runner.cancel(owned.scope.teamSessionId, input.taskId, { kind: 'user', id: 'local-owner' }, input)
+    },
+    async unblock(input) {
+      const owned = ownedRun(input)
+      if (!owned.ok) return owned
+      const { teamSessionId, sessionId } = owned.scope
+      const out = runtime.unblockTask(teamSessionId, input, { kind: 'user', id: 'local-owner' })
+      if (!out.ok || out.replayed) return out
+      // 解除阻塞是单次明确意图：不排队、立刻接力或唤醒指挥者，否则用户会以为点了没反应。
+      const snapshot = runtime.getStatus(teamSessionId)
+      const decision = resolveUiWakeTarget({
+        action: 'unblock',
+        paused: snapshot?.paused === true,
+        goalCompletion: Boolean(snapshot?.goalCompletion),
+        disposing,
+      })
+      if (decision === 'none') return { ...out, agentWake: 'none' }
+      if (decision === 'skipped_paused') return { ...out, agentWake: 'skipped_paused' }
+      const cascaded = await triggerAutoCascade(teamSessionId, sessionId)
+      if (cascaded.length > 0) return { ...out, agentWake: 'cascaded', cascaded }
+      const task = (snapshot.tasks ?? []).find((item) => item.taskId === input?.taskId)
+      const woke = await wakeCommanderWithActions(teamSessionId, [{
+        teamSessionId,
+        type: 'unblock',
+        taskId: task?.taskId || input?.taskId || '',
+        taskTitle: task?.title || '',
+        summary: `任务 ${task?.taskId || input?.taskId || ''} 已由用户解除阻塞${input?.reason ? `（${input.reason}）` : ''}`,
+        detail: task?.blockedReason ? `原阻塞原因：${task.blockedReason}` : '',
+      }], { sessionId, reason: 'unblock' })
+      return { ...out, agentWake: woke ? 'woke_commander' : 'none' }
+    },
+    /**
+     * 双通道「随时插话」：能直达就直达，能续跑就续跑，做不到就诚实转交指挥者。
+     * 所有送达结论都来自真实 controller.prompt 接受或 afterTurn 的 accepted()，
+     * 绝不在没有通道时伪造 delivered。
+     */
+    async steer(input) {
+      const owned = ownedRun({ ...input, commandId: input?.commandId || `steer-${randomUUID()}` })
+      if (!owned.ok) return owned
+      const { teamSessionId, sessionId } = owned.scope
+      const text = typeof input?.text === 'string' ? input.text.trim() : ''
+      if (!text) return { ok: false, code: 'invalid', detail: '插话内容不能为空。' }
+      const requestedTaskId = typeof input?.taskId === 'string' ? input.taskId.trim() : ''
+      const requestedExecutionId = typeof input?.executionId === 'string' ? input.executionId.trim() : ''
+      const snapshot = runtime.getStatus(teamSessionId)
+      const ACTIVE = ['running', 'waiting_input', 'waiting_approval']
+      const requestedExec = requestedExecutionId
+        ? (snapshot.executions ?? []).find((item) => item.executionId === requestedExecutionId) || null
+        : null
+      const taskId = requestedTaskId || requestedExec?.taskId || ''
+      if (!taskId) return { ok: false, code: 'invalid', detail: 'taskId 或 executionId 必填。' }
+      const task = (snapshot.tasks ?? []).find((item) => item.taskId === taskId)
+      if (!task) return { ok: false, code: 'not_found', detail: `task ${taskId} not found` }
+      if (['completed', 'cancelled'].includes(task.state)) {
+        return { ok: false, code: 'precondition_failed', detail: '此任务已结束，无法再中途插话。' }
+      }
+      const exec = requestedExec && ACTIVE.includes(requestedExec.state) && requestedExec.taskId === taskId
+        ? requestedExec
+        : [...(snapshot.executions ?? [])].reverse().find((item) => item.taskId === taskId && ACTIVE.includes(item.state)) || null
+      const hostSessionId = exec ? executionHostSessionById.get(exec.executionId) || '' : ''
+      // Hosted 执行只走宿主通道：宿主拒绝 steer 与 queue 时必须诚实转交指挥者，
+      // 不能落到 runner 的 next-turn 队列（hosted wrapper 无 afterTurn，会假造送达）。
+      const canQueue = Boolean(exec && !hostSessionId && runner.canQueueSteer(exec.executionId))
+      const intended = hostSessionId ? 'steered_hosted' : (canQueue ? 'queued_next_turn' : 'fallback_commander')
+      const memberId = exec?.memberId || task.memberId || (typeof input?.memberId === 'string' ? input.memberId.trim() : '') || null
+      // 先落事实（受 commandId 幂等保护）：重试同一 commandId 不会二次注入成员会话。
+      const recorded = runtime.recordTaskSteer(teamSessionId, {
+        taskId,
+        executionId: exec?.executionId ?? null,
+        memberId,
+        text,
+        delivery: intended,
+        commandId: input?.commandId,
+      }, { kind: 'user', id: 'local-owner' })
+      if (!recorded.ok || recorded.replayed) return recorded
+      const steer = recorded.steer
+      const controller = safeGet('sessionController')
+      const steerPrompt = [
+        `[Concerto 用户中途插话] 用户在任务 ${taskId}${task.title ? `「${task.title}」` : ''} 执行过程中补充了以下纠偏，请结合它继续当前任务，不要重头重做：`,
+        text,
+      ].join('\n')
+
+      // 路径 1：Hosted 活跃成员 → 直注该 Worker 会话，注入被拒则降级投递队列。
+      if (hostSessionId && typeof controller?.prompt === 'function' && host.sessions?.get?.(hostSessionId)) {
+        let usedMode = ''
+        try {
+          const ack = await controller.prompt({
+            requestId: `req-steer-${steer.steerId}`,
+            sessionId: hostSessionId,
+            mode: 'steer',
+            content: [{ type: 'text', text: steerPrompt }],
+          }, new AbortController().signal)
+          if (ack?.accepted !== false) usedMode = 'steer'
+        } catch (error) {
+          host.logger?.warn?.(error)
+        }
+        if (!usedMode) {
+          try {
+            const ack = await controller.prompt({
+              requestId: `req-steer-queue-${steer.steerId}`,
+              sessionId: hostSessionId,
+              mode: 'queue',
+              content: [{ type: 'text', text: steerPrompt }],
+            }, new AbortController().signal)
+            if (ack?.accepted !== false) usedMode = 'queue'
+          } catch (error) {
+            host.logger?.warn?.(error)
+          }
+        }
+        if (usedMode) {
+          const delivery = usedMode === 'steer' ? 'steered_hosted' : 'queued_hosted'
+          const marked = runtime.markSteerDelivered(teamSessionId, taskId, steer.steerId, delivery)
+          return {
+            ok: true,
+            steer: marked.ok ? marked.steer : steer,
+            delivery,
+            mode: usedMode,
+            executionId: exec?.executionId ?? null,
+            memberId,
+          }
+        }
+      }
+
+      // 路径 2：支持 next-turn 续跑的外部成员 → 排队，由真实 afterTurn 接受后才标记送达。
+      if (canQueue && exec) {
+        const queued = runner.queueSteer(teamSessionId, {
+          taskId,
+          executionId: exec.executionId,
+          steerId: steer.steerId,
+          text,
+        })
+        if (queued.ok) {
+          return { ok: true, steer, delivery: 'queued_next_turn', mode: 'queued_next_turn', executionId: exec.executionId, memberId }
+        }
+      }
+
+      // 路径 3：无活跃执行 / API 成员 / 不支持中途注入 → 如实转交指挥者跟进，不静默丢弃。
+      const notice = [
+        `[Concerto 成员插话转交] 用户在任务 ${taskId}${task.title ? `「${task.title}」` : ''} 执行期间插话，`,
+        exec ? '但该成员当前后端不支持中途注入（无下一步续跑通道）。' : '但当前没有活跃执行记录。',
+        '请调用 get_team_status 核对状态后，把以下纠偏通过合适通道（下一轮续跑、重新派发或等待成员结束）传达给成员：',
+        text,
+      ].join('\n')
+      let commanderQueued = false
+      if (!disposing && typeof controller?.prompt === 'function' && sessionId && host.sessions?.get?.(sessionId)) {
+        recordUiWakeHint(teamSessionId, '收到成员插话，已转交指挥者跟进')
+        try {
+          await controller.prompt({
+            requestId: `req-steer-fallback-${steer.steerId}`,
+            sessionId,
+            mode: 'queue',
+            content: [{ type: 'text', text: notice }],
+          }, new AbortController().signal)
+          commanderQueued = true
+        } catch (error) {
+          host.logger?.warn?.(error)
+        }
+      }
+      if (commanderQueued) {
+        const marked = runtime.markSteerDelivered(teamSessionId, taskId, steer.steerId, 'fallback_commander')
+        return {
+          ok: true,
+          steer: marked.ok ? marked.steer : steer,
+          delivery: 'fallback_commander',
+          commanderQueued: true,
+          executionId: exec?.executionId ?? null,
+          memberId,
+        }
+      }
+      return {
+        ok: true,
+        steer,
+        delivery: 'fallback_commander',
+        commanderQueued: false,
+        executionId: exec?.executionId ?? null,
+        memberId,
+        detail: '指挥者会话当前不可用；插话已记录在任务事实上，待指挥者恢复后跟进。',
+      }
+    },
+    async dispatchBatch(input, caller = { kind: 'http_api', actorId: 'local-owner' }) {
+      const owned = ownedRun({ ...input, commandId: input?.commandId || `batch-disp-${randomUUID()}` })
+      if (!owned.ok) return owned
+      const list = Array.isArray(input?.dispatches) ? input.dispatches : []
+      if (list.length === 0 || list.length > 8) {
+        return { ok: false, code: 'invalid', detail: 'dispatches must contain 1 to 8 items' }
+      }
+      const results = await Promise.all(list.map(async (item) => {
+        const out = await tasks.dispatch({
+          sessionId: owned.scope.sessionId,
+          ...item,
+        }, caller)
+        return { taskId: item?.taskId ?? null, memberId: item?.memberId ?? out?.memberId ?? null, ...out }
+      }))
+      const dispatchedCount = results.filter((r) => r?.ok).length
+      return {
+        ok: dispatchedCount > 0,
+        dispatchedCount,
+        failedCount: results.length - dispatchedCount,
+        results,
+      }
+    },
+    async failover(input) {
+      const owned = ownedRun({ ...input, commandId: input?.commandId || `failover-${randomUUID()}` })
+      if (!owned.ok) return owned
+      const { scope } = owned
+      const taskId = typeof input?.taskId === 'string' ? input.taskId.trim() : ''
+      const targetMemberId = typeof input?.memberId === 'string' ? input.memberId.trim() : ''
+      if (!taskId || !targetMemberId) {
+        return { ok: false, code: 'invalid', detail: 'taskId and memberId are required' }
+      }
+      const found = runtime.getTask({ taskId }, scope.teamSessionId)
+      if (!found.ok) return found
+      let task = found.task
+      if (task.state === 'blocked') {
+        const unblocked = runtime.unblockTask(scope.teamSessionId, {
+          taskId,
+          expectedUpdatedAt: task.updatedAt,
+          reason: `跨成员换人接力修复 → ${targetMemberId}`,
+          commandId: `failover-unblock-${input?.commandId || Date.now()}`,
+        }, { kind: 'user', id: 'local-owner' })
+        if (!unblocked.ok) return unblocked
+        task = runtime.getTask({ taskId }, scope.teamSessionId).task ?? task
+      }
+      if (task.state !== 'pending') {
+        return { ok: false, code: 'precondition_failed', detail: `仅可对 pending 或 blocked 任务发起换人接力（当前：${task.state}）` }
+      }
+
+      const handoffLines = [
+        '[跨成员交接上下文 / Failover Handoff]',
+        `你正在接手上一位成员（${task.memberId || '前任成员'}，已尝试 ${task.attempt || 0} 次）未通过验收或受阻的任务，请避免重复犯错并直接修复交付。`,
+      ]
+      if (task.blockedReason) handoffLines.push(`- 阻塞原因：${task.blockedReason}`)
+      if (task.review?.verdict === 'fail' && task.review.reason) {
+        handoffLines.push(`- 上次审查未通过原因：${task.review.reason}`)
+      }
+      if (task.lastVerification && task.lastVerification.ok === false) {
+        handoffLines.push(`- 验证门禁失败：\`${task.lastVerification.command}\` (exit ${task.lastVerification.exitCode})`)
+        if (task.lastVerification.output) {
+          handoffLines.push(`- 验证报错日志片段：\n\`\`\`\n${String(task.lastVerification.output).slice(-1500)}\n\`\`\``)
+        }
+      }
+      if (task.worktree?.path) {
+        const diffInfo = inspectGitWorktreeDiff(task.worktree, { maxChars: 3500 })
+        if (diffInfo?.ok) {
+          handoffLines.push(`- 上次尝试 Worktree 分支：${task.worktree.branch || '(detached)'}`)
+          if (diffInfo.stat) handoffLines.push(`- 上次改动概览：\n${diffInfo.stat}`)
+          if (diffInfo.diff) handoffLines.push(`- 上次改动 Diff 摘录：\n\`\`\`diff\n${diffInfo.diff}\n\`\`\``)
+        }
+      }
+      if (typeof input?.note === 'string' && input.note.trim()) {
+        handoffLines.push(`- 用户补充说明：${input.note.trim().slice(0, 600)}`)
+      }
+      const handoffContext = handoffLines.join('\n').slice(0, 14000)
+
+      return await tasks.dispatch({
+        sessionId: scope.sessionId,
+        taskId,
+        memberId: targetMemberId,
+        commandId: input?.commandId || `failover-disp-${taskId}-${Date.now()}`,
+        taskContext: handoffContext,
+        ...(input?.worktreeMode ? { worktreeMode: input.worktreeMode } : {}),
+      }, { kind: 'ui_failover', actorId: 'local-owner' })
+    },
+    review(input) {
+      const owned = ownedRun(input)
+      if (!owned.ok) return owned
+      const scope = owned.scope.teamSessionId
+      const access = runtime.authorizeTask(scope, input, owned.scope, 'submit_review')
+      if (!access.ok) return access
+      if (input.verdict === 'fail' && (typeof input.reason !== 'string' || !input.reason.trim())) {
+        return { ok: false, code: 'invalid', detail: 'review fail reason required' }
+      }
+      const reason = typeof input.reason === 'string' && input.reason.trim()
+        ? input.reason.trim()
+        : (input.verdict === 'pass' ? '用户确认验收通过' : '')
+      const out = runtime.submitReview({ ...input, reason }, scope, { kind: 'user', id: 'local-owner' })
+      if (out.ok && !out.replayed) {
+        const snapshot = runtime.getStatus(scope)
+        const sessionId = owned.scope.sessionId
+        const controller = safeGet('sessionController')
+        const canWake = !disposing && snapshot && !snapshot.goalCompletion && !snapshot.paused
+          && sessionId && host.sessions?.get?.(sessionId) && typeof controller?.prompt === 'function'
+        if (canWake) {
+          const wakeKey = `${scope}:user-review:${input.commandId || out.reviewId || input.taskId}`
+          if (!settledCommanderWakes.has(wakeKey)) {
+            settledCommanderWakes.add(wakeKey)
+            const reviewText = `[Concerto 用户验收结论] 任务 ${input.taskId} 已由用户提交验收结论（verdict=${input.verdict}，taskState=${out.state}）。请调用 get_team_status，同步勾选计划清单并刷新 update_team_view，然后继续派发后续任务或调用 submit_decision(finish_goal) 结项。`
+            queueMicrotask(async () => {
+              try {
+                if (disposing) return
+                await controller.prompt({
+                  requestId: `req-user-review-${input.commandId || out.reviewId || input.taskId}`,
+                  sessionId,
+                  mode: 'queue',
+                  content: [{ type: 'text', text: reviewText }],
+                }, new AbortController().signal)
+              } catch (error) {
+                host.logger?.warn?.(error)
+              }
+            })
+          }
+        }
+      }
+      return out
+    },
+    async reviewFeedback(input) {
+      const owned = ownedRun(input)
+      if (!owned.ok) return owned
+      const { teamSessionId, sessionId } = owned.scope
+      const out = runtime.reviewFeedback(teamSessionId, input, { kind: 'user', id: 'local-owner' })
+      if (!out.ok || out.replayed) return out
+      if (!['create', 'reply'].includes(input?.action)) return out
+      const snapshot = runtime.getStatus(teamSessionId)
+      const taskId = typeof input?.taskId === 'string' ? input.taskId : ''
+      const task = (snapshot?.tasks ?? []).find((item) => item.taskId === taskId)
+      const hosted = activeHostedExecution(snapshot, taskId)
+      const decision = resolveUiWakeTarget({
+        action: 'review_feedback',
+        paused: snapshot?.paused === true,
+        goalCompletion: Boolean(snapshot?.goalCompletion),
+        disposing,
+        hostedMemberSessionId: hosted?.hostSessionId || '',
+      })
+      if (decision === 'none') return { ...out, agentWake: 'none' }
+      // 尊重用户的暂停意图：暂停期间静默记录意见，不越权唤醒 Agent。
+      if (decision === 'skipped_paused') return { ...out, agentWake: 'skipped_paused' }
+      const actionSummary = input.action === 'create' ? '用户新增了一条审查意见' : '用户补交了修订证据/回复'
+      if (decision === 'member') {
+        recordUiWakeHint(teamSessionId)
+        const notified = await promptMemberSession(hosted.hostSessionId, [
+          `[Concerto 用户审查意见] ${actionSummary}（${taskId}${task?.title ? `「${task.title}」` : ''}）。`,
+          String(out.feedback?.text || input?.text || '').slice(0, 1200),
+          '请调用 get_task 查看该意见，并在当前回合内按意见修订或说明为何不采纳。',
+        ].join('\n'))
+        return { ...out, agentWake: notified ? 'notified_member' : 'none' }
+      }
+      uiActionBridge.schedule(`${teamSessionId}:${taskId || 'run'}:review`, {
+        teamSessionId,
+        type: 'review_feedback',
+        taskId,
+        taskTitle: task?.title || '',
+        summary: actionSummary,
+        detail: String(out.feedback?.text || input?.text || '').slice(0, 600),
+      })
+      return { ...out, agentWake: 'scheduled_commander' }
+    },
+    answer(input) {
+      const owned = ownedRun(input)
+      if (!owned.ok) return owned
+      if (input?.decision === 'accept' && typeof input?.whitelistCommand === 'string' && input.whitelistCommand.trim()) {
+        runtime.setApprovalRules(owned.scope.teamSessionId, { addPrefix: input.whitelistCommand.trim() })
+      }
+      return runner.answer(owned.scope.teamSessionId, input, { kind: 'user', id: 'local-owner' })
+    },
+    async adjudicate(input) {
+      const owned = ownedRun(input)
+      if (!owned.ok) return owned
+      return executeAdjudication(owned.scope.teamSessionId, input, { kind: 'user', id: 'local-owner' })
+    },
+  }
+
+  const recovery = {
+    listUnknown() {
+      return runtime.listRecoveryRuns().map((row) => ({
+        ...row,
+        originalCommanderSessionAlive: Boolean(row.commanderSessionId && host.sessions?.get?.(row.commanderSessionId)),
+        hostedAgentAlive: row.nativeSessionRef?.backend === 'hosted' && row.nativeSessionRef?.sessionId
+          ? Boolean(host.agents?.get?.(String(row.nativeSessionRef.sessionId)))
+          : false,
+        lastReconcile: reconcileCache.get(row.executionId) ?? null,
+      }))
+    },
+    async reconcile(input = {}) {
+      const teamSessionId = typeof input.teamSessionId === 'string' && input.teamSessionId ? input.teamSessionId : ''
+      const taskId = typeof input.taskId === 'string' && input.taskId ? input.taskId : ''
+      const executionId = typeof input.executionId === 'string' && input.executionId ? input.executionId : ''
+      if (!teamSessionId || !executionId) return { ok: false, code: 'invalid', detail: 'teamSessionId and executionId required' }
+      if (!runtime.listRuns().some((r) => r.teamSessionId === teamSessionId)) return { ok: false, code: 'not_found', detail: 'persisted team run not found' }
+      const snap = runtime.getStatus(teamSessionId)
+      const ex = (snap.executions ?? []).find((e) => e.executionId === executionId && (!taskId || e.taskId === taskId))
+      if (!ex) return { ok: false, code: 'not_found', detail: 'execution not found' }
+      if (ex.state !== 'unknown') return { ok: false, code: 'precondition_failed', detail: `execution is in state ${ex.state}` }
+      const rec = await verifyBackendStopped(ex)
+      const recorded = { ...rec, checkedAt: new Date().toISOString() }
+      reconcileCache.set(executionId, recorded)
+      return { ok: true, teamSessionId, taskId: ex.taskId, executionId, ...recorded }
+    },
+    async adjudicate(input = {}) {
+      if (typeof input?.commandId !== 'string' || !input.commandId) return { ok: false, code: 'invalid', detail: 'commandId required' }
+      let scope = typeof input.teamSessionId === 'string' && input.teamSessionId ? input.teamSessionId : ''
+      if (!scope && typeof input.executionId === 'string' && input.executionId) {
+        const hit = runtime.listRecoveryRuns().find((r) => r.executionId === input.executionId)
+        if (hit) scope = hit.teamSessionId
+      }
+      if (!scope && typeof input.sessionId === 'string' && input.sessionId) {
+        const bound = scopeOf(host.sessions.get(input.sessionId))
+        if (!bound || bound.roleKind !== 'commander') return { ok: false, code: 'unauthorized', detail: 'a managed commander session is required' }
+        scope = bound.teamSessionId
+      }
+      if (!scope || !runtime.listRuns().some((r) => r.teamSessionId === scope)) {
+        return { ok: false, code: 'not_found', detail: 'persisted team run not found in local runtime' }
+      }
+      return executeAdjudication(scope, input, { kind: 'user', id: 'local-owner-recovery' })
+    },
+  }
+
+  const listRuns = () => runtime.listRuns().map((r) => ({
+    ...r,
+    commanderSessionAlive: Boolean(r.commanderSessionId && host.sessions?.get?.(r.commanderSessionId)),
+  }))
+
+  const listProjects = (runs = runtime.listRuns()) => {
+    const projects = new Map()
+    for (const run of runs.toReversed()) {
+      if (!run.projectId || !run.commanderSessionId) continue
+      const selected = projects.get(run.projectId)
+      if (!selected || (selected.completed && !run.completed)) projects.set(run.projectId, run)
+    }
+    return [...projects.values()]
+  }
+
+  const createTeamSession = async (record, input, project = null) => {
+    const controller = safeGet('sessionController')
+    if (!controller || typeof controller.create !== 'function') {
+      return { ok: false, code: 'host_unavailable', detail: 'sessionController unavailable' }
+    }
+    const wsReg = safeGet('workspaceRegistry')
+    const cwd = (typeof input.cwd === 'string' && input.cwd.trim()) || project?.cwd || ''
+    let ws = null
+    if (typeof input.workspaceId === 'string' && input.workspaceId.trim() !== '') {
+      ws = wsReg?.get?.(input.workspaceId.trim()) ?? null
+      if (!ws && wsReg) return { ok: false, code: 'not_found', detail: `workspace "${input.workspaceId}" not found` }
+    } else if (cwd) {
+      ws = await ensureWorkspaceForCwd(cwd)
+      if (!ws && wsReg && typeof wsReg.create === 'function') {
+        return { ok: false, code: 'invalid', detail: `目录不可用作工作区：${cwd}` }
+      }
+    } else if (typeof wsReg?.list === 'function') {
+      const existing = wsReg.list()
+      if (Array.isArray(existing) && existing.length > 0) ws = existing[0]
+    }
+    const fallbackCwd = cwd || defaultCwd || undefined
+    try {
+      const createReq = ws?.id
+        ? { workspaceId: ws.id, agentPreset: record.id }
+        : { ...(fallbackCwd ? { cwd: fallbackCwd } : {}), agentPreset: record.id }
+      const sessionCwd = ws?.path ?? fallbackCwd ?? null
+      const launch = { record, projectId: project?.projectId, cwd: sessionCwd, workspaceId: ws?.id, creating: true }
+      // DSH can evaluate tool scope during create, before it returns the new session ID.
+      const created = await commanderLaunch.run(launch, async () => {
+        try { return await controller.create(createReq) } finally { launch.creating = false }
+      })
+      const sessionId = created?.sessionId ?? created?.value?.sessionId ?? created?.session?.id
+      if (!sessionId) return { ok: false, code: 'create_failed', detail: JSON.stringify(created ?? null) }
+      const sid = String(sessionId)
+      const teamSessionId = `run-${sid}`
+      const projectId = project?.projectId ?? `project-${sid}`
+      const bound = runtime.bindSession(sid, teamSessionId, commanderMetadata(record, projectId, sessionCwd, ws?.id))
+      if (!bound.ok) return bound
+      commanderHostSessionByRun.set(teamSessionId, sid)
+      if (ws?.attachSession && !(ws.sessionIds ?? []).includes(sid)) {
+        try { await ws.attachSession(sid) } catch { /* ignore */ }
+      }
+      if (typeof input.initialPrompt === 'string' && input.initialPrompt.trim() !== '' && typeof controller.prompt === 'function') {
+        await controller.prompt({
+          requestId: `req-${randomUUID()}`,
+          sessionId: sid,
+          mode: 'queue',
+          content: [{ type: 'text', text: input.initialPrompt.trim() }],
+        })
+      }
+      return { ok: true, sessionId: sid, teamSessionId, projectId, teamId: record.id, workspaceId: ws?.id ?? null, cwd: sessionCwd }
+    } catch (error) {
+      return { ok: false, code: 'launch_failed', detail: String(error?.message || error) }
+    }
+  }
+
+  const launchTeamSession = async (input = {}) => {
+    const teamId = typeof input?.teamId === 'string' ? input.teamId.trim() : ''
+    if (!teamId) return { ok: false, code: 'invalid', detail: 'teamId required' }
+    const record = store.getTeam(teamId)
+    const projectId = input.projectId
+    if (projectId === undefined) {
+      return record ? createTeamSession(record, input) : { ok: false, code: 'not_found', detail: `team "${teamId}" not found` }
+    }
+    if (typeof projectId !== 'string' || !projectId.trim()) {
+      return { ok: false, code: 'invalid', detail: 'projectId must identify an existing project' }
+    }
+    const project = listProjects().find((run) => run.projectId === projectId)
+    if (!project) return { ok: false, code: 'not_found', detail: '找不到所选项目' }
+    if (!project.completed) {
+      return {
+        ok: true, resumed: true, projectId, teamId: project.teamId,
+        sessionId: project.commanderSessionId, teamSessionId: project.teamSessionId,
+        cwd: project.cwd, workspaceId: project.workspaceId,
+      }
+    }
+    if (!record) return { ok: false, code: 'not_found', detail: `team "${teamId}" not found` }
+    if (startingProjects.has(projectId)) return { ok: false, code: 'conflict', detail: '项目正在启动，请稍后再试' }
+    startingProjects.add(projectId)
+    try { return await createTeamSession(record, input, project) } finally { startingProjects.delete(projectId) }
+  }
+
+  const revealSession = async (input = {}) => {
+    const requestedRun = typeof input?.teamSessionId === 'string' && input.teamSessionId ? input.teamSessionId : ''
+    let sessionId = typeof input?.sessionId === 'string' && input.sessionId ? input.sessionId : ''
+    let run = null
+    if (requestedRun) {
+      run = runtime.listRuns().find((r) => r.teamSessionId === requestedRun) ?? null
+      if (!sessionId && run?.commanderSessionId) sessionId = run.commanderSessionId
+    } else if (sessionId) {
+      const bound = runtime.getBinding(sessionId)
+      if (bound) run = runtime.listRuns().find((r) => r.teamSessionId === bound.teamSessionId) ?? null
+    }
+    if (!sessionId) return { ok: false, code: 'not_found', detail: 'sessionId or teamSessionId required' }
+    let attachedWorkspaceId = run?.workspaceId ?? null
+    const targetCwd = run?.cwd ?? null
+    if (targetCwd) {
+      const ws = await ensureWorkspaceForCwd(targetCwd)
+      if (ws?.id) {
+        attachedWorkspaceId = ws.id
+        if (typeof ws.attachSession === 'function' && !(ws.sessionIds ?? []).includes(sessionId)) {
+          try { await ws.attachSession(sessionId) } catch { /* already attached or archival state */ }
+        }
+      }
+    }
+    return {
+      ok: true,
+      sessionId,
+      teamSessionId: run?.teamSessionId ?? (requestedRun || `run-${sessionId}`),
+      workspaceId: attachedWorkspaceId,
+      cwd: targetCwd,
+      live: Boolean(host.sessions?.get?.(sessionId)),
+    }
+  }
+  /**
+   * Phase 1：DSH bundle 生成/重载已随旧插件宿主退役，桌面工作台不再安装插件包。
+   * 保留显式的能力边界，方便旧客户端得到明确答复而不是静默失败。
+   */
+  const spawnSpike = async () => ({
+    ok: false,
+    code: 'host_unavailable',
+    detail: 'Phase 1 桌面工作台不创建平台托管会话（Hosted Agent），请使用外部桌面端连接器',
+  })
+
+  // 只读探针：确认桌面服务工作正常（不入库、不安装、不写盘）
+  const probe = async () => ({
+    ok: true,
+    desktop: true,
+    apiBase: base,
+    stateDir,
+    rendererDir,
+    streaming: true,
+    teams: store.listTeams().length,
+    runs: runtime.listRuns().length,
+    tools: {
+      get_team_status: Boolean(hostTools.get('get_team_status')),
+      submit_decision: Boolean(hostTools.get('submit_decision')),
+      dispatch_task: Boolean(hostTools.get('dispatch_task')),
+      dispatch_review: Boolean(hostTools.get('dispatch_review')),
+      report_progress: Boolean(hostTools.get('report_progress')),
+      submit_result: Boolean(hostTools.get('submit_result')),
+      submit_review: Boolean(hostTools.get('submit_review')),
+    },
+  })
+
+  const getRunSnapshot = (teamSessionId) => {
+    const key = typeof teamSessionId === 'string' ? teamSessionId.trim() : ''
+    if (!key || !runtime.listRuns().some((r) => r.teamSessionId === key)) {
+      return { ok: false, code: 'not_found', detail: 'team session not found' }
+    }
+    return { ok: true, teamSessionId: key, snapshot: runtime.getStatus(key) }
+  }
+
+  const exportRunReport = ({ sessionId, runId } = {}) => {
+    let teamSessionId = typeof runId === 'string' && runId.trim() ? runId.trim() : ''
+    if (!teamSessionId && typeof sessionId === 'string' && sessionId.trim()) {
+      const owned = ownedRun({ sessionId: sessionId.trim(), commandId: `report-${sessionId.trim()}` })
+      if (!owned.ok) return owned
+      teamSessionId = owned.scope.teamSessionId
+    }
+    if (!teamSessionId) return { ok: false, code: 'invalid', detail: 'sessionId or runId is required' }
+    const snapshot = runtime.getStatus(teamSessionId)
+    if (!snapshot) return { ok: false, code: 'not_found', detail: `run "${teamSessionId}" not found` }
+    const team = snapshot.metadata?.teamId ? store.getTeam(snapshot.metadata.teamId)?.team ?? null : null
+    return buildCloseoutReport({ snapshot, team })
+  }
+
+  const teamMemory = {
+    get({ sessionId } = {}) {
+      const owned = ownedRun({ sessionId, commandId: `mem-get-${sessionId || 'x'}` })
+      if (!owned.ok) return owned
+      return runtime.getTeamMemory(owned.scope.teamSessionId)
+    },
+    upsertSkill(input = {}) {
+      const owned = ownedRun({ ...input, commandId: input.commandId || `mem-skill-${Date.now()}` })
+      if (!owned.ok) return owned
+      return runtime.upsertTeamMemorySkill(owned.scope.teamSessionId, input)
+    },
+    deleteSkill(input = {}) {
+      const owned = ownedRun({ ...input, commandId: input.commandId || `mem-skill-del-${Date.now()}` })
+      if (!owned.ok) return owned
+      return runtime.deleteTeamMemorySkill(owned.scope.teamSessionId, input)
+    },
+    upsertExperience(input = {}) {
+      const owned = ownedRun({ ...input, commandId: input.commandId || `mem-exp-${Date.now()}` })
+      if (!owned.ok) return owned
+      return runtime.upsertTeamMemoryExperience(owned.scope.teamSessionId, input)
+    },
+    deleteExperience(input = {}) {
+      const owned = ownedRun({ ...input, commandId: input.commandId || `mem-exp-del-${Date.now()}` })
+      if (!owned.ok) return owned
+      return runtime.deleteTeamMemoryExperience(owned.scope.teamSessionId, input)
+    },
+    importMemory(input = {}) {
+      const owned = ownedRun({ ...input, commandId: input.commandId || `mem-imp-${Date.now()}` })
+      if (!owned.ok) return owned
+      return runtime.importTeamMemory(owned.scope.teamSessionId, input)
+    },
+  }
+
+  const suggestRun = async (input) => {
+    const owned = ownedRun(input)
+    if (!owned.ok) return owned
+    const { teamSessionId, sessionId } = owned.scope
+    const saved = runtime.recordUserSuggestion(teamSessionId, {
+      text: input?.text,
+      taskId: typeof input?.taskId === 'string' && input.taskId.trim() ? input.taskId.trim() : null,
+      commandId: input?.commandId,
+    }, { kind: 'user', id: 'local-owner' })
+    if (!saved.ok || saved.replayed) return saved
+
+    const promptMsg = `[Concerto 用户团队页实时建议]${saved.suggestion.taskId ? `（关联任务 ${saved.suggestion.taskId}）` : ''} 用户在团队运行期间补充了以下建议，请在当前或下一步调度中采纳并在团队视图/回复中反馈：\n${saved.suggestion.text}`
+    let delivery = 'recorded'
+    const controller = safeGet('sessionController')
+    if (sessionId && typeof controller?.prompt === 'function') {
+      try {
+        await controller.prompt({
+          requestId: `req-suggest-${saved.suggestion.suggestionId}`,
+          sessionId,
+          mode: 'queue',
+          content: [{ type: 'text', text: promptMsg }],
+        }, new AbortController().signal)
+        delivery = 'queued_commander'
+      } catch (err) {
+        host.logger?.warn?.(err)
+        delivery = 'recorded'
+      }
+    }
+    return { ...saved, delivery }
+  }
+
+  const previewWorkspaceFile = (input) => {
+    const owned = ownedRun({ ...input, commandId: input?.commandId || 'preview-read' })
+    if (!owned.ok) return owned
+    const rawPath = typeof input?.path === 'string' ? input.path.trim() : ''
+    if (!rawPath) return { ok: false, code: 'invalid', detail: 'path required' }
+    const snapshot = runtime.getStatus(owned.scope.teamSessionId)
+    const task = typeof input?.taskId === 'string' && input.taskId.trim()
+      ? (snapshot?.tasks ?? []).find((t) => t.taskId === input.taskId.trim())
+      : null
+    const roots = [
+      task?.worktree?.path,
+      task?.writeScope,
+      snapshot?.metadata?.cwd,
+      resolveSessionCwd(host.sessions?.get?.(owned.scope.sessionId)),
+      defaultCwd,
+    ].filter((r) => typeof r === 'string' && r.trim() && existsSync(r.trim()))
+    if (roots.length === 0) return { ok: false, code: 'not_found', detail: '当前运行未绑定可读工作目录' }
+
+    let resolvedTarget = null
+    let matchedRoot = null
+    for (const root of roots) {
+      const realRoot = realpathSync(root.trim())
+      const candidate = resolve(realRoot, rawPath)
+      if (!existsSync(candidate)) continue
+      const realTarget = realpathSync(candidate)
+      if (scopesOverlap(realRoot, realTarget) && realTarget.toLowerCase().startsWith(realRoot.toLowerCase())) {
+        resolvedTarget = realTarget
+        matchedRoot = realRoot
+        break
+      }
+    }
+    if (!resolvedTarget) {
+      return { ok: false, code: 'not_found', detail: `未在工作区内找到可预览文件：${rawPath}` }
+    }
+    try {
+      const st = statSync(resolvedTarget)
+      if (!st.isFile()) return { ok: false, code: 'invalid', detail: '目标路径不是普通文件' }
+      const MAX_BYTES = 48 * 1024
+      const toRead = Math.min(st.size, MAX_BYTES)
+      const slice = Buffer.allocUnsafe(toRead)
+      let bytesRead = 0
+      if (toRead > 0) {
+        const fd = openSync(resolvedTarget, 'r')
+        try {
+          while (bytesRead < toRead) {
+            const n = readSync(fd, slice, bytesRead, toRead - bytesRead, bytesRead)
+            if (n <= 0) break
+            bytesRead += n
+          }
+        } finally {
+          closeSync(fd)
+        }
+      }
+      const actual = bytesRead === toRead ? slice : slice.subarray(0, bytesRead)
+      if (actual.subarray(0, 1024).includes(0)) {
+        return { ok: false, code: 'invalid', detail: '二进制文件暂不支持文本预览' }
+      }
+      return {
+        ok: true,
+        path: resolvedTarget,
+        relativePath: rawPath,
+        root: matchedRoot,
+        sizeBytes: st.size,
+        truncated: st.size > MAX_BYTES,
+        content: actual.toString('utf8'),
+      }
+    } catch (error) {
+      return { ok: false, code: 'invalid', detail: `读取文件失败：${error?.message || error}` }
+    }
+  }
+
+  const worktreeActions = {
+    resolveWorktree(input) {
+      const owned = ownedRun({ ...input, commandId: input?.commandId || 'wt-action' })
+      if (!owned.ok) return owned
+      const taskId = typeof input?.taskId === 'string' ? input.taskId.trim() : ''
+      if (!taskId) return { ok: false, code: 'invalid', detail: 'taskId required' }
+      const found = runtime.getTask({ taskId }, owned.scope.teamSessionId)
+      if (!found.ok) return found
+      const wt = found.task?.worktree || null
+      if (!wt?.path) return { ok: false, code: 'not_found', detail: '该任务未关联 Git Worktree' }
+      return { ok: true, owned, task: found.task, worktree: wt }
+    },
+    diff(input) {
+      const resolved = worktreeActions.resolveWorktree(input)
+      if (!resolved.ok) return resolved
+      return inspectGitWorktreeDiff(resolved.worktree)
+    },
+    merge(input) {
+      const resolved = worktreeActions.resolveWorktree(input)
+      if (!resolved.ok) return resolved
+      return mergeGitWorktree(resolved.worktree)
+    },
+    cleanup(input) {
+      const resolved = worktreeActions.resolveWorktree(input)
+      if (!resolved.ok) return resolved
+      const removed = removeGitWorktree(resolved.worktree)
+      return removed
+        ? { ok: true, cleaned: true, path: resolved.worktree.path }
+        : { ok: false, code: 'invalid', detail: '清理 Worktree 失败（可能仍有进程占用该目录）' }
+    },
+    collectWorktreeEntries(teamSessionId, filterTaskIds = null) {
+      const snap = runtime.getStatus(teamSessionId)
+      if (!snap) return []
+      const wanted = Array.isArray(filterTaskIds) && filterTaskIds.length > 0 ? new Set(filterTaskIds) : null
+      return (snap.tasks ?? [])
+        .filter((t) => t.worktree?.path && (!wanted || wanted.has(t.taskId)))
+        .map((t) => ({ taskId: t.taskId, title: t.title, state: t.state, worktree: t.worktree }))
+    },
+    batchInspect(input) {
+      const owned = ownedRun({ ...input, commandId: input?.commandId || 'wt-batch-inspect' })
+      if (!owned.ok) return owned
+      const entries = worktreeActions.collectWorktreeEntries(owned.scope.teamSessionId)
+      const inspected = inspectBatchWorktrees(entries)
+      const teamId = owned.metadata?.teamId
+      const team = teamId ? store.getTeam(teamId)?.team : null
+      const verificationCommand = typeof team?.verificationCommand === 'string' ? team.verificationCommand.trim() : ''
+      return {
+        ...inspected,
+        ...(verificationCommand ? { verificationCommand } : {}),
+      }
+    },
+    async batchMerge(input) {
+      const owned = ownedRun({ ...input, commandId: input?.commandId || `wt-batch-merge-${Date.now()}` })
+      if (!owned.ok) return owned
+      const entries = worktreeActions.collectWorktreeEntries(owned.scope.teamSessionId, input?.taskIds)
+      if (entries.length === 0) return { ok: false, code: 'not_found', detail: '当前运行没有可合并的 Git Worktree' }
+      const wantCleanup = input?.cleanupAfterMerge !== false
+      const wantVerify = input?.verifyAfterMerge === true
+      const teamId = owned.metadata?.teamId
+      const team = teamId ? store.getTeam(teamId)?.team : null
+      const verificationCommand = typeof team?.verificationCommand === 'string' ? team.verificationCommand.trim() : ''
+      if (wantVerify && verificationCommand) {
+        const merged = batchMergeWorktrees(entries, { cleanupAfterMerge: false })
+        if (!merged.ok) return merged
+        const repoRoot = entries.find((e) => e.worktree?.repositoryRoot)?.worktree?.repositoryRoot || owned.metadata?.cwd || defaultCwd
+        const verification = await runVerificationCommand({
+          command: verificationCommand,
+          cwd: repoRoot,
+          timeoutMs: team?.verificationTimeoutMs ?? 60000,
+        })
+        if (verification.ok && wantCleanup) {
+          for (const resItem of merged.results) {
+            if (!resItem.ok) continue
+            const matched = entries.find((e) => e.taskId === resItem.taskId)
+            if (matched?.worktree) {
+              resItem.cleaned = removeGitWorktree(matched.worktree)
+            }
+          }
+        }
+        return { ...merged, ok: merged.ok && verification.ok, verification }
+      }
+      return batchMergeWorktrees(entries, { cleanupAfterMerge: wantCleanup })
+    },
+  }
+
+  const getExecutionStream = ({ sessionId, executionId } = {}) => {
+    const owned = ownedRun({ sessionId, commandId: `stream-${executionId || 'x'}` })
+    if (!owned.ok) return owned
+    return runtime.getExecutionStream(owned.scope.teamSessionId, executionId)
+  }
+
+  const setApprovalRules = (input = {}) => {
+    const owned = ownedRun({ ...input, commandId: input?.commandId || `approval-rules-${Date.now()}` })
+    if (!owned.ok) return owned
+    return runtime.setApprovalRules(owned.scope.teamSessionId, input)
+  }
+
+  const subscribeSessionEvents = (sessionId, listener) => {
+    const sid = String(sessionId || '')
+    return runtime.subscribe((ev) => {
+      if (!ev) return
+      const binding = runtime.getBinding(sid)
+      if (!binding) return
+      if (ev.teamSessionId === binding.teamSessionId) {
+        listener(ev)
+      }
+    })
+  }
+
+  // ---- 挂载受管 RPC 与成员工具（桌面工作台不再安装 DSH 插件包，因此不传 generate/reload）----
+  const routeDisposers = registerConcertoRoutes(webServer, base, {
+    store,
+    checkHostedConnection,
+    checkApiConnection,
+    listApiModels: listApiModelsWithSecrets,
+    listLlmCatalog,
+    getSnapshot: getRunSnapshot,
+    exportRunReport,
+    teamMemory,
+    suggestRun,
+    probe,
+    runtime,
+    spawnSpike,
+    tasks,
+    recovery,
+    haltRun,
+    approveRunPlan,
+    setRunDispatchLimits,
+    listRuns,
+    listProjects,
+    launchTeamSession,
+    revealSession,
+    listTeamsWithCapabilities,
+    sessionInfo,
+    subscribeSessionEvents,
+    getExecutionStream,
+    setApprovalRules,
+    worktree: worktreeActions,
+    previewFile: previewWorkspaceFile,
+    memberActivity,
+    readViewObject,
+    getSkillsInfo,
+    memberDutiesRequest,
+    importExcalidrawBoard,
+    saveUserLayout,
+    editAcceptanceChecklist,
+    saveUserViewPreferences,
+    structured: (callId) => runtime.getStructured(callId),
+    structuredList: () => runtime.listStructured(),
+    connectors: {
+      registry: connectorRegistry,
+      defaultCwd,
+      saveCustom: saveCustomConnector,
+      deleteCustom: deleteCustomConnector,
+      probeDraft: probeCustomConnectorDraft,
+      listWithProbe: listConnectorsWithProbe,
+    },
+    assetsDir: join(rendererDir, 'vendor'),
+  })
+
+  const toolDisposers = registerConcertoTools(host, runtime, {
+    scopeOf,
+    submitDecision,
+    dispatchTask: (input, caller) => tasks.dispatch(input, caller),
+    dispatchTasksBatch: (input, caller) => tasks.dispatchBatch(input, caller),
+    dispatchReview: (input, caller) => tasks.dispatchReview(input, caller),
+    inspectTeamCapabilities,
+    inspectMemberCapability: inspectMemberCapabilityForScope,
+    offerProjectSkill,
+    requestReviewExemption,
+    askQuestion: runner.askQuestion,
+    askMemberQuestionUser,
+  })
+
+  for (const teamSessionId of runtime.runsWithPendingAutomaticReview()) wakeAutomaticReview(teamSessionId)
+
+  /* ------------------------------------------------------------------ */
+  /* 桌面工作台领域接口                                                   */
+  /* ------------------------------------------------------------------ */
+
+  const catalog = buildAgentCatalog()
+
+  const findAgent = (agentId) => catalog.find((item) => item.id === String(agentId ?? '').trim()) ?? null
+
+  const agentToMember = (agentId, roleKind) => {
+    const agent = findAgent(agentId)
+    if (!agent) return { ok: false, code: 'invalid', detail: `未识别的桌面端 "${agentId}"` }
+    if (roleKind === 'commander' && agent.capabilities.canLead !== true) {
+      return { ok: false, code: 'invalid', detail: `${agent.name} 不支持指挥者席位` }
+    }
+    if (roleKind === 'worker' && agent.capabilities.canWork !== true) {
+      return { ok: false, code: 'invalid', detail: `${agent.name} 不支持工作者席位` }
+    }
+    if (roleKind === 'reviewer' && agent.capabilities.canReview !== true) {
+      return { ok: false, code: 'invalid', detail: `${agent.name} 不支持审查者席位` }
+    }
+    return {
+      ok: true,
+      member: {
+        id: agent.id,
+        roleKind,
+        source: 'external',
+        connector: agent.connectorId || agent.id,
+        persona: agent.note,
+        toolProfile: roleKind === 'commander' ? 'none' : (roleKind === 'reviewer' ? 'readonly' : 'coding'),
+      },
+    }
+  }
+
+  const buildTeamFromRoster = (teamId, name, roster) => {
+    const commander = agentToMember(roster.commander, 'commander')
+    if (!commander.ok) return { ok: false, code: 'invalid', detail: `指挥者席位：${commander.detail}` }
+    const members = []
+    for (const workerId of roster.workers ?? []) {
+      const built = agentToMember(workerId, 'worker')
+      if (!built.ok) return { ok: false, code: 'invalid', detail: `工作者席位：${built.detail}` }
+      members.push(built.member)
+    }
+    for (const reviewerId of roster.reviewers ?? []) {
+      const built = agentToMember(reviewerId, 'reviewer')
+      if (!built.ok) return { ok: false, code: 'invalid', detail: `审查者席位：${built.detail}` }
+      members.push(built.member)
+    }
+    if (members.filter((m) => m.roleKind === 'worker').length === 0) {
+      return { ok: false, code: 'invalid', detail: '至少需要 1 位工作者' }
+    }
+    const seen = new Set()
+    for (const member of [commander.member, ...members]) {
+      if (seen.has(member.id)) {
+        return { ok: false, code: 'invalid', detail: `桌面端 "${member.id}" 被重复编排，单实例无法同时坐两个席位` }
+      }
+      seen.add(member.id)
+    }
+    return {
+      ok: true,
+      team: {
+        id: teamId,
+        name,
+        commander: commander.member,
+        members,
+        policyRequiresReview: members.some((m) => m.roleKind === 'reviewer'),
+      },
+    }
+  }
+
+  const uniqueTeamId = (name) => {
+    const slug = String(name ?? '')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/-+/g, '-')
+      .replace(/^-|-$/g, '') || 'project'
+    const base = slug.slice(0, 48)
+    let candidate = base
+    let seq = 2
+    while (store.getTeam(candidate)) {
+      candidate = `${base}-${seq}`
+      seq += 1
+    }
+    return candidate
+  }
+
+  const bootstrap = () => {
+    const projects = workspaceStore.listProjects()
+    const leases = agentLease.snapshot()
+    const leaseByAgent = new Map(leases.map((slot) => [slot.agentId, slot]))
+    return {
+      ok: true,
+      serverTime: new Date().toISOString(),
+      automationPaused: workspaceStore.isAutomationPaused(),
+      activeTab: workspaceStore.getActiveTab(),
+      projects,
+      agents: catalog.map((agent) => {
+        const slot = leaseByAgent.get(agent.id) ?? { state: 'idle', lease: null, queue: [] }
+        return {
+          ...agent,
+          runtimeState: slot.state,
+          lease: slot.lease,
+          queueLength: slot.queue.length,
+          connectorReady: Boolean(agent.connectorId && connectorRegistry.get(agent.connectorId)),
+        }
+      }),
+      leases,
+      desktop: {
+        apiBase: base,
+        phase: 1,
+        hostedMembers: false,
+        windowDocking: windowDocker.capabilities(),
+        triggerEngine: triggerEngine.describe('antigravity'),
+      },
+      teams: store.listTeams().map((team) => ({ id: team.id, name: team.name, version: team.version })),
+      runs: runtime.listRuns().length,
+    }
+  }
+
+  const createDesktopProject = (input = {}) => {
+    if (workspaceStore.isAutomationPaused()) {
+      return { ok: false, code: 'precondition_failed', detail: '全局「暂停自动唤醒」已开启，请先恢复再创建项目' }
+    }
+    const name = typeof input.name === 'string' ? input.name.trim() : ''
+    if (!name) return { ok: false, code: 'invalid', detail: '项目名称不能为空' }
+    const cwd = typeof input.cwd === 'string' ? input.cwd.trim() : ''
+    const rosterInput = input.roster ?? {}
+    const roster = {
+      commander: typeof rosterInput.commander === 'string' ? rosterInput.commander.trim() : '',
+      workers: Array.isArray(rosterInput.workers) ? rosterInput.workers.map((v) => String(v).trim()).filter(Boolean) : [],
+      reviewers: Array.isArray(rosterInput.reviewers) ? rosterInput.reviewers.map((v) => String(v).trim()).filter(Boolean) : [],
+    }
+    if (!roster.commander) return { ok: false, code: 'invalid', detail: '请先把一款桌面端拖入「指挥者」席位' }
+    if (roster.workers.length === 0) return { ok: false, code: 'invalid', detail: '请至少把一款桌面端拖入「工作者」席位' }
+
+    const teamId = typeof input.teamId === 'string' && input.teamId.trim() ? input.teamId.trim() : uniqueTeamId(name)
+    const built = buildTeamFromRoster(teamId, name, roster)
+    if (!built.ok) return built
+
+    const projectId = typeof input.projectId === 'string' && input.projectId.trim()
+      ? input.projectId.trim()
+      : `proj-${randomUUID().slice(0, 8)}`
+    const sessionId = `desk-${randomUUID().slice(0, 8)}`
+    const runId = `run-${sessionId}`
+
+    const savedTeam = store.saveTeam({ team: built.team })
+    if (!savedTeam.ok) return { ok: false, code: savedTeam.body?.code || 'invalid', detail: savedTeam.body?.detail || '团队编队校验失败', details: savedTeam.body?.details }
+    const record = store.getTeam(savedTeam.body.teamId)
+    if (!record) return { ok: false, code: 'invalid', detail: '团队保存后无法读取' }
+
+    setSession(sessionId, { id: sessionId, header: cwd ? { cwd } : {} })
+    const bound = runtime.bindSession(sessionId, runId, commanderMetadata(record, projectId, cwd))
+    if (!bound.ok) {
+      dropSession(sessionId)
+      store.deleteTeam({ teamId: record.id, expectedConfigVersion: record.version })
+      return bound
+    }
+    const created = workspaceStore.createProject({
+      projectId,
+      name,
+      cwd,
+      teamId: record.id,
+      sessionId,
+      runId,
+      roster,
+    })
+    if (!created.ok) {
+      dropSession(sessionId)
+      store.deleteTeam({ teamId: record.id, expectedConfigVersion: record.version })
+      return created
+    }
+    const seatedIds = [...new Set([roster.commander, ...roster.workers, ...roster.reviewers].filter(Boolean))]
+    const leases = seatedIds.map((agentId) => ({
+      agentId,
+      ...agentLease.acquire({ agentId, projectId, taskId: null }),
+    }))
+    const lease = leases.find((item) => item.agentId === roster.commander) ?? leases[0] ?? null
+    return {
+      ok: true,
+      project: created.project,
+      sessionId,
+      teamSessionId: runId,
+      teamId: record.id,
+      activeTab: created.activeTab,
+      lease,
+      leases,
+    }
+  }
+
+  const updateDesktopRoster = (projectId, rosterInput = {}) => {
+    const project = workspaceStore.getProject(projectId)
+    if (!project) return { ok: false, code: 'not_found', detail: `项目 "${projectId}" 不存在` }
+    const roster = {
+      commander: typeof rosterInput.commander === 'string' && rosterInput.commander.trim() ? rosterInput.commander.trim() : project.roster.commander,
+      workers: Array.isArray(rosterInput.workers) ? rosterInput.workers.map((v) => String(v).trim()).filter(Boolean) : project.roster.workers,
+      reviewers: Array.isArray(rosterInput.reviewers) ? rosterInput.reviewers.map((v) => String(v).trim()).filter(Boolean) : project.roster.reviewers,
+    }
+    const record = store.getTeam(project.teamId)
+    if (!record) return { ok: false, code: 'not_found', detail: '项目绑定的团队配置已不存在' }
+    const built = buildTeamFromRoster(record.id, project.name, roster)
+    if (!built.ok) return built
+    const saved = store.saveTeam({ team: built.team, expectedConfigVersion: record.version })
+    if (!saved.ok) return { ok: false, code: saved.body?.code || 'invalid', detail: saved.body?.detail || '编队保存失败' }
+    const updated = workspaceStore.updateRoster(projectId, roster)
+    if (!updated.ok) return updated
+    // 单实例租约随全部席位变动同步释放/申请，防止旧席位永久占锁
+    const prevIds = new Set([project.roster.commander, ...(project.roster.workers ?? []), ...(project.roster.reviewers ?? [])].filter(Boolean))
+    const nextIds = new Set([roster.commander, ...(roster.workers ?? []), ...(roster.reviewers ?? [])].filter(Boolean))
+    for (const oldId of prevIds) {
+      if (!nextIds.has(oldId)) agentLease.release(oldId, { projectId })
+    }
+    const leases = []
+    for (const newId of nextIds) {
+      leases.push({ agentId: newId, ...agentLease.acquire({ agentId: newId, projectId, taskId: null }) })
+    }
+    return {
+      ok: true,
+      project: updated.project,
+      configVersion: saved.body.configVersion,
+      applied: 'next_dispatch',
+      leases,
+      detail: '编队已保存；进行中的执行仍按启动时的名单收口，新的派发使用新编队',
+    }
+  }
+
+  const removeDesktopProject = (projectId) => {
+    const project = workspaceStore.getProject(projectId)
+    if (!project) return { ok: false, code: 'not_found', detail: `项目 "${projectId}" 不存在` }
+    const snapshot = project.runId ? runtime.getStatus(project.runId) : null
+    if (snapshot && !snapshot.goalCompletion) {
+      try { runtime.haltTeam(project.runId, { commandId: `close-${projectId}`, paused: true, reason: 'project_closed' }, { kind: 'user', id: 'local-owner' }) } catch { /* ignore */ }
+    }
+    for (const agentId of [project.roster.commander, ...(project.roster.workers ?? []), ...(project.roster.reviewers ?? [])]) {
+      if (agentId) agentLease.release(agentId, { projectId })
+    }
+    if (project.sessionId) dropSession(project.sessionId)
+    const removed = workspaceStore.removeProject(projectId)
+    if (!removed.ok) return removed
+    return { ok: true, removed: projectId, activeTab: removed.activeTab }
+  }
+
+  const setAutomationPaused = (paused) => {
+    const out = workspaceStore.setAutomationPaused(paused === true)
+    for (const project of workspaceStore.listProjects()) {
+      if (!project.runId) continue
+      const snapshot = runtime.getStatus(project.runId)
+      if (!snapshot || snapshot.goalCompletion) continue
+      try {
+        runtime.haltTeam(project.runId, {
+          commandId: `automation-${paused ? 'pause' : 'resume'}-${Date.now()}`,
+          paused: paused === true,
+          reason: paused ? 'automation_pause' : 'automation_resume',
+        }, { kind: 'user', id: 'local-owner' })
+      } catch { /* 单个项目失败不影响全局开关 */ }
+    }
+    return { ...out, projects: workspaceStore.listProjects().length }
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* HTTP 服务：静态渲染器 + 受管 RPC + 桌面接口                          */
+  /* ------------------------------------------------------------------ */
+
+  const tokenMatches = (req, url) => {
+    const header = req.headers['x-concerto-token']
+    if (typeof header === 'string' && header === authToken) return true
+    const query = url.searchParams.get('token')
+    return typeof query === 'string' && query === authToken
+  }
+
+  const desktopRoutes = new Map([
+    ['/desktop/bootstrap', async (req, res) => {
+      if ((req.method || 'GET').toUpperCase() !== 'GET') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      return sendJson(res, 200, bootstrap())
+    }],
+    ['/desktop/projects', async (req, res) => {
+      if ((req.method || 'GET').toUpperCase() !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const body = await readJsonBody(req)
+      const out = createDesktopProject(body)
+      return sendJson(res, out.ok ? 200 : statusOf(out.code), out)
+    }],
+    ['/desktop/automation-pause', async (req, res) => {
+      if ((req.method || 'GET').toUpperCase() !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const body = await readJsonBody(req)
+      if (typeof body.paused !== 'boolean') return sendJson(res, 400, { ok: false, code: 'invalid', detail: 'paused must be boolean' })
+      return sendJson(res, 200, setAutomationPaused(body.paused))
+    }],
+  ])
+
+  const statusOf = (code) => ({
+    invalid: 400, unauthorized: 401, not_found: 404, conflict: 409,
+    precondition_failed: 412, offline: 503, host_unavailable: 503,
+  }[code] ?? 400)
+
+  const handleDesktop = async (req, res, url, rest) => {
+    const projectMatch = rest.match(/^\/desktop\/projects\/([^/]+)(\/roster)?$/)
+    if (projectMatch) {
+      const projectId = decodeURIComponent(projectMatch[1])
+      const isRoster = Boolean(projectMatch[2])
+      const method = (req.method || 'GET').toUpperCase()
+      if (isRoster) {
+        if (method !== 'PATCH') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+        const body = await readJsonBody(req)
+        const out = updateDesktopRoster(projectId, body)
+        return sendJson(res, out.ok ? 200 : statusOf(out.code), out)
+      }
+      if (method !== 'DELETE') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const out = removeDesktopProject(projectId)
+      return sendJson(res, out.ok ? 200 : statusOf(out.code), out)
+    }
+    const handler = desktopRoutes.get(rest)
+    if (!handler) return sendJson(res, 404, { ok: false, code: 'not_found' })
+    return handler(req, res)
+  }
+
+  const serveStatic = (res, pathname) => {
+    const rel = pathname === '/' ? 'index.html' : pathname.replace(/^\/+/, '')
+    const target = resolve(rendererDir, rel)
+    const root = resolve(rendererDir)
+    if (!target.startsWith(root)) {
+      res.writeHead(403, { 'content-type': 'text/plain; charset=utf-8' })
+      res.end('forbidden')
+      return true
+    }
+    if (!existsSync(target) || !statSync(target).isFile()) return false
+    const ext = extname(target).toLowerCase()
+    const type = MIME_TYPES[ext] ?? 'application/octet-stream'
+    let body = readFileSync(target)
+    if (rel === 'index.html') {
+      const boot = `<script>window.__CONCERTO_BOOT__=${JSON.stringify({ token: authToken, base, apiBase: base })}</script>`
+      const html = body.toString('utf8')
+      const injected = html.includes('<!--CONCERTO_BOOT-->')
+        ? html.replace('<!--CONCERTO_BOOT-->', boot)
+        : html.replace('</head>', `  ${boot}\n</head>`)
+      body = Buffer.from(injected, 'utf8')
+    }
+    res.writeHead(200, {
+      'content-type': type,
+      'cache-control': ext === '.html' ? 'no-store' : 'public, max-age=3600',
+      'x-content-type-options': 'nosniff',
+    })
+    res.end(body)
+    return true
+  }
+
+  const handler = (req, res) => {
+    const url = new URL(req.url || '/', 'http://127.0.0.1')
+    const pathname = url.pathname
+    if (pathname === '/favicon.ico') {
+      res.writeHead(204)
+      res.end()
+      return
+    }
+    const authorized = tokenMatches(req, url) || sameOrigin(req)
+    if (pathname.startsWith(`${base}/desktop/`)) {
+      if (!authorized) {
+        sendJson(res, 401, { ok: false, code: 'unauthorized' })
+        return
+      }
+      handleDesktop(req, res, url, pathname.slice(base.length)).catch((error) => {
+        sendJson(res, 500, { ok: false, code: 'invalid', detail: String(error?.message || error) })
+      })
+      return
+    }
+    const route = httpRoutes.get(pathname)
+    if (route) {
+      route(req, res).catch((error) => {
+        try {
+          sendJson(res, 500, { ok: false, code: 'invalid', detail: String(error?.message || error) })
+        } catch { /* response already sent */ }
+      })
+      return
+    }
+    if (pathname.startsWith(`${base}/`)) {
+      sendJson(res, 404, { ok: false, code: 'not_found' })
+      return
+    }
+    if (serveStatic(res, pathname)) return
+    res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' })
+    res.end('not found')
+  }
+
+  let disposed = false
+  const dispose = () => {
+    if (disposed) return
+    disposed = true
+    disposing = true
+    try { uiActionBridge.dispose() } catch { /* ignore */ }
+    try { runner.dispose() } catch { /* ignore */ }
+    for (const disposeRoute of [...routeDisposers, ...toolDisposers]) {
+      try { disposeRoute() } catch { /* 单个卸载失败不影响其它 */ }
+    }
+    try { runtime.close?.() } catch { /* ignore */ }
+  }
+
+  return {
+    ok: true,
+    token: authToken,
+    apiBase: base,
+    rendererDir,
+    handler,
+    catalog,
+    host,
+    runtime,
+    store,
+    workspaceStore,
+    agentLease,
+    windowDocker,
+    triggerEngine,
+    runner,
+    // 测试与深链客户端用：直接拿到路由表与成员工具调用入口，避免再起一层 HTTP。
+    routeMap: httpRoutes,
+    callTool: async (toolName, args = {}, caller = { kind: 'user', id: 'local-owner' }) => {
+      const definition = hostTools.get(toolName)
+      if (!definition?.execute) return { ok: false, code: 'not_found', detail: `tool ${toolName} not registered` }
+      return definition.execute(args, caller)
+    },
+    bootstrap,
+    createProject: createDesktopProject,
+    updateRoster: updateDesktopRoster,
+    removeProject: removeDesktopProject,
+    setAutomationPaused,
+    dispose,
+  }
+}
+
+/**
+ * 在回环地址监听并返回可访问的桌面工作台。
+ * 组装阶段是同步的，只有 listen 是异步的——测试可以直接用 createDesktopApp()。
+ */
+export async function createDesktopServer(options = {}) {
+  const app = createDesktopApp(options)
+  const server = http.createServer(app.handler)
+  const listenHost = options.host === 'localhost' ? '127.0.0.1' : (options.host || '127.0.0.1')
+  await new Promise((resolveListen, rejectListen) => {
+    server.once('error', rejectListen)
+    server.listen(Number.isInteger(options.port) ? options.port : 0, listenHost, () => {
+      server.off('error', rejectListen)
+      resolveListen()
+    })
+  })
+  const address = server.address()
+  const port = typeof address === 'object' && address ? address.port : 0
+
+  let closed = false
+  const close = async () => {
+    if (closed) return
+    closed = true
+    app.dispose()
+    await new Promise((resolveClose) => {
+      server.close(() => resolveClose())
+      setTimeout(() => resolveClose(), 1500).unref?.()
+    })
+  }
+
+  return {
+    ...app,
+    server,
+    port,
+    url: `http://127.0.0.1:${port}`,
+    close,
+  }
+}

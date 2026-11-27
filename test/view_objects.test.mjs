@@ -9,11 +9,11 @@ import {
   parseViewObjectReferences,
   resolveViewObjectRef,
   missingAcceptanceViewsForTask,
-} from '../packages/dsh-concerto/lib/domain/view_objects.mjs'
-import { parseMarkdownToMindmap, layoutMindmapTree, layoutDiagram, defaultPreviewCollapsedIds, defaultPreviewCollapsedIdsWithinBudget, approxLineWidth, mindmapToDiagramData, objectToExcalidrawScene } from '../packages/dsh-concerto/lib/domain/view_layout.mjs'
-import { preferredRendererSize } from '../packages/dsh-concerto/src/client/components/renderers/layoutSize.js'
-import { createTeamRuntime } from '../packages/dsh-concerto/lib/team_runtime.mjs'
-import { executeMemberToolCall, registerConcertoTools, WORKER_TOOL_SCHEMAS } from '../packages/dsh-concerto/lib/tools.mjs'
+} from '../packages/concerto-core/domain/view_objects.mjs'
+import { parseMarkdownToMindmap, layoutMindmapTree, layoutDiagram, defaultPreviewCollapsedIds, defaultPreviewCollapsedIdsWithinBudget, approxLineWidth, mindmapToDiagramData, objectToExcalidrawScene } from '../packages/concerto-core/domain/view_layout.mjs'
+import { preferredRendererSize } from '../packages/concerto-ui/components/renderers/layoutSize.js'
+import { createTeamRuntime } from '../packages/concerto-core/runtime/team_runtime.mjs'
+import { executeMemberToolCall, registerConcertoTools, WORKER_TOOL_SCHEMAS } from '../packages/concerto-core/runtime/tools.mjs'
 
 test('view_objects: validates table, checklist, mindmap and rejects invalid inputs', () => {
   assert.equal(validateViewObjectInput({

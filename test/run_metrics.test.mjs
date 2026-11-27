@@ -5,11 +5,11 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { createTeamRuntime } from '../packages/dsh-concerto/lib/team_runtime.mjs'
-import { readRuntimeSnapshot } from '../packages/dsh-concerto/lib/runtime_storage.mjs'
+import { createTeamRuntime } from '../packages/concerto-core/runtime/team_runtime.mjs'
+import { readRuntimeSnapshot } from '../packages/concerto-core/runtime/runtime_storage.mjs'
 
-const script = fileURLToPath(new URL('../packages/dsh-concerto/scripts/export-run-metrics.mjs', import.meta.url))
-const compareScript = fileURLToPath(new URL('../packages/dsh-concerto/scripts/compare-run-metrics.mjs', import.meta.url))
+const script = fileURLToPath(new URL('../scripts/export-run-metrics.mjs', import.meta.url))
+const compareScript = fileURLToPath(new URL('../scripts/compare-run-metrics.mjs', import.meta.url))
 const header = 'runId,endToEndMs,accepted,reworks,manualOps'
 
 function fixturePath(t) {

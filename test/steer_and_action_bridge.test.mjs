@@ -4,17 +4,17 @@ import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import os from 'node:os'
 import { Readable } from 'node:stream'
-import { createTeamRuntime } from '../packages/dsh-concerto/lib/team_runtime.mjs'
-import { createTaskRunner } from '../packages/dsh-concerto/lib/runner.mjs'
-import { createTeamStore } from '../packages/dsh-concerto/lib/team_store.mjs'
-import { apply } from '../packages/dsh-concerto/lib/index.js'
+import { createTeamRuntime } from '../packages/concerto-core/runtime/team_runtime.mjs'
+import { createTaskRunner } from '../packages/concerto-core/runtime/runner.mjs'
+import { createTeamStore } from '../packages/concerto-core/runtime/team_store.mjs'
+import { apply } from './helpers/desktop_host.mjs'
 import {
   describeAgentWakeNotice,
   formatUiActionWakePrompt,
   createUiActionBridge,
   resolveUiWakeTarget,
-} from '../packages/dsh-concerto/lib/domain/ui_action_bridge.mjs'
-import { describeQuickAskDelivery, describeSteerStatus } from '../packages/dsh-concerto/lib/domain/quick_ask.mjs'
+} from '../packages/concerto-core/domain/ui_action_bridge.mjs'
+import { describeQuickAskDelivery, describeSteerStatus } from '../packages/concerto-core/domain/quick_ask.mjs'
 import { approveFixturePlan } from './fixtures/approve-plan.mjs'
 
 const tick = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms))
@@ -370,225 +370,7 @@ async function waitForRunningExec(h, sessionId, timeoutMs = 2000) {
   return null
 }
 
-test('POST /concerto/tasks/steer: hosted worker gets a real steer, falls back to queue, then honestly degrades to commander', async (t) => {
-  const root = mkdtempSync(join(os.tmpdir(), 'concerto-steer-h-'))
-  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
-  const prompts = []
-  const workerSessions = []
-  const team = {
-    id: 'steer-team', name: 'Steer Team',
-    commander: { id: 'c1', source: 'hosted' },
-    members: [{ id: 'w-hos', roleKind: 'worker', source: 'hosted', provider: 'x', model: 'm' }],
-  }
-  let workerGate = null
-  let steerPolicy = 'accept'
-  const h = createHarness({
-    root,
-    team,
-    controllerImpl: {
-      async create({ agentPreset }) {
-        const sid = `hosted-${workerSessions.length + 1}`
-        workerSessions.push(sid)
-        h.sessions.set(sid, { id: sid, preset: agentPreset, header: { cwd: root } })
-        h.agents.set(sid, { id: sid, status: 'running', whenIdle: () => new Promise((resolve) => { workerGate = resolve }) })
-        return { sessionId: sid }
-      },
-      async prompt(req) {
-        prompts.push(req)
-        if (req.mode === 'steer' && steerPolicy === 'reject') return { accepted: false }
-        if (req.mode === 'steer' && steerPolicy === 'throw') throw new Error('host does not support steer')
-        if (req.mode === 'steer' && steerPolicy === 'throw-queue') return { accepted: false }
-        if (req.mode === 'queue' && steerPolicy === 'throw-queue' && req.sessionId !== 'cmd-steer') throw new Error('worker queue unavailable')
-        return { accepted: true }
-      },
-    },
-  })
-  t.after(() => h.dispose())
-
-  const teamSessionId = await seedCommanderTask(h, 'steer-team', 'cmd-steer', '后端接口', root)
-  const dispatch = await h.callTool('dispatch_task', 'cmd-steer', { taskId: 'task-1', commandId: 'disp-hos', memberId: 'w-hos', worktreeMode: 'shared' })
-  assert.equal(dispatch.ok, true, JSON.stringify(dispatch))
-  const exec = await waitForRunningExec(h, 'cmd-steer')
-  assert.ok(exec, 'hosted worker 应处于运行中')
-
-  // ① 真·直达成员会话
-  const steer = await h.request('/concerto/tasks/steer', {
-    sessionId: 'cmd-steer', taskId: 'task-1', executionId: exec.executionId,
-    text: '先补一个 401 用例再提交', targetMode: 'member', commandId: 'steer-hosted-1',
-  })
-  assert.equal(steer.status, 200, JSON.stringify(steer.value))
-  assert.equal(steer.value.delivery, 'steered_hosted')
-  assert.equal(steer.value.mode, 'steer')
-  assert.equal(steer.value.steer.status, 'delivered')
-  assert.equal(steer.value.memberId, 'w-hos')
-  const steerPrompt = prompts.find((item) => item.mode === 'steer')
-  assert.ok(steerPrompt, '必须以 mode: steer 注入 worker 会话')
-  assert.equal(steerPrompt.sessionId, workerSessions[0])
-  assert.match(steerPrompt.content[0].text, /401 用例/)
-
-  // commandId 幂等：同一 commandId 重试不会二次注入
-  const promptCount = prompts.length
-  const replay = await h.request('/concerto/tasks/steer', {
-    sessionId: 'cmd-steer', taskId: 'task-1', text: '先补一个 401 用例再提交', commandId: 'steer-hosted-1',
-  })
-  assert.equal(replay.status, 200)
-  assert.equal(replay.value.replayed, true)
-  assert.equal(prompts.length, promptCount, '幂等重放不得重复注入成员会话')
-  const snapshot = (await h.request('/concerto/session?sessionId=cmd-steer')).value.snapshot
-  assert.equal(snapshot.tasks[0].steers.length, 1)
-
-  // ② 宿主拒绝 steer → 降级 queue 投递
-  steerPolicy = 'reject'
-  const queued = await h.request('/concerto/tasks/steer', {
-    sessionId: 'cmd-steer', taskId: 'task-1', executionId: exec.executionId,
-    text: '换一种更简洁的实现', commandId: 'steer-hosted-2',
-  })
-  assert.equal(queued.value.delivery, 'queued_hosted')
-  assert.equal(queued.value.mode, 'queue')
-  assert.equal(prompts.some((item) => item.mode === 'queue' && item.sessionId === workerSessions[0]), true)
-
-  // ③ 宿主彻底不支持（steer 与 queue 都失败）→ 诚实转交指挥者
-  steerPolicy = 'throw-queue'
-  const fallback = await h.request('/concerto/tasks/steer', {
-    sessionId: 'cmd-steer', taskId: 'task-1', executionId: exec.executionId,
-    text: '重点检查这个报错原因', commandId: 'steer-hosted-3',
-  })
-  assert.equal(fallback.value.delivery, 'fallback_commander', JSON.stringify(fallback.value))
-  assert.equal(fallback.value.commanderQueued, true)
-  const transfer = prompts.filter((item) => item.sessionId === 'cmd-steer').pop()
-  assert.match(transfer.content[0].text, /成员插话转交/)
-  assert.match(transfer.content[0].text, /重点检查这个报错原因/)
-  const finalSnapshot = (await h.request('/concerto/session?sessionId=cmd-steer')).value.snapshot
-  assert.equal(finalSnapshot.tasks[0].steers.length, 3)
-  assert.ok(finalSnapshot.events.some((event) => event.type === 'task.steered'))
-  if (workerGate) workerGate()
-})
-
-test('POST /concerto/tasks/steer: no active execution degrades to fallback_commander and never fakes delivery', async (t) => {
-  const root = mkdtempSync(join(os.tmpdir(), 'concerto-steer-f-'))
-  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
-  const prompts = []
-  const team = { id: 'idle-team', name: 'Idle Team', commander: { id: 'c1', source: 'hosted' }, members: [] }
-  const h = createHarness({
-    root, team,
-    controllerImpl: {
-      async create() { return { sessionId: 'never' } },
-      async prompt(req) { prompts.push(req); return { accepted: true } },
-    },
-  })
-  t.after(() => h.dispose())
-  await seedCommanderTask(h, 'idle-team', 'cmd-idle', '等待派发的任务', root)
-
-  const steer = await h.request('/concerto/tasks/steer', {
-    sessionId: 'cmd-idle', taskId: 'task-1', text: '先别派发，我想改验收口径', commandId: 'steer-fallback-1',
-  })
-  assert.equal(steer.status, 200, JSON.stringify(steer.value))
-  assert.equal(steer.value.delivery, 'fallback_commander')
-  assert.equal(steer.value.memberId, null)
-  const notice = prompts.find((item) => /成员插话转交/.test(item.content?.[0]?.text || ''))
-  assert.ok(notice, JSON.stringify(prompts.map((p) => p.content?.[0]?.text?.slice(0, 40))))
-  assert.equal(notice.sessionId, 'cmd-idle')
-  assert.equal(notice.mode, 'queue')
-  assert.match(notice.content[0].text, /成员插话转交/)
-  const snap = (await h.request('/concerto/session?sessionId=cmd-idle')).value.snapshot
-  assert.equal(snap.tasks[0].steers[0].status, 'delivered')
-  assert.equal(snap.tasks[0].steers[0].delivery, 'fallback_commander')
-
-  // 参数校验：空正文与未知任务都如实报错
-  const empty = await h.request('/concerto/tasks/steer', { sessionId: 'cmd-idle', taskId: 'task-1', text: '   ' })
-  assert.equal(empty.status, 400)
-  const missing = await h.request('/concerto/tasks/steer', { sessionId: 'cmd-idle', taskId: 'task-9', text: 'hi' })
-  assert.equal(missing.status, 404)
-})
-
-/* ------------------------------------------------------------------ */
-/* 5. 界面动作闭环：unblock / 恢复运行 真的会唤醒 Agent                 */
-/* ------------------------------------------------------------------ */
-
-test('interface actions wake the commander: unblock cascades or wakes, resume cascades or wakes, paused edits stay silent', async (t) => {
-  const root = mkdtempSync(join(os.tmpdir(), 'concerto-uiact-'))
-  t.after(() => rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 }))
-  const prompts = []
-  const team = {
-    id: 'ui-team', name: 'UI Team',
-    commander: { id: 'c1', source: 'hosted' },
-    members: [{ id: 'w-gone', roleKind: 'worker', source: 'external', connector: 'fixture-unavailable' }],
-  }
-  const h = createHarness({
-    root, team,
-    controllerImpl: {
-      async create() { return { sessionId: 'never' } },
-      async prompt(req) { prompts.push(req); return { accepted: true } },
-    },
-  })
-  t.after(() => h.dispose())
-  const teamSessionId = await seedCommanderTask(h, 'ui-team', 'cmd-ui', '需要外部连接器的任务')
-
-  // 能力不匹配 → 任务进入 blocked，这是真实的“哑动作”前置条件
-  const refused = await h.callTool('dispatch_task', 'cmd-ui', { taskId: 'task-1', commandId: 'disp-gone', memberId: 'w-gone' })
-  assert.equal(refused.ok, false, JSON.stringify(refused))
-  assert.equal(refused.state, 'blocked')
-  let snap = (await h.request('/concerto/session?sessionId=cmd-ui')).value.snapshot
-  const blockedTask = snap.tasks[0]
-  assert.equal(blockedTask.state, 'blocked')
-
-  const unblock = await h.request('/concerto/tasks/unblock', {
-    sessionId: 'cmd-ui', taskId: 'task-1', commandId: 'unblock-1',
-    expectedUpdatedAt: blockedTask.updatedAt, reason: '换一个具备能力的成员',
-  })
-  assert.equal(unblock.status, 200, JSON.stringify(unblock.value))
-  assert.equal(unblock.value.state, 'pending')
-  // 没有可自动接力的成员 → 立刻唤醒指挥者（不排队、不等 1.5s）
-  assert.equal(unblock.value.agentWake, 'woke_commander', JSON.stringify(unblock.value))
-  const wake = prompts.find((item) => /界面动作唤醒/.test(item.content?.[0]?.text || ''))
-  assert.ok(wake, 'unblock 必须真的唤醒指挥者')
-  assert.match(wake.content[0].text, /get_team_status/)
-  assert.match(wake.content[0].text, /task-1/)
-
-  // 幂等重放不再重复唤醒
-  const wakeCount = prompts.length
-  const replay = await h.request('/concerto/tasks/unblock', {
-    sessionId: 'cmd-ui', taskId: 'task-1', commandId: 'unblock-1',
-    expectedUpdatedAt: blockedTask.updatedAt, reason: '换一个具备能力的成员',
-  })
-  assert.equal(replay.value.replayed, true)
-  assert.equal(prompts.length, wakeCount, '重放不得重复唤醒')
-
-  // 暂停 → 恢复：暂停期间编辑/审查不越权，恢复时自动接力或唤醒
-  const pause = await h.request('/concerto/runs/halt', { sessionId: 'cmd-ui', paused: true, commandId: 'halt-1' })
-  assert.equal(pause.value.paused, true)
-  const pausedWake = await h.request('/concerto/runs/halt', { sessionId: 'cmd-ui', paused: true, commandId: 'halt-2' })
-  assert.equal(pausedWake.value.agentWake ?? 'none', 'none', '保持暂停不应打扰 Agent')
-
-  // 暂停态下 unblock 类动作必须 skipped_paused：这里用同一团队再建一个 blocked 任务验证策略入口
-  const beforeResume = prompts.length
-  const resume = await h.request('/concerto/runs/halt', { sessionId: 'cmd-ui', paused: false, commandId: 'halt-3' })
-  assert.equal(resume.value.paused, false)
-  assert.ok(['cascaded', 'woke_commander', 'none'].includes(resume.value.agentWake), JSON.stringify(resume.value))
-  if (resume.value.agentWake === 'woke_commander') {
-    assert.ok(prompts.length > beforeResume, '恢复运行时若还有待派任务必须唤醒指挥者')
-  }
-
-  // 暂停态校验命令：halt 之外的界面动作不唤醒
-  const halted = await h.request('/concerto/runs/halt', { sessionId: 'cmd-ui', paused: true, commandId: 'halt-4' })
-  assert.equal(halted.value.paused, true)
-  const silent = await h.request('/concerto/tasks/unblock', {
-    sessionId: 'cmd-ui', taskId: 'task-1', commandId: 'unblock-paused',
-    expectedUpdatedAt: (await h.request('/concerto/session?sessionId=cmd-ui')).value.snapshot.tasks[0].updatedAt,
-    reason: 'pause respects',
-  })
-  assert.ok(['skipped_paused', 'precondition_failed', 'none'].includes(silent.value.agentWake ?? 'none'), JSON.stringify(silent.value))
-  const finalSnap = (await h.request('/concerto/session?sessionId=cmd-ui')).value.snapshot
-  assert.equal(finalSnap.paused, true)
-  assert.equal(teamSessionId.length > 0, true)
-})
-
-/* ------------------------------------------------------------------ */
-/* 6. 客户端契约：双通道回执与事件标签                                   */
-/* ------------------------------------------------------------------ */
-
-test('QuickAsk dual-channel receipts and EVENT_LABEL stay honest and are shipped in the bundle', () => {
-  const bundle = readFileSync(new URL('../packages/dsh-concerto/lib/client.js', import.meta.url), 'utf8')
+test('QuickAsk dual-channel receipts and steer status labels stay honest', () => {
 
   assert.equal(describeQuickAskDelivery({ delivery: 'steered_hosted', memberId: 'w-hos' }), '✓ 已直达成员 w-hos 会话')
   assert.equal(describeQuickAskDelivery({ delivery: 'queued_hosted', memberId: 'w-hos' }), '✓ 已直达成员 w-hos 会话（队列投递）')
@@ -602,65 +384,6 @@ test('QuickAsk dual-channel receipts and EVENT_LABEL stay honest and are shipped
   assert.deepEqual(describeSteerStatus({ status: 'delivered', delivery: 'fallback_commander' }), { label: '💬 已转交指挥者', state: 'fallback' })
   assert.equal(describeSteerStatus(null), null)
 
-  // esbuild 以 ascii charset 输出，中文与 emoji 均为 \uXXXX 转义，比对前先解码。
-  const decoded = bundle
-    .replace(/\\u\{([0-9A-Fa-f]+)\}/g, (_, hex) => String.fromCodePoint(Number.parseInt(hex, 16)))
-    .replace(/\\u([0-9A-Fa-f]{4})/g, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)))
-  assert.ok(bundle.includes('data-concerto-quick-ask-target'), '双通道分段开关必须进包')
-  assert.ok(decoded.includes('🎯 直达成员'), 'must ship the direct-member channel label')
-  assert.ok(decoded.includes('🎼 发给指挥者'), 'must ship the commander channel label')
-  assert.ok(decoded.includes('✓ 已排队，成员本轮结束后将自动续跑纠偏'))
-  assert.ok(decoded.includes('task.steered') && decoded.includes('💬 中途插话'), 'EVENT_LABEL 必须映射中途插话')
-  assert.ok(decoded.includes('task.steer_delivered') && decoded.includes('✓ 成员已收到插话'))
-  assert.ok(decoded.includes('concerto-steer-chip'), '任务卡片必须能展示插话状态微芯片')
-  assert.ok(decoded.includes('concerto-ui-notice'), '界面动作轻回执必须进包')
-})
-
-test('hosted worker onActivity keepalive prevents false idle timeout during active long-running work', async () => {
-  const rt = createTeamRuntime()
-  const meta = {
-    projectId: 'p-keepalive', teamId: 't-keepalive', teamName: '保活团', objective: '测活跃保活',
-    configVersion: 1, commanderId: 'c1', commander: { id: 'c1', source: 'hosted' },
-    members: [{ id: 'w1', source: 'hosted', roleKind: 'worker' }],
-  }
-  rt.bindSession('s-ka', 'run-ka', meta)
-  rt.submit({
-    decisionId: 'd-ka-1', expectedPlanRevision: 1, action: 'create_task',
-    payload: { title: '长任务保活', objective: '持续输出事件不应误杀', acceptance: ['完成'], constraints: [], dependsOn: [], assigneeRole: 'worker' },
-  }, 'run-ka')
-
-  let completed = false
-  const runner = createTaskRunner({
-    runtime: rt,
-    registry: { get: () => null },
-    defaultCwd: process.cwd(),
-    hostedTimeoutMs: 90,
-    async hostedStart({ onActivity, onPhase, signal, executionId }) {
-      onPhase('hosted.wait_idle')
-      for (let i = 0; i < 4; i += 1) {
-        await new Promise((r) => setTimeout(r, 40))
-        assert.equal(signal.aborted, false, '活跃心跳期间不得被静默超时中止')
-        onActivity()
-      }
-      rt.submitResult({ taskId: 'task-1', executionId, checksPassed: true, summary: '保活完成', artifactRefs: [] }, 'run-ka', { kind: 'member', role: 'worker', id: 'w1' })
-      completed = true
-      return { ok: true, sessionId: 'hosted-s1' }
-    },
-  })
-
-  const d = await runner.dispatch({
-    scope: 'run-ka',
-    taskId: 'task-1',
-    hosted: { memberId: 'w1', agentPreset: 't-keepalive--w1' },
-  })
-  assert.equal(d.ok, true)
-  const waitUntil = Date.now() + 2000
-  while (!completed && Date.now() < waitUntil) await new Promise((r) => setTimeout(r, 20))
-  assert.equal(completed, true, '持续活跃的 Hosted 任务必须顺利完成而不是被误判 unknown')
-  await new Promise((r) => setTimeout(r, 30))
-  const snap = rt.getStatus('run-ka')
-  assert.equal(snap.tasks[0].state, 'review')
-  assert.equal(snap.executions[0].state, 'finished')
 })
 
 test('adjudicate UI action builds an immediate commander wake prompt without requiring Chat tab', () => {

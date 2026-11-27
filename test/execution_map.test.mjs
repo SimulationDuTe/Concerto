@@ -1,6 +1,21 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+
+// Phase 1 起渲染器不再打进 旧客户端包；钩子断言直接扫 packages/concerto-ui 源码。
+function readUiSources() {
+  const out = []
+  const walk = (dir) => {
+    for (const name of readdirSync(dir)) {
+      const p = join(dir, name)
+      if (statSync(p).isDirectory()) walk(p)
+      else if (p.endsWith('.js') || p.endsWith('.jsx')) out.push(readFileSync(p, 'utf8'))
+    }
+  }
+  walk(resolve('packages/concerto-ui'))
+  return out.join('\n')
+}
 import {
   buildExecutionMapGraph,
   filterExecutionMapGraph,
@@ -14,8 +29,8 @@ import {
   EXEC_MAP_CAMERA_KEY_PREFIX,
   EXEC_MAP_MIN_SCALE,
   EXEC_MAP_MAX_SCALE,
-} from '../packages/dsh-concerto/lib/domain/execution_map.mjs'
-import { createTeamRuntime } from '../packages/dsh-concerto/lib/team_runtime.mjs'
+} from '../packages/concerto-core/domain/execution_map.mjs'
+import { createTeamRuntime } from '../packages/concerto-core/runtime/team_runtime.mjs'
 
 function makeSnapshot() {
   return {
@@ -299,7 +314,7 @@ test('extractLiveStreamPreview: tool count, latest label, tail lines trimmed to 
 })
 
 test('built bundle ships the execution map hooks without breaking hosted-theme invariants', () => {
-  const raw = readFileSync(new URL('../packages/dsh-concerto/lib/client.js', import.meta.url), 'utf8')
+  const raw = readUiSources()
   // esbuild 以 ascii charset 输出，中文与 emoji 均为 \uXXXX 转义，比对前先解码。
   const bundle = raw
     .replace(/\\u\{([0-9A-Fa-f]+)\}/g, (_, hex) => String.fromCodePoint(Number.parseInt(hex, 16)))
@@ -307,7 +322,7 @@ test('built bundle ships the execution map hooks without breaking hosted-theme i
   assert.ok(/data-concerto-section["']?\s*[:=]\s*["']execution-map["']/.test(bundle), '概览里必须有执行地图分区')
   assert.ok(bundle.includes('data-concerto-map-node'), '任务节点必须有稳定 data 钩子')
   assert.ok(bundle.includes('data-concerto-exec-map-toolbar'), '必须有紧凑工具栏')
-  assert.ok(bundle.includes('concerto.execMap.camera.v1:'), '相机记忆键必须进包')
+  assert.ok(bundle.includes('readExecutionMapCamera('), '相机记忆读取必须由组件承载')
   assert.ok(bundle.includes('data-concerto-live-stage'), '支柱 1 的实时舞台钩子必须保留')
   assert.ok(bundle.includes('data-concerto-task-id'), '支柱 1 划选追问锚点必须保留')
   assert.ok(bundle.includes('data-conversation-scroll'), '支柱 1 的限域隐藏规则必须仍在')
@@ -319,7 +334,7 @@ test('built bundle ships the execution map hooks without breaking hosted-theme i
 })
 
 test('ExecutionMap component binds SVG paths and pulses to layout.edges and forwards memberId', () => {
-  const src = readFileSync(new URL('../packages/dsh-concerto/src/client/components/ExecutionMap.js', import.meta.url), 'utf8')
+  const src = readFileSync(new URL('../packages/concerto-ui/components/ExecutionMap.js', import.meta.url), 'utf8')
   assert.ok(src.includes('layout.edges.map(renderEdge)'), 'SVG 边必须读含 path 的 layout.edges，否则 d 会变成 undefined')
   assert.ok(src.includes('layout.edges.filter((edge) => edge.active)'), '脉冲点必须读含 path 的 layout.edges')
   assert.ok(!src.includes('filtered.edges.map(renderEdge)'), '不得从无 path 的 filtered.edges 渲染连线')

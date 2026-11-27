@@ -1,12 +1,27 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+
+// Phase 1 起渲染器不再打进 旧客户端包；钩子断言直接扫 packages/concerto-ui 源码。
+function readUiSources() {
+  const out = []
+  const walk = (dir) => {
+    for (const name of readdirSync(dir)) {
+      const p = join(dir, name)
+      if (statSync(p).isDirectory()) walk(p)
+      else if (p.endsWith('.js') || p.endsWith('.jsx')) out.push(readFileSync(p, 'utf8'))
+    }
+  }
+  walk(resolve('packages/concerto-ui'))
+  return out.join('\n')
+}
 import {
   projectStructuredPulse,
   parseStructuredChecklistItem,
   projectPlanStages,
   buildTaskArtifactBadges,
-} from '../packages/dsh-concerto/lib/domain/structured_workspace.mjs'
+} from '../packages/concerto-core/domain/structured_workspace.mjs'
 
 const events = () => [
   { eventId: 'e1', type: 'team.view.updated', actor: { id: 'c1' }, taskId: '', recordedAt: '2026-01-01T00:00:00Z', payload: { summary: '更新指挥台' } },
@@ -133,7 +148,7 @@ test('buildTaskArtifactBadges: aggregated by taskId with latest version', () => 
 })
 
 test('built bundle ships structured-workspace hooks without breaking pillar-1 invariants', () => {
-  const raw = readFileSync(new URL('../packages/dsh-concerto/lib/client.js', import.meta.url), 'utf8')
+  const raw = readUiSources()
   const bundle = raw
     .replace(/\\u\{([0-9A-Fa-f]+)\}/g, (_, hex) => String.fromCodePoint(Number.parseInt(hex, 16)))
     .replace(/\\u([0-9A-Fa-f]{4})/g, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)))

@@ -4,7 +4,7 @@ import {
   validateDecisionPayload, checkModifyPrecondition,
   effectiveRequiresReview, resolvePolicyFloor,
   DECISION_ACTION,
-} from '../packages/dsh-concerto/lib/domain/decision_schema.mjs'
+} from '../packages/concerto-core/domain/decision_schema.mjs'
 
 const validCreate = {
   title: 't',

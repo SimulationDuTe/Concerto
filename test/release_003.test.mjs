@@ -3,9 +3,9 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createTeamRuntime } from '../packages/dsh-concerto/lib/team_runtime.mjs'
-import { createTaskRunner } from '../packages/dsh-concerto/lib/runner.mjs'
-import { scopesOverlap } from '../packages/dsh-concerto/lib/workspace_scope.mjs'
+import { createTeamRuntime } from '../packages/concerto-core/runtime/team_runtime.mjs'
+import { createTaskRunner } from '../packages/concerto-core/runtime/runner.mjs'
+import { scopesOverlap } from '../packages/concerto-core/runtime/workspace_scope.mjs'
 
 const payload = {title:'Task',objective:'Deliver',acceptance:['Artifact'],constraints:[],dependsOn:[],assigneeRole:'worker'}
 function seed(rt, scope='run') { rt.submit({decisionId:'d1',expectedPlanRevision:1,action:'create_task',payload},scope) }

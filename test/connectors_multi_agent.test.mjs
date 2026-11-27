@@ -6,21 +6,21 @@ import { join } from 'node:path'
 import os from 'node:os'
 import readline from 'node:readline'
 import { Readable } from 'node:stream'
-import { startExecutionMcpBridge, MCP_STDIO_PROXY_PATH } from '../packages/dsh-concerto/lib/connector/mcp-bridge.mjs'
-import { createAcpAdapter } from '../packages/dsh-concerto/lib/connector/acp-adapter.mjs'
-import { createClaudeAdapter } from '../packages/dsh-concerto/lib/connector/claude-adapter.mjs'
-import { createCliAdapter, parseCommandLine } from '../packages/dsh-concerto/lib/connector/cli-adapter.mjs'
-import { checkApiEndpoint, runApiCommanderTurn } from '../packages/dsh-concerto/lib/connector/commander-runner.mjs'
-import { createTeamRuntime } from '../packages/dsh-concerto/lib/team_runtime.mjs'
-import { createTaskRunner } from '../packages/dsh-concerto/lib/runner.mjs'
-import { createConnectorRegistry } from '../packages/dsh-concerto/lib/connector/registry.mjs'
-import { presetRowFromTeam } from '../packages/dsh-concerto/lib/projection/team_preset.mjs'
-import { batchMergeWorktrees, createGitWorktree, inspectBatchWorktrees, inspectGitWorktreeDiff, mergeGitWorktree, removeGitWorktree, runVerificationCommand } from '../packages/dsh-concerto/lib/workspace_scope.mjs'
-import { buildCloseoutReport } from '../packages/dsh-concerto/lib/domain/closeout_report.mjs'
+import { startExecutionMcpBridge, MCP_STDIO_PROXY_PATH } from '../packages/concerto-core/connector/mcp-bridge.mjs'
+import { createAcpAdapter } from '../packages/concerto-core/connector/acp-adapter.mjs'
+import { createClaudeAdapter } from '../packages/concerto-core/connector/claude-adapter.mjs'
+import { createCliAdapter, parseCommandLine } from '../packages/concerto-core/connector/cli-adapter.mjs'
+import { checkApiEndpoint, runApiCommanderTurn } from '../packages/concerto-core/connector/commander-runner.mjs'
+import { createTeamRuntime } from '../packages/concerto-core/runtime/team_runtime.mjs'
+import { createTaskRunner } from '../packages/concerto-core/runtime/runner.mjs'
+import { createConnectorRegistry } from '../packages/concerto-core/connector/registry.mjs'
+import { validateTeamProfile } from '../packages/concerto-core/domain/team_profile.mjs'
+import { batchMergeWorktrees, createGitWorktree, inspectBatchWorktrees, inspectGitWorktreeDiff, mergeGitWorktree, removeGitWorktree, runVerificationCommand } from '../packages/concerto-core/runtime/workspace_scope.mjs'
+import { buildCloseoutReport } from '../packages/concerto-core/domain/closeout_report.mjs'
 import { execFileSync } from 'node:child_process'
 import http from 'node:http'
-import { apply } from '../packages/dsh-concerto/lib/index.js'
-import { executeMemberToolCall } from '../packages/dsh-concerto/lib/tools.mjs'
+import { apply } from './helpers/desktop_host.mjs'
+import { executeMemberToolCall } from '../packages/concerto-core/runtime/tools.mjs'
 
 test('MCP bridge + stdio proxy exposes execution-scoped Concerto tools and enforces bearer auth', async (t) => {
   const calls = []
@@ -477,26 +477,25 @@ test('Custom CLI Agent CRUD API hot-registers, probes drafts, persists across re
   assert.ok(!deleted.value.connectors.some((c) => c.id === 'custom-my-aider'))
 })
 
-test('Commander supports DSH LLM catalog dropdown, Custom API (OpenAI-compatible) tool loop, and External connector', async (t) => {
+test('Commander supports Custom API (OpenAI-compatible) tool loop, External connector, and reports hosted catalog unavailable', async (t) => {
   // 1. Preset projection allows api and external commander without leaking apiKey to YAML config
-  const apiPreset = presetRowFromTeam({
+  const apiPreset = validateTeamProfile({
     id: 'api-team',
     name: 'API Team',
     commander: { id: 'commander', source: 'api', baseUrl: 'https://api.example.com/v1', apiKey: 'sk-secret-123', model: 'gpt-4o' },
     members: [{ id: 'w1', roleKind: 'worker', source: 'external', connector: 'antigravity' }],
   })
   assert.equal(apiPreset.ok, true, JSON.stringify(apiPreset))
-  assert.equal(apiPreset.row.config.plugins[0].config.source, 'api')
-  assert.equal(apiPreset.row.config.plugins[0].config.apiKey, undefined)
+  assert.equal(JSON.stringify(apiPreset).includes('sk-secret-123'), false, 'validation must never echo apiKey')
 
-  const extPreset = presetRowFromTeam({
+  const extPreset = validateTeamProfile({
     id: 'ext-team',
     name: 'Ext Team',
     commander: { id: 'commander', source: 'external', connector: 'antigravity' },
     members: [{ id: 'w1', roleKind: 'worker', source: 'external', connector: 'claude' }],
   })
   assert.equal(extPreset.ok, true, JSON.stringify(extPreset))
-  assert.equal(extPreset.row.config.plugins[0].config.connector, 'antigravity')
+  assert.equal(extPreset.team.id, 'ext-team')
 
   // 2. Mock OpenAI-compatible HTTP server for connection check & tool-calling loop
   let turnCount = 0
@@ -599,9 +598,8 @@ test('Commander supports DSH LLM catalog dropdown, Custom API (OpenAI-compatible
   let status, cat
   await routes.get('/concerto/llm/catalog')(reqStream, { writeHead(s) { status = s }, end(txt) { cat = JSON.parse(txt) } })
   assert.equal(status, 200)
-  assert.equal(cat.available, true)
-  assert.equal(cat.providers.length, 2)
-  assert.equal(cat.providers[0].models[0].id, 'deepseek-v4.1-flash')
+  assert.equal(cat.available, false, 'hosted LLM catalog is not part of the desktop workbench')
+  assert.deepEqual(cat.providers, [])
 })
 
 test('Live user suggestion, real /concerto/snapshot, and API Worker execution', async (t) => {
@@ -689,7 +687,7 @@ test('Live user suggestion, real /concerto/snapshot, and API Worker execution', 
     }],
     deletedVersions: [], requests: [],
   }))
-  apply(ctx, { statePath, runtimePath: join(root, 'runtime.json'), teamsBundleDir: join(root, 'teams') })
+  const app = apply(ctx, { statePath, runtimePath: join(root, 'runtime.json'), teamsBundleDir: join(root, 'teams') })
   t.after(() => { for (const c of cleanups) if (typeof c === 'function') c() })
 
   async function req(method, path, body) {
@@ -701,15 +699,16 @@ test('Live user suggestion, real /concerto/snapshot, and API Worker execution', 
   }
 
   sessions.set('s-live', { id: 's-live', preset: 'sug-team', header: { cwd: root } })
+  app.runtime.bindSession('s-live', 'run-s-live', { teamId: 'sug-team', teamName: 'Sug Team', commanderId: 'commander', cwd: root })
   const sessRes = await req('GET', '/concerto/session?sessionId=s-live')
   assert.equal(sessRes.status, 200)
   const teamSessionId = sessRes.value.teamSessionId
 
   const sugRes = await req('POST', '/concerto/runs/suggest', { sessionId: 's-live', text: '优先写单元测试', commandId: 'sug-1' })
   assert.equal(sugRes.status, 200, JSON.stringify(sugRes.value))
-  assert.equal(sugRes.value.delivery, 'queued_commander')
-  assert.equal(promptsSent.length, 1)
-  assert.match(promptsSent[0].content[0].text, /优先写单元测试/)
+  // 桌面工作台没有宿主托管会话，指挥官不可唤醒时建议落为已记录，事件仍进快照
+  assert.equal(sugRes.value.delivery, 'recorded')
+  assert.equal(promptsSent.length, 0)
 
   const snapRes = await req('GET', `/concerto/snapshot?teamSessionId=${encodeURIComponent(teamSessionId)}`)
   assert.equal(snapRes.status, 200, JSON.stringify(snapRes.value))
@@ -804,7 +803,7 @@ test('Custom API model auto-fetch, workspace file preview with traversal guard, 
     }],
     deletedVersions: [], requests: [],
   }))
-  apply(ctx, { statePath, runtimePath: join(root, 'runtime.json'), teamsBundleDir: join(root, 'teams') })
+  const app = apply(ctx, { statePath, runtimePath: join(root, 'runtime.json'), teamsBundleDir: join(root, 'teams') })
   t.after(() => { for (const c of cleanups) if (typeof c === 'function') c() })
 
   async function req(method, path, body) {
@@ -822,6 +821,7 @@ test('Custom API model auto-fetch, workspace file preview with traversal guard, 
 
   // 2. Session capabilities include member persona for smart routing
   sessions.set('s-spec', { id: 's-spec', preset: 'spec-team', header: { cwd: workDir } })
+  app.runtime.bindSession('s-spec', 'run-s-spec', { teamId: 'spec-team', teamName: 'Spec Team', commanderId: 'commander', cwd: workDir })
   const sessRes = await req('GET', '/concerto/session?sessionId=s-spec')
   assert.equal(sessRes.status, 200)
   const wCap = sessRes.value.memberCapabilities.find((c) => c.memberId === 'w-fe')
@@ -905,7 +905,7 @@ test('Verification Gate executes real command, records pass/fail events, and Clo
   assert.match(timeoutRes.output, /超时/)
 
   // 2. Team preset validation for verificationCommand
-  const validTeam = presetRowFromTeam({
+  const validTeam = validateTeamProfile({
     id: 'gate-team',
     name: 'Gate Team',
     verificationCommand: 'npm test',
@@ -914,7 +914,7 @@ test('Verification Gate executes real command, records pass/fail events, and Clo
   })
   assert.equal(validTeam.ok, true)
 
-  const invalidTeam = presetRowFromTeam({
+  const invalidTeam = validateTeamProfile({
     id: 'gate-team',
     name: 'Gate Team',
     verificationCommand: 'x'.repeat(401),
@@ -1128,7 +1128,7 @@ test('Host integration: /concerto/teams redacts member apiKey and resolves store
     webServer: { register({ path, handler }) { routes.set(path, handler); return () => {} } },
     tools: { register() { return () => {} }, get: () => null },
   }
-  apply(ctx, { statePath: join(dir, 'teams.json'), runtimePath: join(dir, 'runtime.json'), teamsBundleDir: join(dir, 'teams') })
+  const app = apply(ctx, { statePath: join(dir, 'teams.json'), runtimePath: join(dir, 'runtime.json'), teamsBundleDir: join(dir, 'teams') })
   t.after(() => { for (const c of cleanups) if (typeof c === 'function') c() })
 
   async function req(method, path, body) {
@@ -1348,7 +1348,7 @@ test('POST /concerto/tasks/failover auto-unblocks blocked task and hands off ver
     webServer: { register({ path, handler }) { routes.set(path, handler); return () => {} } },
     tools: { register(def) { registeredTools.set(def.name, def); return () => {} }, get: (name) => registeredTools.get(name) ?? null },
   }
-  apply(ctx, { statePath: join(dir, 'teams.json'), runtimePath: join(dir, 'runtime.json'), teamsBundleDir: join(dir, 'teams') })
+  const app = apply(ctx, { statePath: join(dir, 'teams.json'), runtimePath: join(dir, 'runtime.json'), teamsBundleDir: join(dir, 'teams') })
   t.after(() => { for (const c of cleanups) if (typeof c === 'function') c() })
 
   async function req(method, path, body) {
@@ -1371,6 +1371,8 @@ test('POST /concerto/tasks/failover auto-unblocks blocked task and hands off ver
     },
   })
   assert.equal(saved.status, 200)
+  const teamRecord = app.store.getTeam('fo').team
+  assert.equal(app.runtime.bindSession('cmd-fo-1', 'run-cmd-fo-1', { teamId: 'fo', teamName: teamRecord.name, commanderId: teamRecord.commander.id, cwd: dir, requirePlanApproval: true, commander: teamRecord.commander, members: teamRecord.members }).ok, true)
 
   const opened = await req('GET', '/concerto/session?sessionId=cmd-fo-1')
   assert.equal(opened.status, 200)

@@ -1,0 +1,215 @@
+/**
+ * 多项目工作区持久化存储（JSON 原子写）。
+ *
+ * 管理：
+ * - 已开启的项目列表（每个项目绑定 cwd / teamId / sessionId / runId / 角色编队）
+ * - 当前激活 Tab（'hub' 主工作台，或某个 projectId）
+ * - 全局「暂停自动唤醒」熔断开关
+ *
+ * 写入策略：先写同目录临时文件再 rename，避免杀进程时留下半截 JSON。
+ */
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { randomUUID } from 'node:crypto'
+
+const HUB_TAB = 'hub'
+
+const nowIso = () => new Date().toISOString()
+
+function normalizeRoster(roster) {
+  const commander = typeof roster?.commander === 'string' && roster.commander.trim() ? roster.commander.trim() : null
+  const toIds = (value) => Array.isArray(value)
+    ? value.map((item) => (typeof item === 'string' ? item.trim() : '')).filter(Boolean)
+    : []
+  return {
+    commander,
+    workers: toIds(roster?.workers),
+    reviewers: toIds(roster?.reviewers),
+  }
+}
+
+function sanitizeProject(raw) {
+  if (!raw || typeof raw !== 'object') return null
+  const projectId = typeof raw.projectId === 'string' ? raw.projectId.trim() : ''
+  if (!projectId) return null
+  return {
+    projectId,
+    name: typeof raw.name === 'string' ? raw.name : projectId,
+    cwd: typeof raw.cwd === 'string' ? raw.cwd : '',
+    teamId: typeof raw.teamId === 'string' ? raw.teamId : '',
+    sessionId: typeof raw.sessionId === 'string' ? raw.sessionId : '',
+    runId: typeof raw.runId === 'string' ? raw.runId : '',
+    roster: normalizeRoster(raw.roster),
+    createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : nowIso(),
+    updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : nowIso(),
+  }
+}
+
+/**
+ * @param {object} options
+ * @param {string} options.stateDir 状态根目录（文件落在 <stateDir>/desktop/workspaces.json）
+ * @param {string} [options.filePath] 直接指定文件路径（测试用）
+ */
+export function createWorkspaceStore({ stateDir = '', filePath = '' } = {}) {
+  const targetPath = filePath || join(stateDir || '.', 'desktop', 'workspaces.json')
+  const state = {
+    version: 1,
+    activeTab: HUB_TAB,
+    automationPaused: false,
+    projects: new Map(),
+  }
+
+  const load = () => {
+    if (!targetPath || !existsSync(targetPath)) return
+    let parsed
+    try {
+      parsed = JSON.parse(readFileSync(targetPath, 'utf8'))
+    } catch {
+      // 损坏文件不阻塞启动：保留原文件供人工检查，从空状态继续。
+      try { renameSync(targetPath, `${targetPath}.corrupt-${Date.now()}`) } catch { /* ignore */ }
+      return
+    }
+    if (!parsed || typeof parsed !== 'object') return
+    state.automationPaused = parsed.automationPaused === true
+    const projects = Array.isArray(parsed.projects) ? parsed.projects : []
+    for (const raw of projects) {
+      const project = sanitizeProject(raw)
+      if (project) state.projects.set(project.projectId, project)
+    }
+    const tab = typeof parsed.activeTab === 'string' ? parsed.activeTab : HUB_TAB
+    state.activeTab = tab === HUB_TAB || state.projects.has(tab) ? tab : HUB_TAB
+  }
+
+  const persist = () => {
+    if (!targetPath) return
+    const payload = {
+      version: 1,
+      activeTab: state.activeTab,
+      automationPaused: state.automationPaused,
+      projects: [...state.projects.values()],
+    }
+    mkdirSync(dirname(targetPath), { recursive: true })
+    const tmp = `${targetPath}.${process.pid}.${randomUUID().slice(0, 6)}.tmp`
+    writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, 'utf8')
+    renameSync(tmp, targetPath)
+  }
+
+  load()
+
+  return {
+    filePath: targetPath,
+
+    listProjects() {
+      return [...state.projects.values()].map((project) => ({
+        ...project,
+        roster: {
+          commander: project.roster.commander,
+          workers: [...project.roster.workers],
+          reviewers: [...project.roster.reviewers],
+        },
+      }))
+    },
+
+    getProject(projectId) {
+      const id = typeof projectId === 'string' ? projectId.trim() : ''
+      const project = id ? state.projects.get(id) : null
+      if (!project) return null
+      return { ...project, roster: { ...project.roster, workers: [...project.roster.workers], reviewers: [...project.roster.reviewers] } }
+    },
+
+    createProject(input = {}) {
+      const name = typeof input.name === 'string' ? input.name.trim() : ''
+      if (!name) return { ok: false, code: 'invalid', detail: 'project name is required' }
+      const projectId = typeof input.projectId === 'string' && input.projectId.trim()
+        ? input.projectId.trim()
+        : `proj-${randomUUID().slice(0, 8)}`
+      if (state.projects.has(projectId)) {
+        return { ok: false, code: 'conflict', detail: `project "${projectId}" already exists` }
+      }
+      const at = nowIso()
+      const project = sanitizeProject({
+        projectId,
+        name,
+        cwd: input.cwd,
+        teamId: input.teamId,
+        sessionId: input.sessionId,
+        runId: input.runId,
+        roster: input.roster,
+        createdAt: at,
+        updatedAt: at,
+      })
+      state.projects.set(projectId, project)
+      state.activeTab = projectId
+      persist()
+      return { ok: true, project: { ...project, roster: { ...project.roster } }, activeTab: state.activeTab }
+    },
+
+    updateProject(projectId, patch = {}) {
+      const id = typeof projectId === 'string' ? projectId.trim() : ''
+      const project = state.projects.get(id)
+      if (!project) return { ok: false, code: 'not_found', detail: `project "${id}" not found` }
+      if (typeof patch.name === 'string' && patch.name.trim()) project.name = patch.name.trim()
+      if (typeof patch.cwd === 'string') project.cwd = patch.cwd
+      if (typeof patch.teamId === 'string') project.teamId = patch.teamId
+      if (typeof patch.sessionId === 'string') project.sessionId = patch.sessionId
+      if (typeof patch.runId === 'string') project.runId = patch.runId
+      if (patch.roster && typeof patch.roster === 'object') project.roster = normalizeRoster(patch.roster)
+      project.updatedAt = nowIso()
+      persist()
+      return { ok: true, project: { ...project, roster: { ...project.roster } } }
+    },
+
+    updateRoster(projectId, roster) {
+      const id = typeof projectId === 'string' ? projectId.trim() : ''
+      const project = state.projects.get(id)
+      if (!project) return { ok: false, code: 'not_found', detail: `project "${id}" not found` }
+      project.roster = normalizeRoster(roster)
+      project.updatedAt = nowIso()
+      persist()
+      return { ok: true, project: { ...project, roster: { ...project.roster } } }
+    },
+
+    removeProject(projectId) {
+      const id = typeof projectId === 'string' ? projectId.trim() : ''
+      if (!state.projects.has(id)) return { ok: false, code: 'not_found', detail: `project "${id}" not found` }
+      state.projects.delete(id)
+      if (state.activeTab === id) state.activeTab = HUB_TAB
+      persist()
+      return { ok: true, removed: id, activeTab: state.activeTab }
+    },
+
+    getActiveTab() {
+      return state.activeTab
+    },
+
+    setActiveTab(tab) {
+      const next = typeof tab === 'string' && tab.trim() ? tab.trim() : HUB_TAB
+      if (next !== HUB_TAB && !state.projects.has(next)) {
+        return { ok: false, code: 'not_found', detail: `project "${next}" not found` }
+      }
+      state.activeTab = next
+      persist()
+      return { ok: true, activeTab: state.activeTab }
+    },
+
+    isAutomationPaused() {
+      return state.automationPaused === true
+    },
+
+    setAutomationPaused(paused) {
+      state.automationPaused = paused === true
+      persist()
+      return { ok: true, automationPaused: state.automationPaused }
+    },
+
+    reload() {
+      state.projects.clear()
+      state.activeTab = HUB_TAB
+      state.automationPaused = false
+      load()
+      return { ok: true, projects: state.projects.size, activeTab: state.activeTab }
+    },
+  }
+}
+
+export const WORKSPACE_HUB_TAB = HUB_TAB

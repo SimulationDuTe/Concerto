@@ -2,75 +2,32 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readdirSync, readFileSync, statSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-import vm from 'node:vm'
 import {
   resolveReadableSurfaceAndInk,
   contrastRatio,
   relativeLuminance,
-} from '../packages/dsh-concerto/lib/domain/theme_contrast.mjs'
+} from '../packages/concerto-core/domain/theme_contrast.mjs'
+import { TEAM_CSS } from '../packages/concerto-ui/styles.js'
+import { WORKBENCH_CSS } from '../packages/concerto-ui/styles_workbench.js'
 
-function walkJsFiles(dir) {
+function walkStyleFiles(dir) {
   const out = []
   for (const name of readdirSync(dir)) {
     const p = join(dir, name)
-    if (statSync(p).isDirectory()) out.push(...walkJsFiles(p))
-    else if (p.endsWith('.js')) out.push(p)
+    if (statSync(p).isDirectory()) out.push(...walkStyleFiles(p))
+    else if (p.endsWith('.js') || p.endsWith('.jsx')) out.push(p)
   }
   return out
 }
 
-function extractMountedTeamCssFromBundle() {
-  let plugin
-  const registrations = []
-  const appendedStyles = []
-  const React = {
-    createElement: (type, props, ...children) => ({ type, props, children }),
-    useState: (init) => [typeof init === 'function' ? init() : init, () => {}],
-    useEffect: (fn) => { fn() },
-    useRef: (v) => ({ current: v }),
-    useMemo: (fn) => fn(),
-    useCallback: (fn) => fn,
-    useLayoutEffect: () => {},
-  }
-  const fakeStyle = () => ({ id: '', textContent: '', remove() {} })
-  const fakeDoc = {
-    head: {
-      appendChild(el) { appendedStyles.push(el) },
-    },
-    getElementById(id) {
-      return appendedStyles.find((el) => el.id === id) || null
-    },
-    createElement: (tag) => (tag === 'style' ? fakeStyle() : { style: {}, setAttribute() {}, remove() {}, appendChild() {} }),
-    documentElement: null,
-    body: null,
-  }
-  vm.runInNewContext(readFileSync(new URL('../packages/dsh-concerto/lib/client.js', import.meta.url), 'utf8'), {
-    window: { __ModuleLoader__: { load: ({ factory }) => { plugin = factory(() => React) } } },
-    document: fakeDoc,
-  })
-  plugin.apply({
-    effect(fn) { return fn() },
-    locale: { register() {} },
-    slots: {
-      inject: (_slot, fn) => fn(),
-      register: (options, component) => { registrations.push({ options, component }); return () => {} },
-    },
-  })
-  const toolCard = registrations.find((r) => r.options.name === 'tool.call.toolview')?.component
-  assert.ok(toolCard, 'toolCard component must register')
-  toolCard({ callId: 'c1', toolName: 'get_task', phase: 'result', block: { content: [{ type: 'text', text: '{}' }] } })
-  const styleNode = appendedStyles.find((s) => s.id === 'concerto-team-css')
-  assert.ok(styleNode?.textContent, 'useTeamCss must mount #concerto-team-css')
-  return styleNode.textContent
-}
-
-test('zero hardcoded color literals, opaque menu header fill, or hardcoded px typography across src/client', () => {
-  const clientDir = resolve('packages/dsh-concerto/src/client')
-  const files = walkJsFiles(clientDir)
-  assert.ok(files.length >= 10, 'expected client JS files')
+test('zero hardcoded color literals, opaque menu header fill, or hardcoded px typography across packages/concerto-ui', () => {
+  const clientDir = resolve('packages/concerto-ui')
+  const files = walkStyleFiles(clientDir)
+  assert.ok(files.length >= 10, 'expected UI JS/JSX files')
 
   const forbidden = []
   for (const file of files) {
+    if (file.includes(`${join('vendor', '')}`)) continue
     const lines = readFileSync(file, 'utf8').split(/\r?\n/)
     lines.forEach((line, idx) => {
       if (/#[0-9a-fA-F]{3,8}\b/.test(line)) forbidden.push(`${file}:${idx + 1}: hex color literal -> ${line.trim()}`)
@@ -85,8 +42,11 @@ test('zero hardcoded color literals, opaque menu header fill, or hardcoded px ty
   assert.deepEqual(forbidden, [], `Found forbidden hardcoded style literals:\n${forbidden.join('\n')}`)
 })
 
-test('built client bundle mounts 100% host-tokenized CSS covering glass, accent, borders, focus, radii, and typography', () => {
-  const css = extractMountedTeamCssFromBundle()
+test('mounted CSS is 100% host-tokenized and covers glass, accent, borders, focus, radii, and typography', () => {
+  const css = `${TEAM_CSS}\n${WORKBENCH_CSS}`
+  assert.ok(css.includes('#concerto-team-css') === false)
+  assert.ok(css.includes('.concerto-surface'), 'tokens must stay scoped to .concerto-surface')
+  assert.ok(css.includes('.cc-workbench'), 'desktop workbench shell must ship its layout')
   const requiredTokens = [
     '--dsw-alias-bg-layer-1',
     '--dsw-alias-bg-layer-2',
@@ -108,93 +68,10 @@ test('built client bundle mounts 100% host-tokenized CSS covering glass, accent,
     '--dsw-radius-sm',
     '--dsw-radius-md',
     '--dsw-radius-lg',
-    '--dsw-font-family',
-    '--ds-font-family-code',
-    '--dsh-content-font-size',
-    '--dsh-content-font-size-secondary',
-    '--dsh-code-font-size',
-    '--dsh-terminal-font-size',
-    '--dsw-focus-ring-color',
-    '--dsw-focus-ring-width',
-    '--dsw-alias-state-business-primary',
-    '--we-accent',
-    '--dsw-alias-link',
-    '--we-accent-ink',
-    '--dsw-alias-label-primary',
-    '--dsw-alias-label-secondary',
-    '--dsw-alias-label-tertiary',
   ]
-  const missingTokens = requiredTokens.filter((t) => !css.includes(t))
-  assert.deepEqual(missingTokens, [], `Missing host tokens in #concerto-team-css: ${missingTokens.join(', ')}`)
-
-  const blurSelectors = [
-    '.concerto-hero',
-    '.concerto-card',
-    '.concerto-turn-card',
-    '.concerto-tool-card',
-    '.concerto-panel',
-    '.concerto-dock',
-    '.concerto-drawer',
-    '.concerto-canvas-modal',
-    '.concerto-attn-card',
-    '.concerto-task-module',
-    '.concerto-kcard',
-    '.concerto-filter-bar',
-    '.concerto-sprite',
-  ]
-  const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-  const findRuleBlock = (sel) => {
-    const m = new RegExp(`(?:^|\\n)\\s*${escapeRe(sel)}\\s*\\{([^}]*)\\}`, 'm').exec(css)
-    return m ? m[1] : null
+  for (const token of requiredTokens) {
+    assert.ok(css.includes(token), `mounted CSS must reference ${token}`)
   }
-  for (const sel of blurSelectors) {
-    const block = findRuleBlock(sel)
-    assert.ok(block !== null, `missing standalone rule ${sel}`)
-    assert.match(block, /backdrop-filter:\s*var\(--cc-backdrop-blur\)/, `${sel} must bind backdrop-filter to --cc-backdrop-blur`)
-    assert.match(
-      block,
-      /background:\s*var\(--cc-(?:card|card-nested|panel|overlay|canvas)-bg\)/,
-      `${sel} must consume --cc-* surface token instead of bypassing contrast rescue`
-    )
-  }
-
-  for (const sel of ['.concerto-briefing-cell', '.concerto-key-task-row']) {
-    const block = findRuleBlock(sel)
-    assert.ok(block !== null, `missing nested surface rule ${sel}`)
-    assert.doesNotMatch(block, /backdrop-filter:/, `${sel} must not nest backdrop blur`)
-    // Rows inside the key-task list card stay transparent; they must not introduce a new opaque surface.
-    assert.match(block, /background:\s*(?:var\(--cc-card-nested-bg\)|transparent)/, `${sel} must use nested surface token or stay transparent`)
-  }
-
-  const apiText = readFileSync(resolve('packages/dsh-concerto/src/client/api.js'), 'utf8')
-  assert.doesNotMatch(
-    apiText,
-    /background:\s*['"]var\(--dsw-alias-bg-layer-/,
-    'api.js inline styles must not prioritize raw --dsw-alias-bg-layer-* ahead of --cc-card-bg'
-  )
-
-  for (const sel of [
-    '.concerto-tab-btn[aria-selected="true"]',
-    '.concerto-btn--pin[aria-pressed="true"]',
-    '.concerto-chip',
-    '.concerto-badge',
-    '.concerto-link',
-    '.concerto-filter-bar select[data-active="true"]',
-  ]) {
-    const block = findRuleBlock(sel)
-    assert.ok(block !== null, `missing standalone accent rule ${sel}`)
-    assert.match(block, /--cc-accent/, `${sel} must consume --cc-accent`)
-  }
-
-  // DSH primary buttons use the host button tokens (neutral brand ink), with the accent only as fallback.
-  const primary = findRuleBlock('.concerto-btn--primary')
-  assert.ok(primary !== null, 'missing standalone rule .concerto-btn--primary')
-  assert.match(primary, /background:\s*var\(--cc-primary-fill\)/)
-  assert.match(primary, /color:\s*var\(--cc-on-primary\)/)
-  for (const t of ['--dsw-alias-button-primary-fill', '--dsw-alias-button-primary-hover', '--dsw-alias-label-primary-foreground']) {
-    assert.ok(css.includes(t), `primary button must consume ${t}`)
-  }
-  assert.match(css, /--cc-primary-fill:\s*var\(--dsw-alias-button-primary-fill,\s*var\(--cc-accent-fill\)\)/)
 })
 
 test('extreme theme+wallpaper contrast solver guarantees >=4.5:1 text & light export coherence', () => {

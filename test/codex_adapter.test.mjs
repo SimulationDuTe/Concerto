@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { createCodexAdapter } from '../packages/dsh-concerto/lib/connector/codex-adapter.mjs'
+import { createCodexAdapter } from '../packages/concerto-core/connector/codex-adapter.mjs'
 
 const fixture = fileURLToPath(new URL('./fixtures/app-server.mjs', import.meta.url))
 function adapterFor(method) {

@@ -1,0 +1,86 @@
+import React from 'react'
+import { AgentGlyph } from './AgentGlyph.jsx'
+
+/**
+ * 顶部项目条：Logo/品牌、项目 Tab 栈、全局暂停熔断、主题开关、新建项目。
+ * 数据全部来自 App 的 bootstrap；这里不直接请求网络。
+ */
+export default function TopProjectBar({
+  projects,
+  activeTab,
+  onSelectTab,
+  onCreate,
+  onCloseProject,
+  automationPaused,
+  onToggleAutomation,
+  theme,
+  onToggleTheme,
+}) {
+  return (
+    <header className="cc-topbar" data-concerto-top-bar="true">
+      <div className="cc-topbar-brand">
+        <AgentGlyph agentId="concerto" roleKind="commander" size={22} />
+        <span>Concerto</span>
+      </div>
+      <nav className="cc-topbar-tabs" role="tablist" aria-label="项目">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={activeTab === 'hub'}
+          className="cc-tab"
+          onClick={() => onSelectTab('hub')}
+        >
+          <span className="cc-tab-label">主工作台</span>
+        </button>
+        {projects.map((project) => (
+          <span key={project.projectId} className="cc-tab-shell">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activeTab === project.projectId}
+              className="cc-tab"
+              data-concerto-project-tab={project.projectId}
+              title={project.cwd || project.name}
+              onClick={() => onSelectTab(project.projectId)}
+            >
+              <span className="cc-tab-label">{project.name}</span>
+            </button>
+            <button
+              type="button"
+              className="cc-tab-close"
+              aria-label={`关闭项目 ${project.name}`}
+              onClick={(event) => { event.stopPropagation(); onCloseProject(project.projectId) }}
+            >
+              ×
+            </button>
+          </span>
+        ))}
+        <button type="button" className="cc-tab-add" data-concerto-action="create-project" onClick={onCreate}>
+          + 新项目
+        </button>
+      </nav>
+      <div className="cc-topbar-actions">
+        <button
+          type="button"
+          className="cc-switch"
+          aria-pressed={automationPaused}
+          data-concerto-automation-toggle="true"
+          title={automationPaused ? '暂停中：自动唤醒与调度被熔断' : '自动唤醒运行中，点击可一键暂停'}
+          onClick={onToggleAutomation}
+        >
+          <span className="cc-switch-dot" aria-hidden="true" />
+          {automationPaused ? '已暂停' : '自动唤醒'}
+        </button>
+        <button
+          type="button"
+          className="cc-icon-btn"
+          data-concerto-theme-toggle="true"
+          aria-label={theme === 'dark' ? '切换到亮色主题' : '切换到暗色主题'}
+          onClick={onToggleTheme}
+        >
+          {theme === 'dark' ? '暗色' : '亮色'}
+        </button>
+      </div>
+    </header>
+  )
+}

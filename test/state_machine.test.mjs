@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import {
   transitionTask, transitionExecution, taskViewState,
   TASK_STATE, EXEC_STATE, TASK_VIEW, REJECT,
-} from '../packages/dsh-concerto/lib/domain/state_machine.mjs'
+} from '../packages/concerto-core/domain/state_machine.mjs'
 
 const task = (state, extra = {}) => ({ state, attempt: 0, ...extra })
 const exec = (state) => ({ state })

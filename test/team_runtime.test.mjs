@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createTeamRuntime } from '../packages/dsh-concerto/lib/team_runtime.mjs'
-import { executeMemberToolCall } from '../packages/dsh-concerto/lib/tools.mjs'
+import { createTeamRuntime } from '../packages/concerto-core/runtime/team_runtime.mjs'
+import { executeMemberToolCall } from '../packages/concerto-core/runtime/tools.mjs'
 
 const S = 'session-a'
 const createTask = {

@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { createTeamStore } from '../packages/dsh-concerto/lib/team_store.mjs'
+import { createTeamStore } from '../packages/concerto-core/runtime/team_store.mjs'
 
 const teamA = {
   id: 'alpha',

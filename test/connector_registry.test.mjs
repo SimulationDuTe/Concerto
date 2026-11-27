@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createConnectorRegistry } from '../packages/dsh-concerto/lib/connector/registry.mjs'
-import { CONNECTOR_EVENT, CONNECTOR_CAPABILITY } from '../packages/dsh-concerto/lib/connector/contract.mjs'
+import { createConnectorRegistry } from '../packages/concerto-core/connector/registry.mjs'
+import { CONNECTOR_EVENT, CONNECTOR_CAPABILITY } from '../packages/concerto-core/connector/contract.mjs'
 
 function fakeAdapter(id = 'fake') {
   return {
