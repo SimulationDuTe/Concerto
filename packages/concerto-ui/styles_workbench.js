@@ -466,4 +466,39 @@ export const WORKBENCH_CSS = `
     z-index: 40;
     max-width: 70vw;
   }
+  /* Phase 2：本机扫描 / MCP 接线面板 */
+  .concerto-sprite-meta small[data-presence="live"] { color: var(--cc-state-done); }
+  .concerto-sprite-meta small[data-presence="running"] { color: var(--cc-accent-text); }
+  .concerto-sprite-meta small[data-presence="absent"] { color: var(--cc-text-tertiary); }
+  .cc-local {
+    display: flex;
+    flex-direction: column;
+    gap: var(--cc-space-2);
+    padding: var(--cc-space-3);
+    border: 1px solid var(--cc-border-subtle);
+    border-radius: var(--cc-radius-card);
+    background: var(--cc-card-nested-bg);
+  }
+  .cc-preview {
+    display: flex;
+    flex-direction: column;
+    gap: var(--cc-space-2);
+    padding: var(--cc-space-2);
+    border: 1px dashed var(--cc-accent-border);
+    border-radius: var(--cc-radius-ctrl);
+    background: var(--cc-accent-soft);
+  }
+  .cc-preview-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--cc-space-1); }
+  .cc-preview-code {
+    margin: 0;
+    padding: var(--cc-space-2);
+    max-height: 160px;
+    overflow: auto;
+    border-radius: var(--cc-radius-ctrl);
+    background: var(--cc-card-nested-bg);
+    color: var(--cc-text-secondary);
+    font-family: var(--cc-font-mono);
+    font-size: var(--cc-fs-micro);
+    white-space: pre-wrap;
+  }
 `

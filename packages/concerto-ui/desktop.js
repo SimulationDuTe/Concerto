@@ -26,6 +26,31 @@ export const setAutomationPause = (paused) => request('/desktop/automation-pause
   body: JSON.stringify({ paused: Boolean(paused) }),
 })
 
+/* ------------------------------------------------------------------ */
+/* Phase 2：本机扫描与 MCP 注入                                        */
+/* ------------------------------------------------------------------ */
+
+export const fetchDesktopDiscovery = (refresh = false) => request(`/desktop/discovery${refresh ? '?refresh=1' : ''}`)
+
+export const previewAgentMcp = (agentId) => request('/desktop/mcp/preview', {
+  method: 'POST',
+  body: JSON.stringify({ agentId }),
+})
+
+export const injectAgentMcp = (agentId) => request('/desktop/mcp/inject', {  method: 'POST',
+  body: JSON.stringify({ agentId }),
+})
+
+export const removeAgentMcp = (agentId) => request('/desktop/mcp/remove', {
+  method: 'POST',
+  body: JSON.stringify({ agentId }),
+})
+
+export const rollbackAgentMcp = (agentId) => request('/desktop/mcp/rollback', {
+  method: 'POST',
+  body: JSON.stringify({ agentId }),
+})
+
 /** 原生目录选择（Electron preload 提供）；浏览器调试时回退为手填路径。 */
 export async function pickDirectory() {
   try {

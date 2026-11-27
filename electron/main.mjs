@@ -57,6 +57,8 @@ app.whenReady().then(async () => {
   app.setAppUserModelId(APP_ID)
   desktopServer = await createDesktopServer({
     rendererDir: join(app.getAppPath(), 'dist', 'renderer'),
+    // Phase 2：真实桌面壳开启本机只读扫描与常驻 MCP Hub；测试/冒烟必须显式传隔离目录。
+    discovery: {},
   })
   createWindow(desktopServer.url)
 

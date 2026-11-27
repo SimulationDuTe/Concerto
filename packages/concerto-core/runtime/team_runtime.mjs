@@ -2583,7 +2583,7 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
   const STEER_TEXT_MAX = 4000
   const MAX_STEERS_PER_TASK = 20
   const STEER_SNAPSHOT_TEXT_MAX = 200
-  const STEER_DELIVERIES = ['steered_hosted', 'queued_hosted', 'queued_next_turn', 'delivered_next_turn', 'fallback_commander']
+  const STEER_DELIVERIES = ['steered_hosted', 'queued_hosted', 'queued_next_turn', 'delivered_next_turn', 'fallback_commander', 'delivered_mcp']
 
   /**
    * 双通道「随时插话」事实记录。
@@ -2632,6 +2632,17 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
       }
       return { ok: true, steer }
     })
+  }
+
+  /** 读取任务插话原文（快照里只保留 200 字摘要，这里返回完整正文供 MCP Hub 顺路带回）。 */
+  function listTaskSteers(sessionId, taskId, { pendingOnly = false } = {}) {
+    const state = stateOf(sessionId)
+    const task = state.tasks.get(taskId)
+    if (!task) return fail('not_found', `task ${taskId} not found`)
+    const steers = (task.steers ?? [])
+      .filter((steer) => !pendingOnly || (steer.status ?? 'queued') !== 'delivered')
+      .map((steer) => ({ ...steer }))
+    return { ok: true, taskId, steers }
   }
 
   /** 记录插话的真实送达事实；只有真实入队/注入/转交确认后才会被调用。 */
@@ -3957,6 +3968,7 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     haltTeam: transaction(haltTeam),
     recordUserSuggestion: transaction(recordUserSuggestion),
     recordTaskSteer: transaction(recordTaskSteer),
+    listTaskSteers,
     markSteerDelivered: transaction(markSteerDelivered),
     findAutoCascadeCandidates,
     recordAutoCascade: transaction(recordAutoCascade),

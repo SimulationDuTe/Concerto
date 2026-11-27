@@ -9,6 +9,7 @@ import readline from 'node:readline'
 
 const url = process.env.CONCERTO_MCP_URL
 const token = process.env.CONCERTO_MCP_TOKEN
+const agentId = process.env.CONCERTO_AGENT_ID ?? ''
 
 if (!url || !token) {
   process.stderr.write('[concerto-mcp-proxy] CONCERTO_MCP_URL and CONCERTO_MCP_TOKEN are required\n')
@@ -33,6 +34,7 @@ async function forward(line) {
       headers: {
         'content-type': 'application/json',
         authorization: `Bearer ${token}`,
+        ...(agentId ? { 'x-concerto-agent-id': agentId } : {}),
       },
       body: JSON.stringify(msg),
     })

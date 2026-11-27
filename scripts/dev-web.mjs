@@ -9,7 +9,7 @@ import { createDesktopServer } from '../packages/concerto-core/desktop/desktop_s
 const portArg = process.argv.find((arg) => arg.startsWith('--port='))
 const port = portArg ? Number(portArg.split('=')[1]) : 0
 
-const server = await createDesktopServer({ port: Number.isInteger(port) ? port : 0 })
+const server = await createDesktopServer({ port: Number.isInteger(port) ? port : 0, discovery: {} })
 console.log(`[dev:web] Concerto 桌面工作台 → ${server.url}`)
 console.log('[dev:web] Ctrl+C 退出；数据落在 ~/.concerto/desktop')
 

@@ -50,6 +50,9 @@ import { createAgentLeaseManager } from './agent_lease.mjs'
 import { createWorkspaceStore } from './workspace_store.mjs'
 import { createWindowDocker } from './window_docker.mjs'
 import { createTriggerEngine } from './trigger_engine.mjs'
+import { discoverDesktopAgents } from './discovery.mjs'
+import { injectMcpConfig, previewMcpInjection, removeMcpConfig, rollbackMcpConfig, PROXY_PATH } from './mcp_config_injector.mjs'
+import { createDesktopMcpHub } from './mcp_hub.mjs'
 
 const DEFAULT_STATE_DIR = join(os.homedir(), '.concerto')
 const DEFAULT_RENDERER_DIR = resolve(import.meta.dirname, '../../../dist/renderer')
@@ -2726,7 +2729,7 @@ export function createDesktopApp(options = {}) {
     assetsDir: join(rendererDir, 'vendor'),
   })
 
-  const toolDisposers = registerConcertoTools(host, runtime, {
+  const memberToolDeps = {
     scopeOf,
     submitDecision,
     dispatchTask: (input, caller) => tasks.dispatch(input, caller),
@@ -2738,7 +2741,9 @@ export function createDesktopApp(options = {}) {
     requestReviewExemption,
     askQuestion: runner.askQuestion,
     askMemberQuestionUser,
-  })
+  }
+
+  const toolDisposers = registerConcertoTools(host, runtime, memberToolDeps)
 
   for (const teamSessionId of runtime.runsWithPendingAutomaticReview()) wakeAutomaticReview(teamSessionId)
 
@@ -2747,6 +2752,34 @@ export function createDesktopApp(options = {}) {
   /* ------------------------------------------------------------------ */
 
   const catalog = buildAgentCatalog()
+
+  /* ------------------------------------------------------------------ */
+  /* Phase 2：本机扫描 + MCP 注入 + 常驻 MCP Hub                          */
+  /* 扫描默认关闭：只有显式传入 discovery 选项（真实桌面壳或隔离测试）才读本机。 */
+  /* ------------------------------------------------------------------ */
+  const discoveryOptions = options.discovery && typeof options.discovery === 'object' ? options.discovery : null
+  const discoveryEnabled = Boolean(discoveryOptions)
+  const mcpOptions = options.mcp && typeof options.mcp === 'object' ? options.mcp : {}
+  const injectionOptions = {
+    ...mcpOptions,
+    ...(mcpOptions.homeDir ?? discoveryOptions?.homeDir ? { homeDir: mcpOptions.homeDir ?? discoveryOptions.homeDir } : {}),
+  }
+  const scanDiscovery = (forceRefresh = false) => {
+    if (!discoveryEnabled) {
+      return { ok: true, enabled: false, scannedAt: null, agents: [], installedCount: 0, runningCount: 0, mcpConfiguredCount: 0 }
+    }
+    const scanned = discoverDesktopAgents({ ...discoveryOptions, forceRefresh: forceRefresh || discoveryOptions.forceRefresh === true })
+    return { ...scanned, enabled: true }
+  }
+  const mcpHub = createDesktopMcpHub({
+    runtime,
+    workspaceStore,
+    agentLease,
+    authToken,
+    toolDeps: memberToolDeps,
+    catalog,
+    proxyPath: injectionOptions.proxyPath ?? PROXY_PATH,
+  })
 
   const findAgent = (agentId) => catalog.find((item) => item.id === String(agentId ?? '').trim()) ?? null
 
@@ -2831,6 +2864,8 @@ export function createDesktopApp(options = {}) {
     const projects = workspaceStore.listProjects()
     const leases = agentLease.snapshot()
     const leaseByAgent = new Map(leases.map((slot) => [slot.agentId, slot]))
+    const discovery = scanDiscovery(false)
+    const discoveredByAgent = new Map((discovery.agents ?? []).map((item) => [item.id, item]))
     return {
       ok: true,
       serverTime: new Date().toISOString(),
@@ -2839,21 +2874,42 @@ export function createDesktopApp(options = {}) {
       projects,
       agents: catalog.map((agent) => {
         const slot = leaseByAgent.get(agent.id) ?? { state: 'idle', lease: null, queue: [] }
+        const found = discoveredByAgent.get(agent.id) ?? null
         return {
           ...agent,
           runtimeState: slot.state,
           lease: slot.lease,
           queueLength: slot.queue.length,
           connectorReady: Boolean(agent.connectorId && connectorRegistry.get(agent.connectorId)),
+          installed: found ? found.installed : null,
+          executablePath: found ? found.executablePath : null,
+          running: found ? found.running : null,
+          pids: found ? found.pids : [],
+          mcpStatus: found ? found.mcpStatus : null,
+          mcpConfigPath: found ? found.mcpConfigPath : null,
+          mcpConfigExists: found ? found.mcpConfigExists : null,
+          lastMcpSeenAt: mcpHub.lastSeenOf(agent.id),
         }
       }),
       leases,
+      discovery: {
+        enabled: discoveryEnabled,
+        scannedAt: discovery.scannedAt ?? null,
+        installedCount: discovery.installedCount ?? 0,
+        runningCount: discovery.runningCount ?? 0,
+        mcpConfiguredCount: discovery.mcpConfiguredCount ?? 0,
+      },
       desktop: {
         apiBase: base,
-        phase: 1,
+        phase: 2,
         hostedMembers: false,
         windowDocking: windowDocker.capabilities(),
         triggerEngine: triggerEngine.describe('antigravity'),
+        mcpHub: {
+          ...mcpHub.hubInfo(base),
+          enabled: discoveryEnabled,
+          connectedAgents: mcpHub.connectedAgents(),
+        },
       },
       teams: store.listTeams().map((team) => ({ id: team.id, name: team.name, version: team.version })),
       runs: runtime.listRuns().length,
@@ -3010,6 +3066,11 @@ export function createDesktopApp(options = {}) {
     return typeof query === 'string' && query === authToken
   }
 
+  const hubInfoOrNull = () => {
+    const info = mcpHub.hubInfo(base)
+    return info.url ? info : null
+  }
+
   const desktopRoutes = new Map([
     ['/desktop/bootstrap', async (req, res) => {
       if ((req.method || 'GET').toUpperCase() !== 'GET') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
@@ -3026,6 +3087,39 @@ export function createDesktopApp(options = {}) {
       const body = await readJsonBody(req)
       if (typeof body.paused !== 'boolean') return sendJson(res, 400, { ok: false, code: 'invalid', detail: 'paused must be boolean' })
       return sendJson(res, 200, setAutomationPaused(body.paused))
+    }],
+    ['/desktop/discovery', async (req, res) => {
+      if ((req.method || 'GET').toUpperCase() !== 'GET') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const refresh = new URL(req.url || '/', 'http://127.0.0.1').searchParams.get('refresh') === '1'
+      return sendJson(res, 200, scanDiscovery(refresh))
+    }],
+    ['/desktop/mcp/preview', async (req, res) => {
+      if ((req.method || 'GET').toUpperCase() !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const body = await readJsonBody(req)
+      const info = hubInfoOrNull()
+      if (!info) return sendJson(res, 503, { ok: false, code: 'hub_unavailable', detail: 'MCP Hub 尚未监听' })
+      const out = previewMcpInjection(body.agentId, info, injectionOptions)
+      return sendJson(res, out.ok ? 200 : statusOf(out.code), out)
+    }],
+    ['/desktop/mcp/inject', async (req, res) => {
+      if ((req.method || 'GET').toUpperCase() !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const body = await readJsonBody(req)
+      const info = hubInfoOrNull()
+      if (!info) return sendJson(res, 503, { ok: false, code: 'hub_unavailable', detail: 'MCP Hub 尚未监听' })
+      const out = injectMcpConfig(body.agentId, info, injectionOptions)
+      return sendJson(res, out.ok ? 200 : statusOf(out.code), out)
+    }],
+    ['/desktop/mcp/remove', async (req, res) => {
+      if ((req.method || 'GET').toUpperCase() !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const body = await readJsonBody(req)
+      const out = removeMcpConfig(body.agentId, injectionOptions)
+      return sendJson(res, out.ok ? 200 : statusOf(out.code), out)
+    }],
+    ['/desktop/mcp/rollback', async (req, res) => {
+      if ((req.method || 'GET').toUpperCase() !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const body = await readJsonBody(req)
+      const out = rollbackMcpConfig(body.agentId, injectionOptions)
+      return sendJson(res, out.ok ? 200 : statusOf(out.code), out)
     }],
   ])
 
@@ -3094,6 +3188,12 @@ export function createDesktopApp(options = {}) {
       return
     }
     const authorized = tokenMatches(req, url) || sameOrigin(req)
+    if (pathname === `${base}/mcp`) {
+      mcpHub.handleHttp(req, res).catch((error) => {
+        try { sendJson(res, 500, { jsonrpc: '2.0', id: null, error: { code: -32603, message: String(error?.message || error) } }) } catch { /* response already sent */ }
+      })
+      return
+    }
     if (pathname.startsWith(`${base}/desktop/`)) {
       if (!authorized) {
         sendJson(res, 401, { ok: false, code: 'unauthorized' })
@@ -3149,6 +3249,8 @@ export function createDesktopApp(options = {}) {
     agentLease,
     windowDocker,
     triggerEngine,
+    mcpHub,
+    scanDiscovery,
     runner,
     // 测试与深链客户端用：直接拿到路由表与成员工具调用入口，避免再起一层 HTTP。
     routeMap: httpRoutes,
@@ -3183,6 +3285,7 @@ export async function createDesktopServer(options = {}) {
   })
   const address = server.address()
   const port = typeof address === 'object' && address ? address.port : 0
+  app.mcpHub.setBaseUrl(`http://127.0.0.1:${port}`)
 
   let closed = false
   const close = async () => {

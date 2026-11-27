@@ -235,6 +235,15 @@ export default function ProjectRoleStage({ mode, agents, initial, busy, error, o
               <span className="cc-pool-card-name">{agent.name}</span>
               <span className="cc-badge-row">
                 <span className="cc-badge" data-kind={badge.kind}>{badge.label}</span>
+                <span className="cc-badge" data-kind={agent.installed ? 'protocol' : 'lite'}>
+                  {agent.installed ? '本机已装' : (agent.installed === null || agent.installed === undefined ? '未扫描' : '未检测到')}
+                </span>
+                {agent.capabilities?.mcp ? (
+                  <span className="cc-badge" data-kind={agent.mcpStatus === 'configured' ? 'mcp' : 'lite'}>
+                    {agent.mcpStatus === 'configured' ? 'MCP 已接入' : 'MCP 待接入'}
+                  </span>
+                ) : null}
+                {agent.running ? <span className="cc-badge" data-kind="protocol">运行中</span> : null}
                 {agent.tier !== 'primary' ? <span className="cc-badge">候选</span> : null}
               </span>
             </button>

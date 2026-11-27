@@ -1,5 +1,12 @@
 import React from 'react'
 import { request } from '../api.js'
+import {
+  fetchDesktopDiscovery,
+  injectAgentMcp,
+  previewAgentMcp,
+  removeAgentMcp,
+  rollbackAgentMcp,
+} from '../desktop.js'
 import AgentGlyph from './AgentGlyph.jsx'
 
 const ACTIVE_STATES = new Set(['queued', 'running', 'waiting_input', 'waiting_approval', 'review', 'interrupting'])
@@ -21,6 +28,143 @@ function eventLine(event) {
   return summary ? `${type} · ${String(summary).slice(0, 120)}` : type
 }
 
+const MCP_STATUS_LABEL = {
+  configured: '已写入 concerto 条目',
+  not_configured: '未写入',
+  invalid_config: '现有配置无法解析',
+  unsupported: '不支持 MCP',
+}
+
+const CHANGE_LABEL = {
+  create: '将新建配置',
+  update: '将更新 concerto 条目',
+  unchanged: '已是目标状态，无需写入',
+}
+
+function shotTime(value) {
+  if (!value) return ''
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return String(value)
+  return date.toLocaleTimeString('zh-CN', { hour12: false })
+}
+
+/**
+ * Hub 态「本机实况」：只读扫描结果 + MCP 接线闭环。
+ * 全部动作走 /desktop/mcp/*，写盘由服务端做备份与原子写；这里只负责展示与二次确认预览。
+ */
+function AgentLocalPanel({ agent, hub, onNotice, onChanged }) {
+  const [busy, setBusy] = React.useState('')
+  const [preview, setPreview] = React.useState(null)
+  const [message, setMessage] = React.useState('')
+  const [error, setError] = React.useState('')
+
+  const lite = agent?.capabilities?.mcp !== true
+  const pids = Array.isArray(agent?.pids) ? agent.pids : []
+  const installedText = agent?.installed === null || agent?.installed === undefined
+    ? '未扫描'
+    : (agent.installed ? (agent.executablePath || '已安装') : '未检测到')
+  const runningText = pids.length > 0 ? `运行中 · PID ${pids.join(', ')}` : (agent?.running ? '运行中（PID 未知）' : '未运行')
+  const mcpText = lite ? '无本地 MCP 通道' : (MCP_STATUS_LABEL[agent?.mcpStatus] ?? '未检测')
+
+  const run = async (label, action, apply) => {
+    if (!agent?.id || busy) return
+    setBusy(label)
+    setError('')
+    setMessage('')
+    try {
+      const out = await action(agent.id)
+      if (!out?.ok) throw new Error(out?.detail || out?.code || '操作失败')
+      if (apply) apply(out)
+      onNotice?.(label === 'scan' ? '已重新扫描本机桌面端' : `${agent.name}：${label}完成`)
+      await onChanged?.()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  return (
+    <div className="cc-local" data-concerto-local-panel={agent?.id ?? ''}>
+      <div className="cc-collab-head">
+        <span className="cc-collab-title">本机实况</span>
+        <button
+          type="button"
+          className="cc-ghost-btn"
+          data-concerto-action="rescan"
+          disabled={Boolean(busy)}
+          onClick={() => run('scan', () => fetchDesktopDiscovery(true), (out) => {
+            setMessage(out.enabled === false ? '本机扫描未启用（当前为浏览器调试壳）' : `扫描完成：已装 ${out.installedCount} · 运行 ${out.runningCount} · MCP 已配置 ${out.mcpConfiguredCount}`)
+          })}
+        >
+          {busy === 'scan' ? '扫描中…' : '重新扫描'}
+        </button>
+      </div>
+
+      <div className="cc-kv">
+        <dt>安装</dt><dd>{installedText}</dd>
+        <dt>进程</dt><dd>{runningText}</dd>
+        <dt>MCP 配置</dt><dd>{mcpText}{agent?.mcpConfigPath ? ` · ${agent.mcpConfigPath}` : ''}</dd>
+        <dt>Hub 心跳</dt><dd>{agent?.lastMcpSeenAt ? `${shotTime(agent.lastMcpSeenAt)} 经 MCP 取过任务` : '尚未通过 MCP 连接'}</dd>
+        <dt>Hub 地址</dt><dd>{hub?.enabled === false ? '未监听' : (hub?.url || '启动后生成')}</dd>
+      </div>
+
+      {lite ? (
+        <p className="cc-empty-note" data-concerto-lite-note="true">
+          {agent?.name ?? '这款桌面端'}没有本地 MCP 通道；Phase 3 会提供轻量结构化回流条，用剪贴板/深链把任务与结果带回工作台。
+        </p>
+      ) : (
+        <>
+          <div className="cc-chips">
+            <button type="button" className="cc-ghost-btn" disabled={Boolean(busy)} onClick={() => run('preview', previewAgentMcp, (out) => {
+              setPreview(out)
+              setMessage(CHANGE_LABEL[out.changeType] ?? '已生成预览')
+            })}>
+              预览接入
+            </button>
+            <button type="button" className="cc-primary-btn" disabled={Boolean(busy)} onClick={() => run('inject', injectAgentMcp, (out) => {
+              setPreview(null)
+              setMessage(out.wrote
+                ? `已写入（备份：${out.originalBackupPath || out.backupPath || '无原文件'}）`
+                : '配置已是目标状态，未重复写入')
+            })}>
+              {busy === 'inject' ? '写入中…' : '接入 MCP'}
+            </button>
+            <button type="button" className="cc-ghost-btn" disabled={Boolean(busy)} onClick={() => run('remove', removeAgentMcp, (out) => {
+              setPreview(null)
+              setMessage(out.removed ? '已移除 concerto 条目，其他 MCP 保持原样' : '配置中没有 concerto 条目')
+            })}>
+              移除
+            </button>
+            <button type="button" className="cc-ghost-btn" disabled={Boolean(busy)} onClick={() => run('rollback', rollbackAgentMcp, (out) => {
+              setPreview(null)
+              setMessage(String(out.restoredFrom || '').endsWith('.orig.bak') ? '已恢复接入前的原始配置' : '已用最近一次备份恢复')
+            })}>
+              回滚
+            </button>
+          </div>
+
+          {preview ? (
+            <div className="cc-preview" data-concerto-mcp-preview="true">
+              <div className="cc-preview-head">
+                <span className="cc-badge">{preview.format?.toUpperCase()}</span>
+                <span className="cc-badge" data-kind={preview.changeType === 'unchanged' ? 'protocol' : 'mcp'}>
+                  {CHANGE_LABEL[preview.changeType] ?? preview.changeType}
+                </span>
+                <span className="cc-inline-hint">{preview.configPath}</span>
+              </div>
+              {preview.after ? <pre className="cc-preview-code">{preview.after}</pre> : null}
+            </div>
+          ) : null}
+        </>
+      )}
+
+      {message ? <span className="cc-inline-hint" role="status">{message}</span> : null}
+      {error ? <span className="cc-inline-error" role="alert">{error}</span> : null}
+    </div>
+  )
+}
+
 /**
  * Agent 独立视图（Hub 与项目共用）。
  *
@@ -38,9 +182,11 @@ export default function AgentWorkspaceView({
   snapshot,
   lease,
   projects = [],
+  hub = null,
   onEditRoster,
   onOpenProject,
   onNotice,
+  onDiscoveryChanged,
 }) {
   const dockRef = React.useRef(null)
   const [rect, setRect] = React.useState(null)
@@ -150,7 +296,7 @@ export default function AgentWorkspaceView({
                 <div className="cc-kv">
                   <dt>类别</dt><dd>{agent?.category === 'ide' ? 'IDE（有编码工作区）' : (agent?.category === 'chat_mcp' ? '对话式 + MCP' : '轻量对话')}</dd>
                   <dt>接口</dt><dd>{agent?.capabilities?.mcp ? 'MCP' : (agent?.capabilities?.protocol ? '协议' : '仅对话')}</dd>
-                  <dt>连接器</dt><dd>{agent?.connectorId ? (agent.connectorReady ? `${agent.connectorId} 已接入` : `${agent.connectorId} 未就绪`) : 'Phase 2 接入'}</dd>
+                  <dt>连接器</dt><dd>{agent?.connectorId ? (agent.connectorReady ? `${agent.connectorId} 已接入` : `${agent.connectorId} 未就绪`) : (agent?.capabilities?.mcp ? '本地 MCP Hub' : '轻量对话（Phase 3 回流）')}</dd>
                   <dt>触发顺序</dt><dd>{(agent?.triggerOrder ?? []).join(' → ') || '—'}</dd>
                 </div>
               </>
@@ -158,6 +304,10 @@ export default function AgentWorkspaceView({
             {rect ? <span className="cc-dock-rect">{rect.width}×{rect.height} @ ({rect.x},{rect.y})</span> : null}
           </div>
         </div>
+
+        {mode === 'hub' ? (
+          <AgentLocalPanel key={agent?.id ?? 'none'} agent={agent} hub={hub} onNotice={onNotice} onChanged={onDiscoveryChanged} />
+        ) : null}
 
         {mode === 'hub' ? (
           <div className="cc-collab">

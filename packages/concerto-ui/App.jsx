@@ -3,12 +3,13 @@ import { useTeamCss } from './styles.js'
 import { useHostTheme, useTeamSession, roster as snapshotRoster, memberState } from './api.js'
 import { ConcertoTeamView } from './components/TeamHome.js'
 import TopProjectBar from './components/TopProjectBar.jsx'
-import AgentBlobRail from './components/AgentBlobRail.jsx'
+import AgentBlobRail, { presenceLine } from './components/AgentBlobRail.jsx'
 import ProjectRoleStage from './components/ProjectRoleStage.jsx'
 import AgentWorkspaceView from './components/AgentWorkspaceView.jsx'
 import {
   createDesktopProject,
   fetchDesktopBootstrap,
+  fetchDesktopDiscovery,
   removeDesktopProject,
   setAutomationPause,
   updateDesktopRoster,
@@ -62,6 +63,29 @@ export default function App() {
   React.useEffect(() => {
     refresh()
   }, [refresh])
+
+  /* 首屏渲染后异步补一次本机扫描，不阻塞 bootstrap；失败静默（扫描默认关闭时不报错）。 */
+  React.useEffect(() => {
+    let cancelled = false
+    fetchDesktopDiscovery(true)
+      .then((out) => {
+        if (cancelled || !out?.ok || out.enabled === false) return
+        const byId = new Map((out.agents ?? []).map((agent) => [agent.id, agent]))
+        setBoot((prev) => (prev ? {
+          ...prev,
+          agents: prev.agents.map((agent) => ({ ...agent, ...(byId.get(agent.id) ?? {}) })),
+          discovery: {
+            enabled: true,
+            scannedAt: out.scannedAt,
+            installedCount: out.installedCount,
+            runningCount: out.runningCount,
+            mcpConfiguredCount: out.mcpConfiguredCount,
+          },
+        } : prev))
+      })
+      .catch(() => { /* 扫描失败不打断工作台 */ })
+    return () => { cancelled = true }
+  }, [])
 
   React.useLayoutEffect(() => {
     document.documentElement.dataset.theme = theme
@@ -271,6 +295,9 @@ export default function App() {
               state={selectedAgent.runtimeState || 'idle'}
               lease={selectedAgent.lease ?? null}
               projects={projects}
+              hub={boot?.desktop?.mcpHub ?? null}
+              onNotice={flash}
+              onDiscoveryChanged={refresh}
               onOpenProject={(projectId) => { selectTab(projectId); setProjectView((prev) => ({ ...prev, [projectId]: 'team' })) }}
             />
           ) : (
@@ -330,6 +357,11 @@ function HubLanding({ agents, projects, onCreate, onPickAgent }) {
               <span className="cc-badge" data-kind={agent.connectorReady ? 'protocol' : 'lite'}>
                 {agent.connectorReady ? '连接器已接入' : 'Phase 2 接入'}
               </span>
+              {agent.installed !== undefined && agent.installed !== null ? (
+                <span className="cc-badge" data-kind={agent.lastMcpSeenAt || agent.mcpStatus === 'configured' ? 'mcp' : 'lite'}>
+                  {presenceLine(agent)}
+                </span>
+              ) : null}
               {agent.tier !== 'primary' ? <span className="cc-badge">候选端</span> : null}
             </span>
             <span className="cc-agent-card-note">{agent.note}</span>
