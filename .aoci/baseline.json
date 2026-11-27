@@ -1,0 +1,879 @@
+{
+  "version": 1,
+  "created_at": "2026-11-19T02:59:40Z",
+  "updated_at": "2026-11-27T05:44:50Z",
+  "files": {
+    ".agents/skills/concerto-engineering/SKILL.md": {
+      "role": "index",
+      "sha256": "e120d64e835f537d52d3c109be0ae79f8911f3993837c034ee87f1ac20049274",
+      "size": 4029,
+      "normalized_sha256": "c8594c6db2cd2c3253912fd54f7bc78ae03a2788d469926e49b631a0d1529e6b"
+    },
+    ".agents/skills/concerto-engineering/references/architecture.md": {
+      "role": "index",
+      "sha256": "e13157672ab2f7bcfdb95f7181698409df0a99f2c7970f3069e99edf0b176768",
+      "size": 4304,
+      "normalized_sha256": "e13157672ab2f7bcfdb95f7181698409df0a99f2c7970f3069e99edf0b176768"
+    },
+    ".agents/skills/concerto-engineering/references/connectors.md": {
+      "role": "index",
+      "sha256": "1bd1ca6cb299bb68c7b3c875110665834f014a6ad89851fb774ef1ed5ba5498d",
+      "size": 2778,
+      "normalized_sha256": "1bd1ca6cb299bb68c7b3c875110665834f014a6ad89851fb774ef1ed5ba5498d"
+    },
+    ".agents/skills/concerto-engineering/references/evidence-and-delivery.md": {
+      "role": "index",
+      "sha256": "07bd7cafe54e4abf2620ee2928ad65e3ce1c3b16ccc4c190f54630fcddb437c3",
+      "size": 3331,
+      "normalized_sha256": "07bd7cafe54e4abf2620ee2928ad65e3ce1c3b16ccc4c190f54630fcddb437c3"
+    },
+    ".agents/skills/concerto-engineering/references/host-integration.md": {
+      "role": "index",
+      "sha256": "0c145943f836c8d6951615c039441881ed0d4a2dd2ad89fcfcef69dd98526ddf",
+      "size": 2637,
+      "normalized_sha256": "0c145943f836c8d6951615c039441881ed0d4a2dd2ad89fcfcef69dd98526ddf"
+    },
+    ".agents/skills/concerto-engineering/references/presentation.md": {
+      "role": "index",
+      "sha256": "094f13937cf307effb6cabde50e2ecbf6a352701a06f1e678bbb75cca7015c79",
+      "size": 4064,
+      "normalized_sha256": "094f13937cf307effb6cabde50e2ecbf6a352701a06f1e678bbb75cca7015c79"
+    },
+    ".agents/skills/concerto-engineering/references/runtime.md": {
+      "role": "index",
+      "sha256": "37df0d1d4059d0018c734cce5456cdf295b46ef359a82cab24c7b36a4b221d46",
+      "size": 3124,
+      "normalized_sha256": "37df0d1d4059d0018c734cce5456cdf295b46ef359a82cab24c7b36a4b221d46"
+    },
+    ".codeartsdoer/mem-exp-config.json": {
+      "role": "index",
+      "sha256": "5a004545a962c2a1c9928401cf78f2a55ab948987354e1ae8db6ddc4a756e0a9",
+      "size": 183,
+      "normalized_sha256": "5a004545a962c2a1c9928401cf78f2a55ab948987354e1ae8db6ddc4a756e0a9"
+    },
+    ".gitattributes": {
+      "role": "index",
+      "sha256": "8a03784cd135ae6cb57aaf87927dd3b287fe3bb209dadfedfdbc3ffd590098c2",
+      "size": 242,
+      "normalized_sha256": "f5106900291ac24bd4869ced31e3aac787e2e6fc323f7310213366d0089bba74"
+    },
+    ".gitignore": {
+      "role": "index",
+      "sha256": "1f85248aa95d623b2fd6865414f2fe3e07ed972706fdc0609bd640c409ebdde7",
+      "size": 73,
+      "normalized_sha256": "1f85248aa95d623b2fd6865414f2fe3e07ed972706fdc0609bd640c409ebdde7"
+    },
+    "AGENTS.md": {
+      "role": "index",
+      "sha256": "80dfeb8e4aa20657a11c9216bd67c249eadf6798f7454a88fc85211324d85a7c",
+      "size": 16554,
+      "normalized_sha256": "80dfeb8e4aa20657a11c9216bd67c249eadf6798f7454a88fc85211324d85a7c"
+    },
+    "LICENSE": {
+      "role": "index",
+      "sha256": "7576de987cc889ac76d6bdc398666bd33b2a07a2ec367ead9331abe5fb62e4e0",
+      "size": 1071,
+      "normalized_sha256": "7576de987cc889ac76d6bdc398666bd33b2a07a2ec367ead9331abe5fb62e4e0"
+    },
+    "aoci.code.txt": {
+      "role": "index",
+      "sha256": "66f15a9f38fc0e750dc8d9886e3a0c28388d18f9810338bd7f36d83c633a6dd8",
+      "size": 62261,
+      "normalized_sha256": "66f15a9f38fc0e750dc8d9886e3a0c28388d18f9810338bd7f36d83c633a6dd8"
+    },
+    "aoci.meta.txt": {
+      "role": "index",
+      "sha256": "4e847b2679814f2d38ff8f9c44b03e026619f84d724be83634539eb369fe0199",
+      "size": 2534,
+      "normalized_sha256": "4e847b2679814f2d38ff8f9c44b03e026619f84d724be83634539eb369fe0199"
+    },
+    "aoci.txt": {
+      "role": "index",
+      "sha256": "2e841bb505fe25d650e42af802d84df22d29c4c05498177c01cb696d7ff89214",
+      "size": 297,
+      "normalized_sha256": "2e841bb505fe25d650e42af802d84df22d29c4c05498177c01cb696d7ff89214"
+    },
+    "packages/dsh-concerto/cordis.patch.yml": {
+      "role": "index",
+      "sha256": "190fa3f5c283dd78a725953ce562697848d20471c4486f24903d6f873c9b601e",
+      "size": 293,
+      "normalized_sha256": "190fa3f5c283dd78a725953ce562697848d20471c4486f24903d6f873c9b601e"
+    },
+    "packages/dsh-concerto/lib/client.js": {
+      "role": "index",
+      "sha256": "8b00a697ddadde3857fb212f67eedec769e416d4c250d540176fee9ee5211d59",
+      "size": 943419,
+      "normalized_sha256": "8b00a697ddadde3857fb212f67eedec769e416d4c250d540176fee9ee5211d59"
+    },
+    "packages/dsh-concerto/lib/connector/acp-adapter.mjs": {
+      "role": "index",
+      "sha256": "a395b72bfa5f394149815d5a686ce176c413a7b9b41d75db07833326b7e026e6",
+      "size": 21587,
+      "normalized_sha256": "a395b72bfa5f394149815d5a686ce176c413a7b9b41d75db07833326b7e026e6"
+    },
+    "packages/dsh-concerto/lib/connector/claude-adapter.mjs": {
+      "role": "index",
+      "sha256": "899d1b1ee3ef7ddb11de629437c9bca8211df903f9ea5284bf46ebc898741d5f",
+      "size": 13107,
+      "normalized_sha256": "899d1b1ee3ef7ddb11de629437c9bca8211df903f9ea5284bf46ebc898741d5f"
+    },
+    "packages/dsh-concerto/lib/connector/cli-adapter.mjs": {
+      "role": "index",
+      "sha256": "86bcefb2169dd5975530d081275707d5074850c4223659538278710ec34102e8",
+      "size": 9095,
+      "normalized_sha256": "86bcefb2169dd5975530d081275707d5074850c4223659538278710ec34102e8"
+    },
+    "packages/dsh-concerto/lib/connector/codex-adapter.mjs": {
+      "role": "index",
+      "sha256": "dd857cab497207d2360c1bd728ca65e66b7813dade3e6c529e562624f9013b20",
+      "size": 20573,
+      "normalized_sha256": "0a26277c32a4a37c1d9e07a985a75035645d8799e839b59d42f18ecc47c925fe"
+    },
+    "packages/dsh-concerto/lib/connector/commander-runner.mjs": {
+      "role": "index",
+      "sha256": "e94ff5b29a012ded3424d0024c5a5559206007c3d685cf68aa93265a1b063f00",
+      "size": 10480,
+      "normalized_sha256": "e94ff5b29a012ded3424d0024c5a5559206007c3d685cf68aa93265a1b063f00"
+    },
+    "packages/dsh-concerto/lib/connector/contract.mjs": {
+      "role": "index",
+      "sha256": "11e40d2a69a726b99c5e676e0af2ca91ed1e0eb1e9657a5504334cfd026b5fef",
+      "size": 2760,
+      "normalized_sha256": "b0ab31315df293cdffa6563fee9dea1e2701eae578502a4936a12bf3109859a4"
+    },
+    "packages/dsh-concerto/lib/connector/custom-store.mjs": {
+      "role": "index",
+      "sha256": "0a6b09f406bde40e263557e80864baddefa02dab99063ff868c2ee16aea4a77d",
+      "size": 4557,
+      "normalized_sha256": "0a6b09f406bde40e263557e80864baddefa02dab99063ff868c2ee16aea4a77d"
+    },
+    "packages/dsh-concerto/lib/connector/mcp-bridge.mjs": {
+      "role": "index",
+      "sha256": "42ca86e38afc48014e9cab69c6b8e4edfb440b17ffc02643143752c069289bae",
+      "size": 7848,
+      "normalized_sha256": "42ca86e38afc48014e9cab69c6b8e4edfb440b17ffc02643143752c069289bae"
+    },
+    "packages/dsh-concerto/lib/connector/mcp-stdio-proxy.mjs": {
+      "role": "index",
+      "sha256": "25d381e595abf04a6315694395d18a661b1de1f0a4522e6d5ccd351436cc8446",
+      "size": 1977,
+      "normalized_sha256": "25d381e595abf04a6315694395d18a661b1de1f0a4522e6d5ccd351436cc8446"
+    },
+    "packages/dsh-concerto/lib/connector/registry.mjs": {
+      "role": "index",
+      "sha256": "ee25a48b14852346fd785c87b3f805d852a33cdf40ecadb7a6750444bc21add8",
+      "size": 1526,
+      "normalized_sha256": "b66fea168b3ad6d5236585f7097b93dbbd09416da8fb2cd78eb485e05e2be785"
+    },
+    "packages/dsh-concerto/lib/connector/web-adapter.mjs": {
+      "role": "index",
+      "sha256": "873987567f07020bd4530d4aaeaab626ad532580b42e862f2df4eb6feb936568",
+      "size": 5133,
+      "normalized_sha256": "873987567f07020bd4530d4aaeaab626ad532580b42e862f2df4eb6feb936568"
+    },
+    "packages/dsh-concerto/lib/domain/approval_rules.mjs": {
+      "role": "index",
+      "sha256": "3851370933b37aac6feb33e101baee1c9fa6710b96337bce404c848f42759df9",
+      "size": 2770,
+      "normalized_sha256": "3851370933b37aac6feb33e101baee1c9fa6710b96337bce404c848f42759df9"
+    },
+    "packages/dsh-concerto/lib/domain/closeout_report.mjs": {
+      "role": "index",
+      "sha256": "537b7e182a4aa0199c21a4b42fac65581158e896fdd675497e50776aa745b884",
+      "size": 9738,
+      "normalized_sha256": "537b7e182a4aa0199c21a4b42fac65581158e896fdd675497e50776aa745b884"
+    },
+    "packages/dsh-concerto/lib/domain/decision_schema.mjs": {
+      "role": "index",
+      "sha256": "e7243b16291bfe9877ea499cad1d23898cdc7b3bb41b2137caecd06c4d83d04d",
+      "size": 15604,
+      "normalized_sha256": "5c2c61f4bfab6289b0cfb9847bb4149835975d18985bd060f4ad5c795fc52e72"
+    },
+    "packages/dsh-concerto/lib/domain/dispatch_limits.mjs": {
+      "role": "index",
+      "sha256": "0f883248e7aa47d8af9760a6a489d0c005c428581f850570a44bd61af3803064",
+      "size": 1848,
+      "normalized_sha256": "0f883248e7aa47d8af9760a6a489d0c005c428581f850570a44bd61af3803064"
+    },
+    "packages/dsh-concerto/lib/domain/excalidraw_import.mjs": {
+      "role": "index",
+      "sha256": "20188da36b42b2a43c8044cfbe24553cd03aa361b1b2f21e82da7c11d5b4bcd0",
+      "size": 3239,
+      "normalized_sha256": "20188da36b42b2a43c8044cfbe24553cd03aa361b1b2f21e82da7c11d5b4bcd0"
+    },
+    "packages/dsh-concerto/lib/domain/execution_map.mjs": {
+      "role": "index",
+      "sha256": "420163f1351f7aee54d1e2b29886987adda0128697afd13aaa17276ec269bef2",
+      "size": 30906,
+      "normalized_sha256": "420163f1351f7aee54d1e2b29886987adda0128697afd13aaa17276ec269bef2"
+    },
+    "packages/dsh-concerto/lib/domain/project_context.mjs": {
+      "role": "index",
+      "sha256": "5f038b2781829a303abc6b136ae5a3b798867aa743d88347315319974d9be446",
+      "size": 4601,
+      "normalized_sha256": "5f038b2781829a303abc6b136ae5a3b798867aa743d88347315319974d9be446"
+    },
+    "packages/dsh-concerto/lib/domain/project_experience.mjs": {
+      "role": "index",
+      "sha256": "e5adab45126d6bf43029ea30b382b74c91b846e686d5eed8d69cd747bfacb30d",
+      "size": 6307,
+      "normalized_sha256": "e5adab45126d6bf43029ea30b382b74c91b846e686d5eed8d69cd747bfacb30d"
+    },
+    "packages/dsh-concerto/lib/domain/quick_ask.mjs": {
+      "role": "index",
+      "sha256": "06275ddf81a15955df9341644e6aced16c9dfc4cb464c67df2f08129ed47a072",
+      "size": 10905,
+      "normalized_sha256": "06275ddf81a15955df9341644e6aced16c9dfc4cb464c67df2f08129ed47a072"
+    },
+    "packages/dsh-concerto/lib/domain/run_metrics.mjs": {
+      "role": "index",
+      "sha256": "594d1bb4db1b3ce29a539412371682a9c9b86818bfb8d508665116dac985ffea",
+      "size": 2317,
+      "normalized_sha256": "594d1bb4db1b3ce29a539412371682a9c9b86818bfb8d508665116dac985ffea"
+    },
+    "packages/dsh-concerto/lib/domain/runtime_skills.mjs": {
+      "role": "index",
+      "sha256": "7848c9e86abed126479b62161dafb9fc0f18d67e2c6ab8ad246b784e97d5f3cf",
+      "size": 33557,
+      "normalized_sha256": "7848c9e86abed126479b62161dafb9fc0f18d67e2c6ab8ad246b784e97d5f3cf"
+    },
+    "packages/dsh-concerto/lib/domain/state_machine.mjs": {
+      "role": "index",
+      "sha256": "41e756f70285f0c35e1fd532cc72eb2aa57dee9a90edd4baab78a5fca34862c8",
+      "size": 11286,
+      "normalized_sha256": "41e756f70285f0c35e1fd532cc72eb2aa57dee9a90edd4baab78a5fca34862c8"
+    },
+    "packages/dsh-concerto/lib/domain/task_assignment.mjs": {
+      "role": "index",
+      "sha256": "0dc338192bc6eb36fa49672f5f2e34b96104fcc28b195dd3bd18b6dcfc540853",
+      "size": 12644,
+      "normalized_sha256": "0dc338192bc6eb36fa49672f5f2e34b96104fcc28b195dd3bd18b6dcfc540853"
+    },
+    "packages/dsh-concerto/lib/domain/theme_contrast.mjs": {
+      "role": "index",
+      "sha256": "142dda1fe586bc0f76300975db9a2cec4a4a719ff863677c442289ac9894bdd7",
+      "size": 21761,
+      "normalized_sha256": "142dda1fe586bc0f76300975db9a2cec4a4a719ff863677c442289ac9894bdd7"
+    },
+    "packages/dsh-concerto/lib/domain/ui_action_bridge.mjs": {
+      "role": "index",
+      "sha256": "f922708577f3de70f415c3e797aa5783e5324258f4a83d43567c5bb022441e02",
+      "size": 6968,
+      "normalized_sha256": "f922708577f3de70f415c3e797aa5783e5324258f4a83d43567c5bb022441e02"
+    },
+    "packages/dsh-concerto/lib/domain/view_layout.mjs": {
+      "role": "index",
+      "sha256": "7040e9e3cc3ae02c81419c4a7c53863ec8fc08767c6e16dd9aa79ec2fddef799",
+      "size": 31413,
+      "normalized_sha256": "7040e9e3cc3ae02c81419c4a7c53863ec8fc08767c6e16dd9aa79ec2fddef799"
+    },
+    "packages/dsh-concerto/lib/domain/view_objects.mjs": {
+      "role": "index",
+      "sha256": "9de308962e0723ebdc476ac30beb443cf4a9778d67cdaec9b2e18ba2bd5d844f",
+      "size": 46463,
+      "normalized_sha256": "9de308962e0723ebdc476ac30beb443cf4a9778d67cdaec9b2e18ba2bd5d844f"
+    },
+    "packages/dsh-concerto/lib/domain/view_publication.mjs": {
+      "role": "index",
+      "sha256": "1178a0344a616833c3139c4c4a31e904eac4fc8b2e327c4b3bca1a80253ada4d",
+      "size": 5196,
+      "normalized_sha256": "1178a0344a616833c3139c4c4a31e904eac4fc8b2e327c4b3bca1a80253ada4d"
+    },
+    "packages/dsh-concerto/lib/hosted_history.mjs": {
+      "role": "index",
+      "sha256": "c6d2d9c99cd0676ac35162a66f7fcc5e012ff439d48fddac53be9280a4764ebe",
+      "size": 22270,
+      "normalized_sha256": "c6d2d9c99cd0676ac35162a66f7fcc5e012ff439d48fddac53be9280a4764ebe"
+    },
+    "packages/dsh-concerto/lib/http.mjs": {
+      "role": "index",
+      "sha256": "b1642c5122f9b48f8f565998587a7e517ef6f1bdd6d2042386f8694c5be76aca",
+      "size": 6475,
+      "normalized_sha256": "6fc0967b66291139e892830342415e1399130f88e49164e9221eb98d57b1b44c"
+    },
+    "packages/dsh-concerto/lib/index.js": {
+      "role": "index",
+      "sha256": "bbb38bbe1df5a7cb372f029bbed50389110efd62414635c8943fe85545907d9e",
+      "size": 161125,
+      "normalized_sha256": "bbb38bbe1df5a7cb372f029bbed50389110efd62414635c8943fe85545907d9e"
+    },
+    "packages/dsh-concerto/lib/member.mjs": {
+      "role": "index",
+      "sha256": "64db686a5c324ac42307ffec1560757e320485b11f7ff23d7b20d15c65c41131",
+      "size": 2537,
+      "normalized_sha256": "64db686a5c324ac42307ffec1560757e320485b11f7ff23d7b20d15c65c41131"
+    },
+    "packages/dsh-concerto/lib/projection/team_preset.mjs": {
+      "role": "index",
+      "sha256": "87867638bd7890c1ec7f0fb0793690f7833f7b19184260c99aa854c06e65209d",
+      "size": 27377,
+      "normalized_sha256": "87867638bd7890c1ec7f0fb0793690f7833f7b19184260c99aa854c06e65209d"
+    },
+    "packages/dsh-concerto/lib/routes.mjs": {
+      "role": "index",
+      "sha256": "3643e0e9b5a36dffb3a1aae66de0a85fd4513d45834f47d4ad5848731f4ff385",
+      "size": 44934,
+      "normalized_sha256": "3643e0e9b5a36dffb3a1aae66de0a85fd4513d45834f47d4ad5848731f4ff385"
+    },
+    "packages/dsh-concerto/lib/runner.mjs": {
+      "role": "index",
+      "sha256": "aed9eab0f98bef26a01cc1023f19deaf6cbde28868ffc547ffcf890350cd1c1c",
+      "size": 25894,
+      "normalized_sha256": "aed9eab0f98bef26a01cc1023f19deaf6cbde28868ffc547ffcf890350cd1c1c"
+    },
+    "packages/dsh-concerto/lib/runtime_storage.mjs": {
+      "role": "index",
+      "sha256": "e10e25e3f69b39f06e53fa089100f07dbb03dcb148c730895ca1d771b2e845d8",
+      "size": 6534,
+      "normalized_sha256": "e10e25e3f69b39f06e53fa089100f07dbb03dcb148c730895ca1d771b2e845d8"
+    },
+    "packages/dsh-concerto/lib/team_bundle.mjs": {
+      "role": "index",
+      "sha256": "0ff4dc6798e5be43d6c9b4cb19461ba66b167902322372e1a169863f870933e6",
+      "size": 1634,
+      "normalized_sha256": "a87eb37f36339fceebafcff89db29e44c318c4dac1f4d7eaef622521367bcc57"
+    },
+    "packages/dsh-concerto/lib/team_runtime.mjs": {
+      "role": "index",
+      "sha256": "48082ba611a45d21b991527c6c889432555f4a4f8253b03923dcc165477db8b2",
+      "size": 243950,
+      "normalized_sha256": "48082ba611a45d21b991527c6c889432555f4a4f8253b03923dcc165477db8b2"
+    },
+    "packages/dsh-concerto/lib/team_store.mjs": {
+      "role": "index",
+      "sha256": "fdf43d2c280b4a05ca25f34286b833f040f658660eb45a99be9a10f15d3a1e4a",
+      "size": 13039,
+      "normalized_sha256": "fdf43d2c280b4a05ca25f34286b833f040f658660eb45a99be9a10f15d3a1e4a"
+    },
+    "packages/dsh-concerto/lib/tools.mjs": {
+      "role": "index",
+      "sha256": "9e8b455f86f617aa3fff5f1a55840cec4a252c1e273ed7d3a1858e15a7938e92",
+      "size": 45312,
+      "normalized_sha256": "9e8b455f86f617aa3fff5f1a55840cec4a252c1e273ed7d3a1858e15a7938e92"
+    },
+    "packages/dsh-concerto/lib/vendor/focusgroup.js": {
+      "role": "index",
+      "sha256": "1cba8d3f2130fe60abff639397a6098d3d592134947a8078871228a16ac629b3",
+      "size": 17935,
+      "normalized_sha256": "1cba8d3f2130fe60abff639397a6098d3d592134947a8078871228a16ac629b3"
+    },
+    "packages/dsh-concerto/lib/vendor/rough.js": {
+      "role": "index",
+      "sha256": "783c49c31d651a21f1995710fd237c68e4a7e1b7f4852a2a74311fc0379267af",
+      "size": 27401,
+      "normalized_sha256": "783c49c31d651a21f1995710fd237c68e4a7e1b7f4852a2a74311fc0379267af"
+    },
+    "packages/dsh-concerto/lib/workspace_scope.mjs": {
+      "role": "index",
+      "sha256": "62e1535d92203ca978eceefbee2a733b30c4271221690ed43b30a594a362b073",
+      "size": 22025,
+      "normalized_sha256": "62e1535d92203ca978eceefbee2a733b30c4271221690ed43b30a594a362b073"
+    },
+    "packages/dsh-concerto/package-lock.json": {
+      "role": "observe",
+      "sha256": "2c6a45563f3b1f6d2e31f085da6fac2c1419539cc388bc0e0446bc41c1a70756",
+      "size": 28562,
+      "normalized_sha256": "29626c4b33c610192125b2f2f471f26493db5e12475ae8fb13baafcdd827d701"
+    },
+    "packages/dsh-concerto/package.json": {
+      "role": "index",
+      "sha256": "171290aae349d735a362986fc411510d8540d54af0e6df607ff3257068e7a1b8",
+      "size": 1197,
+      "normalized_sha256": "171290aae349d735a362986fc411510d8540d54af0e6df607ff3257068e7a1b8"
+    },
+    "packages/dsh-concerto/scripts/build-client.mjs": {
+      "role": "index",
+      "sha256": "818c0b51797ed51116399f226c81fe045ba302a9b8a245cca446ad7d77c43cfc",
+      "size": 3199,
+      "normalized_sha256": "818c0b51797ed51116399f226c81fe045ba302a9b8a245cca446ad7d77c43cfc"
+    },
+    "packages/dsh-concerto/scripts/compare-run-metrics.mjs": {
+      "role": "index",
+      "sha256": "81cad603881c0ea056b2450fe012f1329f143aa070d4cd3e68be806078e1bb9f",
+      "size": 3930,
+      "normalized_sha256": "81cad603881c0ea056b2450fe012f1329f143aa070d4cd3e68be806078e1bb9f"
+    },
+    "packages/dsh-concerto/scripts/export-run-metrics.mjs": {
+      "role": "index",
+      "sha256": "16802bbfeb214eb4eead56385a4417f96d322ae7d3989e28b3d75b30d991e078",
+      "size": 2310,
+      "normalized_sha256": "16802bbfeb214eb4eead56385a4417f96d322ae7d3989e28b3d75b30d991e078"
+    },
+    "packages/dsh-concerto/scripts/verify-theme-contrast.mjs": {
+      "role": "index",
+      "sha256": "8b97194fa8741f48daf8441e3d216cf437abd0fd3419f4c3a2801a9589aeb279",
+      "size": 6231,
+      "normalized_sha256": "8b97194fa8741f48daf8441e3d216cf437abd0fd3419f4c3a2801a9589aeb279"
+    },
+    "packages/dsh-concerto/src/client/api.js": {
+      "role": "index",
+      "sha256": "2f126e68776398b8ae4515b00bcf52fce0604a2cf6013fa3bd9c8cb5a9424cb6",
+      "size": 44112,
+      "normalized_sha256": "2f126e68776398b8ae4515b00bcf52fce0604a2cf6013fa3bd9c8cb5a9424cb6"
+    },
+    "packages/dsh-concerto/src/client/components/AttentionPopover.js": {
+      "role": "index",
+      "sha256": "c23e94b3ba95c576310c59ea2266657b9c6656b4aa37a21a0921cd3a614976dd",
+      "size": 7285,
+      "normalized_sha256": "c23e94b3ba95c576310c59ea2266657b9c6656b4aa37a21a0921cd3a614976dd"
+    },
+    "packages/dsh-concerto/src/client/components/ChatIntegration.js": {
+      "role": "index",
+      "sha256": "eaca80ee90a0eb92f289779545bfddf10d011b1b26e80805f537b7d62d37c32b",
+      "size": 27164,
+      "normalized_sha256": "eaca80ee90a0eb92f289779545bfddf10d011b1b26e80805f537b7d62d37c32b"
+    },
+    "packages/dsh-concerto/src/client/components/ExcalidrawImport.js": {
+      "role": "index",
+      "sha256": "f7dcb86ff3d4138c643bb9ec107d4ed526ce3d658b41e348fffad755ceb19aae",
+      "size": 1898,
+      "normalized_sha256": "f7dcb86ff3d4138c643bb9ec107d4ed526ce3d658b41e348fffad755ceb19aae"
+    },
+    "packages/dsh-concerto/src/client/components/ExecutionMap.js": {
+      "role": "index",
+      "sha256": "64b8b5563595df9dbaa1a82836b0f7651fae3c2df6e923a181d8a7c827f56e02",
+      "size": 23865,
+      "normalized_sha256": "64b8b5563595df9dbaa1a82836b0f7651fae3c2df6e923a181d8a7c827f56e02"
+    },
+    "packages/dsh-concerto/src/client/components/LiveStageAndOps.js": {
+      "role": "index",
+      "sha256": "b6514679fcc094192d8a4b578862c2252e1e99aed3b63fc4cabce6dea798ef49",
+      "size": 43934,
+      "normalized_sha256": "b6514679fcc094192d8a4b578862c2252e1e99aed3b63fc4cabce6dea798ef49"
+    },
+    "packages/dsh-concerto/src/client/components/MemberDrawer.js": {
+      "role": "index",
+      "sha256": "79a3bec05b7ae40d36c803af8976438a09fc2490be61a307da989f38541537d5",
+      "size": 27540,
+      "normalized_sha256": "79a3bec05b7ae40d36c803af8976438a09fc2490be61a307da989f38541537d5"
+    },
+    "packages/dsh-concerto/src/client/components/MemberSprite.js": {
+      "role": "index",
+      "sha256": "77c89ca9a553d844e2cfeea907488ebe14df76f0e4a7dc972724acab2c32be10",
+      "size": 6384,
+      "normalized_sha256": "77c89ca9a553d844e2cfeea907488ebe14df76f0e4a7dc972724acab2c32be10"
+    },
+    "packages/dsh-concerto/src/client/components/Panels.js": {
+      "role": "index",
+      "sha256": "cd1d5214000293c3eda0868e4c98375ef9d2df2ef8210142e061964ada21362e",
+      "size": 81846,
+      "normalized_sha256": "cd1d5214000293c3eda0868e4c98375ef9d2df2ef8210142e061964ada21362e"
+    },
+    "packages/dsh-concerto/src/client/components/QuickAskPopover.js": {
+      "role": "index",
+      "sha256": "12e958e42210abf5af5505b2c30f0954f49f87d171f5f307589a39d6c4794120",
+      "size": 19445,
+      "normalized_sha256": "12e958e42210abf5af5505b2c30f0954f49f87d171f5f307589a39d6c4794120"
+    },
+    "packages/dsh-concerto/src/client/components/ReferenceText.js": {
+      "role": "index",
+      "sha256": "fd83725f8d496df6f0607f9e66a5154aa4c3e82512f40223814d89144cdf328b",
+      "size": 8000,
+      "normalized_sha256": "fd83725f8d496df6f0607f9e66a5154aa4c3e82512f40223814d89144cdf328b"
+    },
+    "packages/dsh-concerto/src/client/components/SharedAcceptanceChecklist.js": {
+      "role": "index",
+      "sha256": "eb63354e0bae694ee4a0fe6f47f0d9386fb539b96caa7d1e23d46839ad29decd",
+      "size": 19487,
+      "normalized_sha256": "eb63354e0bae694ee4a0fe6f47f0d9386fb539b96caa7d1e23d46839ad29decd"
+    },
+    "packages/dsh-concerto/src/client/components/StructuredObjectCard.js": {
+      "role": "index",
+      "sha256": "3ce31542582036b921a76f755b8bf21534729db092801c7a40186b974e7e29ef",
+      "size": 23493,
+      "normalized_sha256": "3ce31542582036b921a76f755b8bf21534729db092801c7a40186b974e7e29ef"
+    },
+    "packages/dsh-concerto/src/client/components/Tabs.js": {
+      "role": "index",
+      "sha256": "024e3c0bf88460b6869a26833de6dc856a41392de62b5f2bd0fab0164598c355",
+      "size": 2896,
+      "normalized_sha256": "024e3c0bf88460b6869a26833de6dc856a41392de62b5f2bd0fab0164598c355"
+    },
+    "packages/dsh-concerto/src/client/components/TaskInspectorDialog.js": {
+      "role": "index",
+      "sha256": "afd0e43330369811cebfc0886ba51528892abd73b0b982352d32a515155d0d03",
+      "size": 1149,
+      "normalized_sha256": "afd0e43330369811cebfc0886ba51528892abd73b0b982352d32a515155d0d03"
+    },
+    "packages/dsh-concerto/src/client/components/TaskReviewFeedback.js": {
+      "role": "index",
+      "sha256": "d500a34a3f1dfab1ff7960fd58c279c7ac6cbbf8741166c861e484c0bbdf2026",
+      "size": 7406,
+      "normalized_sha256": "d500a34a3f1dfab1ff7960fd58c279c7ac6cbbf8741166c861e484c0bbdf2026"
+    },
+    "packages/dsh-concerto/src/client/components/TeamHome.js": {
+      "role": "index",
+      "sha256": "6eb71e826e2383ded201f90ec1cabdfd5eb6eef95f5c927fa32f7fcf82b5736e",
+      "size": 121529,
+      "normalized_sha256": "6eb71e826e2383ded201f90ec1cabdfd5eb6eef95f5c927fa32f7fcf82b5736e"
+    },
+    "packages/dsh-concerto/src/client/components/TeamHomeBars.js": {
+      "role": "index",
+      "sha256": "f53bdc67cfd8c4650802d2e068afb9d54a8170c54a1665441ec2bf987af3d33b",
+      "size": 5479,
+      "normalized_sha256": "f53bdc67cfd8c4650802d2e068afb9d54a8170c54a1665441ec2bf987af3d33b"
+    },
+    "packages/dsh-concerto/src/client/components/TeamMemoryDialog.js": {
+      "role": "index",
+      "sha256": "bab26d5e53e71c70ebb9fb55149ef864a85facfe11561f95cdc30d5c845a0809",
+      "size": 12636,
+      "normalized_sha256": "bab26d5e53e71c70ebb9fb55149ef864a85facfe11561f95cdc30d5c845a0809"
+    },
+    "packages/dsh-concerto/src/client/components/UiIcon.js": {
+      "role": "index",
+      "sha256": "c9f5d2e1e1f3be7671a9ffd91250df19daee5de2e719584ed37b5e5806783a3a",
+      "size": 4373,
+      "normalized_sha256": "c9f5d2e1e1f3be7671a9ffd91250df19daee5de2e719584ed37b5e5806783a3a"
+    },
+    "packages/dsh-concerto/src/client/components/UnifiedDiffViewer.js": {
+      "role": "index",
+      "sha256": "ffbaafec9fee83df7677c5f434b96b6b5908dd307fa44ff732364d331708b8f7",
+      "size": 3410,
+      "normalized_sha256": "ffbaafec9fee83df7677c5f434b96b6b5908dd307fa44ff732364d331708b8f7"
+    },
+    "packages/dsh-concerto/src/client/components/overlay.js": {
+      "role": "index",
+      "sha256": "9d8b6e14b735ea9f40991d6131b54e2e825e4ad5d25276b0e3ea1351f8c7cd8b",
+      "size": 1334,
+      "normalized_sha256": "9d8b6e14b735ea9f40991d6131b54e2e825e4ad5d25276b0e3ea1351f8c7cd8b"
+    },
+    "packages/dsh-concerto/src/client/components/popover.js": {
+      "role": "index",
+      "sha256": "b029757385f46760e45bfc93bb667a46da4f24aa12c93632fde7fb1b55b0f23f",
+      "size": 1187,
+      "normalized_sha256": "b029757385f46760e45bfc93bb667a46da4f24aa12c93632fde7fb1b55b0f23f"
+    },
+    "packages/dsh-concerto/src/client/components/renderers/ExcalidrawRenderer.js": {
+      "role": "index",
+      "sha256": "21081470d3e73e910e2072e79f17f02ec5d806d77735aa52c0d6f82ad7374eef",
+      "size": 32530,
+      "normalized_sha256": "21081470d3e73e910e2072e79f17f02ec5d806d77735aa52c0d6f82ad7374eef"
+    },
+    "packages/dsh-concerto/src/client/components/renderers/HtmlSandboxRenderer.js": {
+      "role": "index",
+      "sha256": "288cb353802d4d1cfefbbc59c779a33cd120fd3e7cad9bf9467b22af1c4624cd",
+      "size": 3988,
+      "normalized_sha256": "288cb353802d4d1cfefbbc59c779a33cd120fd3e7cad9bf9467b22af1c4624cd"
+    },
+    "packages/dsh-concerto/src/client/components/renderers/MarkmapRenderer.js": {
+      "role": "index",
+      "sha256": "123c2afd1ce53e36241024a9882327a37afe03faafb4c5f653e53a6c2a269965",
+      "size": 8173,
+      "normalized_sha256": "123c2afd1ce53e36241024a9882327a37afe03faafb4c5f653e53a6c2a269965"
+    },
+    "packages/dsh-concerto/src/client/components/renderers/MarkmapSvgDocument.js": {
+      "role": "index",
+      "sha256": "2564e96719a074410ec0243d34c4cdaa54c8b2875109c7d295445c3f08ccc3fc",
+      "size": 7351,
+      "normalized_sha256": "2564e96719a074410ec0243d34c4cdaa54c8b2875109c7d295445c3f08ccc3fc"
+    },
+    "packages/dsh-concerto/src/client/components/renderers/SvgDiagramRenderer.js": {
+      "role": "index",
+      "sha256": "f59909e799ee46f7763cccce7c92f0ea96126901d62f5d6985468634006ab587",
+      "size": 16894,
+      "normalized_sha256": "f59909e799ee46f7763cccce7c92f0ea96126901d62f5d6985468634006ab587"
+    },
+    "packages/dsh-concerto/src/client/components/renderers/SvgViewport.js": {
+      "role": "index",
+      "sha256": "350c69f44fc517beb2e82890dbe7550daab425245571b232e8f5290814597f66",
+      "size": 3207,
+      "normalized_sha256": "350c69f44fc517beb2e82890dbe7550daab425245571b232e8f5290814597f66"
+    },
+    "packages/dsh-concerto/src/client/components/renderers/exportUtils.js": {
+      "role": "index",
+      "sha256": "376b5ace7e8412afa7157fad2eb375d5e060b7e2fcbcf4b80e087d0d40dc6d38",
+      "size": 16367,
+      "normalized_sha256": "376b5ace7e8412afa7157fad2eb375d5e060b7e2fcbcf4b80e087d0d40dc6d38"
+    },
+    "packages/dsh-concerto/src/client/components/renderers/layoutSize.js": {
+      "role": "index",
+      "sha256": "ea2d49ce354cdaa122bb63da175ef9396720e7f45b96dc83f5b00269778d6955",
+      "size": 1253,
+      "normalized_sha256": "ea2d49ce354cdaa122bb63da175ef9396720e7f45b96dc83f5b00269778d6955"
+    },
+    "packages/dsh-concerto/src/client/components/renderers/useCanvasSession.js": {
+      "role": "index",
+      "sha256": "c5bcbcfada4012befb324c4e462c556b31d8b2b2e2363b48854bfede6336b474",
+      "size": 2668,
+      "normalized_sha256": "c5bcbcfada4012befb324c4e462c556b31d8b2b2e2363b48854bfede6336b474"
+    },
+    "packages/dsh-concerto/src/client/index.js": {
+      "role": "index",
+      "sha256": "f5cbad25c02809e6e52ce96a2ba350b89b0e0bac2eb3567fba944df64a616bf8",
+      "size": 1765,
+      "normalized_sha256": "f5cbad25c02809e6e52ce96a2ba350b89b0e0bac2eb3567fba944df64a616bf8"
+    },
+    "packages/dsh-concerto/src/client/notifications.js": {
+      "role": "index",
+      "sha256": "1e91642289ad199466e67f46bb96af76e231d067b4f23aff5b0a7b51f41fc67e",
+      "size": 2877,
+      "normalized_sha256": "1e91642289ad199466e67f46bb96af76e231d067b4f23aff5b0a7b51f41fc67e"
+    },
+    "packages/dsh-concerto/src/client/styles.js": {
+      "role": "index",
+      "sha256": "b2e2e3b9a35d82657493fefd34f34cd91cdc3349bf7708b9abb19688d9d23588",
+      "size": 128545,
+      "normalized_sha256": "b2e2e3b9a35d82657493fefd34f34cd91cdc3349bf7708b9abb19688d9d23588"
+    },
+    "packages/dsh-concerto/src/client/vendor/focusgroup-chunk.js": {
+      "role": "index",
+      "sha256": "9177b4fcbd2ad6f94544c8950fa2436b603188ccbc00f3c993f37cd5df05ac26",
+      "size": 58,
+      "normalized_sha256": "9177b4fcbd2ad6f94544c8950fa2436b603188ccbc00f3c993f37cd5df05ac26"
+    },
+    "packages/dsh-concerto/src/client/vendor/rough-chunk.js": {
+      "role": "index",
+      "sha256": "b856cab5bb8cbdbb37ebc7ae7a099a0664949a602eeb1eff6f70e773c3320b1f",
+      "size": 153,
+      "normalized_sha256": "b856cab5bb8cbdbb37ebc7ae7a099a0664949a602eeb1eff6f70e773c3320b1f"
+    },
+    "test/browser/concerto-ui.mjs": {
+      "role": "index",
+      "sha256": "d06b35a89a7c20e9b744ba42cdb94441a5327a52ffbbe4824b3501356cc697c1",
+      "size": 9482,
+      "normalized_sha256": "89f10a7559cdd99e9525a2b3e99972010ca5c2d11e8de2feb08d71662a5cc7c2"
+    },
+    "test/browser/hero-scroll-compact.mjs": {
+      "role": "index",
+      "sha256": "578d68dda1feecb9539a9445894d4068dd507321b80cd4729099110cee17b294",
+      "size": 20586,
+      "normalized_sha256": "578d68dda1feecb9539a9445894d4068dd507321b80cd4729099110cee17b294"
+    },
+    "test/browser/live-offline.mjs": {
+      "role": "index",
+      "sha256": "e9fea9123e3edd1f6e6ccdb997661cedcede0adb9dcc4ec441745dbde4aa721e",
+      "size": 1927,
+      "normalized_sha256": "e9fea9123e3edd1f6e6ccdb997661cedcede0adb9dcc4ec441745dbde4aa721e"
+    },
+    "test/browser/message-members.mjs": {
+      "role": "index",
+      "sha256": "e06cf1e84ba06242f2dc50058d9fd5aa897c76d794c08ee252aed5068b24b745",
+      "size": 11002,
+      "normalized_sha256": "e06cf1e84ba06242f2dc50058d9fd5aa897c76d794c08ee252aed5068b24b745"
+    },
+    "test/browser/recovery-and-approvals.mjs": {
+      "role": "index",
+      "sha256": "7ad7610cdc40a588e84cb63db680c77d89335e329b52232743728df494eb5e2a",
+      "size": 33096,
+      "normalized_sha256": "7ad7610cdc40a588e84cb63db680c77d89335e329b52232743728df494eb5e2a"
+    },
+    "test/browser/team-view.mjs": {
+      "role": "index",
+      "sha256": "9f5f8156eb5f3061946819f4c4f7db52dcec66c270bafacecf0467957827f289",
+      "size": 54070,
+      "normalized_sha256": "9f5f8156eb5f3061946819f4c4f7db52dcec66c270bafacecf0467957827f289"
+    },
+    "test/browser/theme-glass-accent.mjs": {
+      "role": "index",
+      "sha256": "cbed764b02a73242bccf6262227f0d8603f5cbfb9299cdf2ae0fbc927a714d1c",
+      "size": 27632,
+      "normalized_sha256": "cbed764b02a73242bccf6262227f0d8603f5cbfb9299cdf2ae0fbc927a714d1c"
+    },
+    "test/client_quick_ask.test.mjs": {
+      "role": "index",
+      "sha256": "72d063e2948c67158d767ad08e5e9e25865f9ea091e2932c5b5bea8a50082389",
+      "size": 9161,
+      "normalized_sha256": "72d063e2948c67158d767ad08e5e9e25865f9ea091e2932c5b5bea8a50082389"
+    },
+    "test/client_toolview.test.mjs": {
+      "role": "index",
+      "sha256": "846464110d04b11091c92c1d6b3995f91d318c968b2da6768665e245b0eeb0e6",
+      "size": 2909,
+      "normalized_sha256": "846464110d04b11091c92c1d6b3995f91d318c968b2da6768665e245b0eeb0e6"
+    },
+    "test/codex_adapter.test.mjs": {
+      "role": "index",
+      "sha256": "0c140a5bb9c3123e116984f7bc60ad297abbf1093adcedcaaf348fbcdf4f3475",
+      "size": 7304,
+      "normalized_sha256": "24e6520a607956180dfaa3b1fe9178b809617614aabd0b2acbe770a44679f015"
+    },
+    "test/connector_registry.test.mjs": {
+      "role": "index",
+      "sha256": "574d161e4304be447e7e12791a7ed3e8ca0d71b7fb6dbb32bd11849dcb67959c",
+      "size": 2421,
+      "normalized_sha256": "574d161e4304be447e7e12791a7ed3e8ca0d71b7fb6dbb32bd11849dcb67959c"
+    },
+    "test/connectors_multi_agent.test.mjs": {
+      "role": "index",
+      "sha256": "a83c4edb484ad766fc92cfed91628d5bf1179a439cb2963641d8b545020f7a72",
+      "size": 70052,
+      "normalized_sha256": "a83c4edb484ad766fc92cfed91628d5bf1179a439cb2963641d8b545020f7a72"
+    },
+    "test/decision_schema.test.mjs": {
+      "role": "index",
+      "sha256": "743fb163a5b561d7a22e1588cd512a6f473233955232ea55cd8be93f871fb2ac",
+      "size": 3773,
+      "normalized_sha256": "702854a3687c387d1ca1c161d0d98b7ac401ad26cdcff196284c2f1b076fbf23"
+    },
+    "test/execution_map.test.mjs": {
+      "role": "index",
+      "sha256": "e8abff483941da2ff06fa5aeaae1eec57ae1dbb154e694e66f819d0347c4d405",
+      "size": 18706,
+      "normalized_sha256": "e8abff483941da2ff06fa5aeaae1eec57ae1dbb154e694e66f819d0347c4d405"
+    },
+    "test/host_scope.test.mjs": {
+      "role": "index",
+      "sha256": "df1eeac15c309fcbc92532d175881f04cb8000e9e8ae87c173f8925a16413965",
+      "size": 69625,
+      "normalized_sha256": "f839b7e4349cb24f493660d6e8cb4ca680b30c8f8c74229eb6c4c2b11a8efe72"
+    },
+    "test/release_003.test.mjs": {
+      "role": "index",
+      "sha256": "b6b4769c6916429b33097f2f89643863f49f3e7622c97ccfeff81361ae017e2e",
+      "size": 5756,
+      "normalized_sha256": "b6b4769c6916429b33097f2f89643863f49f3e7622c97ccfeff81361ae017e2e"
+    },
+    "test/release_006.test.mjs": {
+      "role": "index",
+      "sha256": "2bb0a07fb06a82715d4527d753658550182a59823190bd4619d9dda746e5c86b",
+      "size": 55270,
+      "normalized_sha256": "2bb0a07fb06a82715d4527d753658550182a59823190bd4619d9dda746e5c86b"
+    },
+    "test/routes.test.mjs": {
+      "role": "index",
+      "sha256": "76c67cc3d49e5843c93690a74b3a1584df4ea879518416d7e79940c5d4ef99fa",
+      "size": 11342,
+      "normalized_sha256": "18627a3b92a9a615403e7bc55e7f5ce52947ae2948e03224f82a180b8931067c"
+    },
+    "test/run_metrics.test.mjs": {
+      "role": "index",
+      "sha256": "c9b94db0813983bf7cc447bd778e34212a117389f395e9904632456da21faaf7",
+      "size": 9828,
+      "normalized_sha256": "c9b94db0813983bf7cc447bd778e34212a117389f395e9904632456da21faaf7"
+    },
+    "test/runner.test.mjs": {
+      "role": "index",
+      "sha256": "194d5cad514525ca074000cd9d248c091af4b3f781d18d998e9968a99fa3aaaa",
+      "size": 18909,
+      "normalized_sha256": "9fbe2fb9a2d74d0af9e82908424ac8277a00b58747e0dd302daeefa19a42c763"
+    },
+    "test/runtime_execution.test.mjs": {
+      "role": "index",
+      "sha256": "4927a7d3d531e92eadff1829e3b20814887e78584307156445930a96865eb2e0",
+      "size": 65434,
+      "normalized_sha256": "4927a7d3d531e92eadff1829e3b20814887e78584307156445930a96865eb2e0"
+    },
+    "test/runtime_skills_and_artifacts.test.mjs": {
+      "role": "index",
+      "sha256": "5bec724e462eda66384f7dbd99f5ec9d571dac610822e52205a3a107e82576d1",
+      "size": 81770,
+      "normalized_sha256": "5bec724e462eda66384f7dbd99f5ec9d571dac610822e52205a3a107e82576d1"
+    },
+    "test/state_machine.test.mjs": {
+      "role": "index",
+      "sha256": "d3e24a1114a4cc7bdf3869730d561884a49379fef8a0382225f127ec6c0446f4",
+      "size": 6499,
+      "normalized_sha256": "d3e24a1114a4cc7bdf3869730d561884a49379fef8a0382225f127ec6c0446f4"
+    },
+    "test/steer_and_action_bridge.test.mjs": {
+      "role": "index",
+      "sha256": "ee97d4451ae608d3f0cfd9d2640e3374c5f580100e712a9241d38e98d4b48a0e",
+      "size": 33393,
+      "normalized_sha256": "ee97d4451ae608d3f0cfd9d2640e3374c5f580100e712a9241d38e98d4b48a0e"
+    },
+    "test/team_bundle.test.mjs": {
+      "role": "index",
+      "sha256": "3295caad3f3a7b0afc696de5dab3422176a1121b0c98182c031c7fbb03bd5563",
+      "size": 2253,
+      "normalized_sha256": "9307260717a3074610b2caac59d50768b4b1b6b73e42e6ef3adeedd91d945ab4"
+    },
+    "test/team_preset.test.mjs": {
+      "role": "index",
+      "sha256": "16b3e457029b7b99d30ad135e2666124a8a44dbd321134ff925a73ce66e0ebf9",
+      "size": 6078,
+      "normalized_sha256": "be20b836ed2a943b4d33eaccfa24e1034be7cbf9404eefd54cb4896db0dc2c05"
+    },
+    "test/team_runtime.test.mjs": {
+      "role": "index",
+      "sha256": "fb4642653b54c1a586a2ab6370c1b68dadac9b7651a335157e8117c2736a5e67",
+      "size": 16885,
+      "normalized_sha256": "b2d9603bb53c6f241ed20ab675711a9ab505c3c805b0638440c458f7882e614c"
+    },
+    "test/team_store.test.mjs": {
+      "role": "index",
+      "sha256": "fb70b376eb58b62c45c8ad0821fd969dc25d251fdcd6bde88f2fd95b27487cd5",
+      "size": 10653,
+      "normalized_sha256": "fb70b376eb58b62c45c8ad0821fd969dc25d251fdcd6bde88f2fd95b27487cd5"
+    },
+    "test/theme_tokens.test.mjs": {
+      "role": "index",
+      "sha256": "8c5b6b4d470f7ac96fefb08b89876e3bc099a4bffde97a04e7121906fd5836fa",
+      "size": 9694,
+      "normalized_sha256": "8c5b6b4d470f7ac96fefb08b89876e3bc099a4bffde97a04e7121906fd5836fa"
+    },
+    "test/view_objects.test.mjs": {
+      "role": "index",
+      "sha256": "df5225c7a344ae8c6fc5de3ece015160c230f52f4a9cc24c4d60ec1ac46fbec0",
+      "size": 47561,
+      "normalized_sha256": "df5225c7a344ae8c6fc5de3ece015160c230f52f4a9cc24c4d60ec1ac46fbec0"
+    }
+  },
+  "managed_scope": {
+    "version": "managed-scope-baseline/v1",
+    "policy_identity": "e0f548d87fe5462c412a1c54409871a60ddf2ae5c30609258ff8739fdfcc8e76",
+    "observe_change_policy": "review_required",
+    "budget_policy_identity": "15e9b37a6c57e9bf03c9df3d0d049eb5b9a7f5540f9d34960408114e2538a32d",
+    "budget_policy": {
+      "version": "cognition-budget-policy/v1",
+      "mode": "enforce",
+      "whole_index": {
+        "target_tokens": 200000,
+        "warning_tokens": 300000,
+        "max_tokens": 400000
+      },
+      "r": [
+        {
+          "min_c": 1,
+          "max_c": 4,
+          "target_tokens": 25,
+          "max_tokens": 50
+        },
+        {
+          "min_c": 5,
+          "max_c": 7,
+          "target_tokens": 45,
+          "max_tokens": 90
+        },
+        {
+          "min_c": 8,
+          "max_c": 8,
+          "target_tokens": 70,
+          "max_tokens": 140
+        },
+        {
+          "min_c": 9,
+          "max_c": 9,
+          "target_tokens": 90,
+          "max_tokens": 180
+        }
+      ],
+      "s": [
+        {
+          "min_c": 1,
+          "max_c": 4,
+          "target_tokens": 20,
+          "max_tokens": 40
+        },
+        {
+          "min_c": 5,
+          "max_c": 7,
+          "target_tokens": 40,
+          "max_tokens": 80
+        },
+        {
+          "min_c": 8,
+          "max_c": 8,
+          "target_tokens": 70,
+          "max_tokens": 140
+        },
+        {
+          "min_c": 9,
+          "max_c": 9,
+          "target_tokens": 100,
+          "max_tokens": 200
+        }
+      ]
+    },
+    "apply_authorization_mode": "auto"
+  }
+}
