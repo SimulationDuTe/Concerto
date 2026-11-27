@@ -396,7 +396,14 @@ export const WORKBENCH_CSS = `
     color: var(--cc-text-tertiary);
     letter-spacing: 0.04em;
     text-transform: uppercase;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--cc-space-2);
+    flex-wrap: wrap;
   }
+  .cc-dock-actions { display: inline-flex; align-items: center; gap: var(--cc-space-1); }
+  .cc-dock-actions .cc-ghost-btn { text-transform: none; }
   .cc-dock-body { flex: 1 1 auto; display: flex; flex-direction: column; gap: var(--cc-space-2); justify-content: center; }
   .cc-dock-rect { font-family: var(--cc-font-mono); font-size: var(--cc-fs-micro); color: var(--cc-text-tertiary); }
   .cc-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--cc-space-1) var(--cc-space-3); font-size: var(--cc-fs-caption); }
@@ -435,6 +442,36 @@ export const WORKBENCH_CSS = `
   }
   .cc-steer { display: flex; gap: var(--cc-space-2); align-items: center; }
   .cc-steer .cc-input { flex: 1 1 auto; }
+  .cc-lite { display: flex; flex-direction: column; gap: var(--cc-space-2); }
+  .cc-lite .cc-chips { display: flex; flex-wrap: wrap; gap: var(--cc-space-1); }
+  .cc-lite-prompt {
+    min-height: 96px;
+    max-height: 160px;
+    resize: vertical;
+    font-family: var(--cc-font-mono);
+    font-size: var(--cc-fs-micro);
+    color: var(--cc-text-tertiary);
+  }
+  .cc-lite-reply { min-height: 88px; resize: vertical; }
+  .cc-lite-confirm {
+    display: flex;
+    align-items: center;
+    gap: var(--cc-space-1);
+    font-size: var(--cc-fs-micro);
+    color: var(--cc-text-tertiary);
+  }
+  .cc-stale { color: var(--cc-state-attention); border-color: var(--cc-state-attention); background: var(--cc-state-attention-bg); }
+  .cc-blob-stale {
+    display: inline-flex;
+    align-items: center;
+    margin: 2px 0 0 var(--cc-space-5);
+    padding: 1px 6px;
+    border-radius: var(--cc-radius-pill);
+    color: var(--cc-state-attention);
+    background: var(--cc-state-attention-bg);
+    font-size: var(--cc-fs-micro);
+    max-width: 180px;
+  }
   .cc-stream {
     font-family: var(--cc-font-mono);
     font-size: var(--cc-fs-micro);

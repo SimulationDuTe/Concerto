@@ -8,8 +8,10 @@ import ProjectRoleStage from './components/ProjectRoleStage.jsx'
 import AgentWorkspaceView from './components/AgentWorkspaceView.jsx'
 import {
   createDesktopProject,
+  dockDesktopAgent,
   fetchDesktopBootstrap,
   fetchDesktopDiscovery,
+  hideDockedDesktopAgents,
   removeDesktopProject,
   setAutomationPause,
   updateDesktopRoster,
@@ -127,6 +129,17 @@ export default function App() {
     setStage(null)
     setStageError('')
   }
+
+  // Phase 3：离开成员承载区（切回 Hub / 团队总览 / 打开编队面板）隐藏所有贴合窗口；
+  // 在项目内切换不同成员时，仅保留当前成员可见并隐藏其它已贴合窗口。
+  React.useEffect(() => {
+    const currentView = tab === HUB ? 'hub' : (projectView[tab] || 'team')
+    if (tab === HUB || currentView === 'team' || Boolean(stage)) {
+      hideDockedDesktopAgents().catch(() => { /* 浏览器调试壳无原生桥 */ })
+    } else {
+      dockDesktopAgent({ action: 'hide_all', activeAgentId: currentView }).catch(() => { /* 浏览器调试壳无原生桥 */ })
+    }
+  }, [tab, projectView, stage])
 
   const openCreate = () => {
     setStage({ mode: 'create' })
@@ -276,6 +289,7 @@ export default function App() {
               </div>
             ) : (
               <AgentWorkspaceView
+                key={`${activeProject.projectId}:${selectedAgentId}`}
                 mode="project"
                 agent={selectedAgent || { id: selectedAgentId, name: selectedAgentId }}
                 member={selectedMember}
@@ -290,6 +304,7 @@ export default function App() {
             )
           ) : selectedAgent ? (
             <AgentWorkspaceView
+              key={`hub:${selectedAgent.id}`}
               mode="hub"
               agent={selectedAgent}
               state={selectedAgent.runtimeState || 'idle'}

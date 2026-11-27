@@ -65,3 +65,46 @@ export async function pickDirectory() {
 }
 
 export const hasNativeBridge = () => Boolean(globalThis.concertoDesktop)
+
+/* ------------------------------------------------------------------ */
+/* Phase 3：窗口贴合 / 分级唤醒 / 豆包轻回流                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * 贴合 / 脱离 / 隐藏全部外部 Agent 窗口。
+ * Electron 内优先走 preload IPC（主进程知道内容区屏幕原点与 DPI），浏览器调试回退到 HTTP。
+ */
+export async function dockDesktopAgent(payload = {}) {
+  if (globalThis.concertoDesktop?.dockAgent) return globalThis.concertoDesktop.dockAgent(payload)
+  return request('/desktop/dock', { method: 'POST', body: JSON.stringify(payload) })
+}
+
+export async function undockDesktopAgent(agentId) {
+  if (globalThis.concertoDesktop?.dockAgent) return globalThis.concertoDesktop.dockAgent({ agentId, action: 'undock' })
+  return request('/desktop/dock', { method: 'POST', body: JSON.stringify({ agentId, action: 'undock' }) })
+}
+
+export async function hideDockedDesktopAgents() {
+  if (globalThis.concertoDesktop?.hideDocked) return globalThis.concertoDesktop.hideDocked()
+  return request('/desktop/dock', { method: 'POST', body: JSON.stringify({ action: 'hide_all' }) })
+}
+
+export function launchDesktopAgent(payload = {}) {
+  if (globalThis.concertoDesktop?.launchAgent) return globalThis.concertoDesktop.launchAgent(payload)
+  return Promise.resolve({ ok: false, code: 'unsupported', detail: '仅 Electron 桌面可拉起本机 Agent' })
+}
+
+export const triggerDesktopAgent = (payload) => request('/desktop/trigger', {
+  method: 'POST',
+  body: JSON.stringify(payload),
+})
+
+export const requestLiteTaskPrompt = (payload) => request('/desktop/lite/prompt', {
+  method: 'POST',
+  body: JSON.stringify(payload),
+})
+
+export const submitLiteReply = (payload) => request('/desktop/lite/submit', {
+  method: 'POST',
+  body: JSON.stringify(payload),
+})

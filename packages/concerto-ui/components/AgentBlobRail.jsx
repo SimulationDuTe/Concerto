@@ -82,6 +82,7 @@ export default function AgentBlobRail({
           </button>
           {members.map((member) => {
             const state = memberState(snapshot, member)
+            const agent = agents.find((item) => item.id === member.id) ?? null
             return (
               <div key={member.id} className="cc-blob-wrap">
                 <MemberSprite
@@ -90,6 +91,14 @@ export default function AgentBlobRail({
                   selected={selectedAgentId === member.id}
                   onClick={() => onSelect(member.id)}
                 />
+                {agent?.staleWarning ? (
+                  <span
+                    className="cc-blob-stale"
+                    title={`${agent.staleWarning.taskTitle || agent.staleWarning.taskId} 仍在 ${agent.staleWarning.state}`}
+                  >
+                    待交卷
+                  </span>
+                ) : null}
                 <LeaseTag lease={leaseByAgent.get(member.id)} projectName={projectName} />
               </div>
             )

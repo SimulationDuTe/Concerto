@@ -11,5 +11,8 @@ contextBridge.exposeInMainWorld('concertoDesktop', {
   },
   pickDirectory: () => ipcRenderer.invoke('concerto:pick-directory'),
   reportDockRect: (payload) => ipcRenderer.send('concerto:dock-rect', payload),
+  dockAgent: (payload) => ipcRenderer.invoke('concerto:dock-agent', payload),
+  hideDocked: () => ipcRenderer.invoke('concerto:hide-docked'),
+  launchAgent: (payload) => ipcRenderer.invoke('concerto:launch-agent', payload),
   desktopInfo: () => ipcRenderer.invoke('concerto:desktop-info'),
 })

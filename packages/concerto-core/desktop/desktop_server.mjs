@@ -49,7 +49,9 @@ import { buildAgentCatalog } from './agent_catalog.mjs'
 import { createAgentLeaseManager } from './agent_lease.mjs'
 import { createWorkspaceStore } from './workspace_store.mjs'
 import { createWindowDocker } from './window_docker.mjs'
-import { createTriggerEngine } from './trigger_engine.mjs'
+import { createTriggerEngine, checkStaleSubmissions } from './trigger_engine.mjs'
+import { createWin32Bridge } from './win32_bridge.mjs'
+import { buildLiteTaskPrompt, parseLiteReply, toPublicationData } from './lite_reflow.mjs'
 import { discoverDesktopAgents } from './discovery.mjs'
 import { injectMcpConfig, previewMcpInjection, removeMcpConfig, rollbackMcpConfig, PROXY_PATH } from './mcp_config_injector.mjs'
 import { createDesktopMcpHub } from './mcp_hub.mjs'
@@ -170,9 +172,28 @@ export function createDesktopApp(options = {}) {
   })
 
   const workspaceStore = createWorkspaceStore({ stateDir })
-  const agentLease = createAgentLeaseManager({ catalog: buildAgentCatalog() })
-  const windowDocker = createWindowDocker()
-  const triggerEngine = createTriggerEngine({ agentLease })
+  const catalog = buildAgentCatalog()
+  const agentLease = createAgentLeaseManager({ catalog })
+  // Phase 3：常驻 Win32 桥梁懒启动；非 win32 平台或未启用时 capabilities 诚实返回 unsupported。
+  const win32Bridge = options.windowBridge ?? createWin32Bridge({
+    platform: options.win32Platform ?? process.platform,
+    transport: options.win32Transport ?? null,
+    exec: options.win32Exec ?? null,
+    logger,
+  })
+  const windowDocker = createWindowDocker({
+    bridge: win32Bridge,
+    enabled: options.windowDocking !== false,
+    throttleMs: Number.isInteger(options.dockThrottleMs) ? options.dockThrottleMs : undefined,
+  })
+  const triggerEngine = createTriggerEngine({
+    agentLease,
+    catalog,
+    bridge: win32Bridge,
+    automationPaused: () => workspaceStore.isAutomationPaused(),
+    protocol: options.triggerProtocol ?? null,
+    cdp: options.cdpChannels ?? null,
+  })
 
   const antigravityBin = typeof config.antigravityBin === 'string' ? config.antigravityBin : ''
   const claudeBin = typeof config.claudeBin === 'string' ? config.claudeBin : ''
@@ -2751,8 +2772,6 @@ export function createDesktopApp(options = {}) {
   /* 桌面工作台领域接口                                                   */
   /* ------------------------------------------------------------------ */
 
-  const catalog = buildAgentCatalog()
-
   /* ------------------------------------------------------------------ */
   /* Phase 2：本机扫描 + MCP 注入 + 常驻 MCP Hub                          */
   /* 扫描默认关闭：只有显式传入 discovery 选项（真实桌面壳或隔离测试）才读本机。 */
@@ -2866,6 +2885,14 @@ export function createDesktopApp(options = {}) {
     const leaseByAgent = new Map(leases.map((slot) => [slot.agentId, slot]))
     const discovery = scanDiscovery(false)
     const discoveredByAgent = new Map((discovery.agents ?? []).map((item) => [item.id, item]))
+    // Phase 3：防模型忘交卷兜底——MCP 心跳静默或 worktree 有未提交变更即标 staleWarning。
+    const stale = checkStaleSubmissions({
+      projects,
+      runtime,
+      mcpHub,
+      staleAfterMs: Number.isInteger(options.staleSubmissionMs) ? options.staleSubmissionMs : undefined,
+    })
+    const staleByAgent = new Map(stale.warnings.map((warning) => [warning.agentId, warning]))
     return {
       ok: true,
       serverTime: new Date().toISOString(),
@@ -2889,9 +2916,15 @@ export function createDesktopApp(options = {}) {
           mcpConfigPath: found ? found.mcpConfigPath : null,
           mcpConfigExists: found ? found.mcpConfigExists : null,
           lastMcpSeenAt: mcpHub.lastSeenOf(agent.id),
+          staleWarning: staleByAgent.get(agent.id) ?? null,
         }
       }),
       leases,
+      staleSubmissions: {
+        checkedAt: stale.checkedAt,
+        staleAfterMs: stale.staleAfterMs,
+        warnings: stale.warnings,
+      },
       discovery: {
         enabled: discoveryEnabled,
         scannedAt: discovery.scannedAt ?? null,
@@ -2901,10 +2934,11 @@ export function createDesktopApp(options = {}) {
       },
       desktop: {
         apiBase: base,
-        phase: 2,
+        phase: 3,
         hostedMembers: false,
         windowDocking: windowDocker.capabilities(),
         triggerEngine: triggerEngine.describe('antigravity'),
+        liteReflow: { fence: 'concerto-result', viewTypes: ['checklist', 'table', 'mindmap', 'diagram'] },
         mcpHub: {
           ...mcpHub.hubInfo(base),
           enabled: discoveryEnabled,
@@ -3056,6 +3090,188 @@ export function createDesktopApp(options = {}) {
   }
 
   /* ------------------------------------------------------------------ */
+  /* Phase 3：窗口贴合 / 分级唤醒 / 豆包轻回流                            */
+  /* ------------------------------------------------------------------ */
+
+  const resolveProjectOfAgent = (projectId, agentId) => {
+    const id = typeof projectId === 'string' ? projectId.trim() : ''
+    if (id) return workspaceStore.getProject(id)
+    if (!agentId) return null
+    return workspaceStore.listProjects().find((project) => {
+      const roster = project.roster ?? {}
+      return roster.commander === agentId
+        || (roster.workers ?? []).includes(agentId)
+        || (roster.reviewers ?? []).includes(agentId)
+    }) ?? null
+  }
+
+  const resolveLiteTask = (runId, agentId, explicitTaskId = null) => {
+    if (!runId) return null
+    if (explicitTaskId) {
+      const found = runtime.getTask({ taskId: String(explicitTaskId) }, runId)
+      return found?.ok ? found.task : null
+    }
+    const snapshot = runtime.getStatus(runId)
+    const tasks = Array.isArray(snapshot?.tasks) ? snapshot.tasks : []
+    const nonTerminal = (item) => !['completed', 'cancelled', 'failed'].includes(item.state)
+    const owned = [...tasks].reverse().find((item) => item.memberId === agentId && nonTerminal(item))
+    if (owned) return owned
+    const unassigned = [...tasks].reverse().find((item) => !item.memberId && ['pending', 'blocked'].includes(item.state))
+    if (unassigned) return unassigned
+    return [...tasks].reverse().find((item) => item.memberId === agentId) ?? null
+  }
+
+  const litePromptFor = (body = {}) => {
+    const agentId = String(body.agentId ?? '').trim()
+    const project = resolveProjectOfAgent(body.projectId, agentId)
+    const runId = String(body.runId ?? body.teamSessionId ?? project?.runId ?? '').trim()
+    const task = resolveLiteTask(runId, agentId, body.taskId ?? null)
+    const contract = body.taskContract && typeof body.taskContract === 'object'
+      ? body.taskContract
+      : (task ? {
+          taskId: task.taskId,
+          title: task.title,
+          objective: task.objective,
+          acceptance: task.acceptance,
+          constraints: task.constraints,
+          projectName: project?.name ?? body.projectName,
+        } : null)
+    if (!contract) {
+      return { ok: false, code: 'not_found', detail: '需要 taskId 或 taskContract 才能生成轻量任务提示词' }
+    }
+    return {
+      ok: true,
+      agentId: agentId || null,
+      projectId: project?.projectId ?? null,
+      taskId: contract.taskId ?? (body.taskId ? String(body.taskId) : null),
+      prompt: buildLiteTaskPrompt(contract),
+    }
+  }
+
+  const submitLiteReply = (body = {}) => {
+    const agentId = String(body.agentId ?? '').trim()
+    if (!agentId) return { ok: false, code: 'invalid', detail: 'agentId required' }
+    const agent = findAgent(agentId)
+    if (agent && agent.category !== 'chat_lite') {
+      return { ok: false, code: 'invalid', detail: `${agent.name} 不是轻量对话端，请走 MCP / 协议通道` }
+    }
+    const project = resolveProjectOfAgent(body.projectId, agentId)
+    const runId = String(body.runId ?? body.teamSessionId ?? project?.runId ?? '').trim()
+    if (!runId) return { ok: false, code: 'not_found', detail: '未找到可交卷的项目运行' }
+    const parsed = parseLiteReply(body.text ?? body.reply ?? '')
+    if (!parsed.ok && body.confirmRaw !== true) {
+      return { ok: false, code: parsed.code || 'invalid_reply', detail: parsed.detail, parse: parsed }
+    }
+    if (parsed.rawFallback && parsed.checksPassed === true) {
+      return { ok: false, code: 'invalid_reply', detail: '降级交卷必须 checksPassed=false，不能伪造通过' }
+    }
+
+    const task = resolveLiteTask(runId, agentId, body.taskId ?? null)
+    if (!task) {
+      return { ok: false, code: 'not_found', detail: '没有找到可交卷的任务；请先由指挥者创建并派发任务' }
+    }
+
+    // 连接器缺失（例如豆包本就没有 MCP）会留下 blocked 任务：先解阻，再以轻量连接器启动一次执行。
+    if (task.state === 'blocked') {
+      const unblocked = runtime.unblockTask(runId, {
+        taskId: task.taskId,
+        expectedUpdatedAt: task.updatedAt,
+        reason: 'lite_reflow',
+        commandId: `lite-unblock-${task.taskId}-${Date.now()}`,
+      }, { kind: 'user', id: 'local-owner' })
+      if (!unblocked.ok) {
+        return { ok: false, code: unblocked.code || 'conflict', detail: unblocked.detail, taskId: task.taskId }
+      }
+    }
+    let current = (runtime.getStatus(runId).tasks ?? []).find((item) => item.taskId === task.taskId) ?? task
+    if (current.state === 'pending') {
+      const started = runtime.startExecution(runId, task.taskId, {
+        memberId: agentId,
+        connectorId: `lite:${agentId}`,
+        commandId: `lite-start-${task.taskId}-${Date.now()}`,
+      })
+      if (!started.ok) {
+        return { ok: false, code: started.code || 'precondition_failed', detail: started.detail, taskId: task.taskId }
+      }
+      current = (runtime.getStatus(runId).tasks ?? []).find((item) => item.taskId === task.taskId) ?? current
+    }
+    if (!['running', 'blocked'].includes(current.state)) {
+      return { ok: false, code: 'precondition_failed', detail: `任务当前状态 ${current.state}，无法交卷`, taskId: task.taskId }
+    }
+    if (!current.executionId) {
+      return { ok: false, code: 'precondition_failed', detail: '任务没有可用的执行记录，无法把成果挂到执行地图', taskId: task.taskId }
+    }
+
+    let viewObject = null
+    if (parsed.viewObject) {
+      const viewId = `lite-${task.taskId}-${parsed.viewObject.type}`.replace(/[^A-Za-z0-9._-]/g, '-')
+      const existing = (runtime.getStatus(runId).viewObjects ?? []).find((item) => item.id === viewId)
+      const published = runtime.publishViewObject(runId, {
+        id: viewId,
+        type: parsed.viewObject.type,
+        title: parsed.viewObject.title,
+        expectedVersion: existing?.version ?? 0,
+        data: toPublicationData(parsed.viewObject),
+        taskId: task.taskId,
+        executionId: current.executionId,
+        mutationId: `lite-view-${task.taskId}-${Date.now()}`,
+      }, { kind: 'member', role: 'worker', id: agentId })
+      if (!published.ok) {
+        return {
+          ok: false,
+          code: published.code || 'publish_failed',
+          detail: published.detail,
+          taskId: task.taskId,
+          parse: parsed,
+        }
+      }
+      viewObject = {
+        id: published.id,
+        type: published.type,
+        version: published.version,
+        ref: `${published.type}:${published.id}@v${published.version}`,
+      }
+    }
+
+    const submitted = runtime.submitResult({
+      taskId: task.taskId,
+      executionId: current.executionId,
+      summary: parsed.summary,
+      checksPassed: parsed.checksPassed === true,
+      ...(viewObject ? { artifactRefs: [viewObject.ref] } : {}),
+      commandId: `lite-submit-${task.taskId}-${Date.now()}`,
+    }, runId, { kind: 'user', id: 'local-owner' })
+    if (!submitted.ok) {
+      return {
+        ok: false,
+        code: submitted.code || 'submit_failed',
+        detail: submitted.detail,
+        taskId: task.taskId,
+        parse: parsed,
+        viewObject,
+      }
+    }
+
+    const after = runtime.getStatus(runId)
+    const updated = (after.tasks ?? []).find((item) => item.taskId === task.taskId) ?? null
+    return {
+      ok: true,
+      projectId: project?.projectId ?? null,
+      taskId: task.taskId,
+      taskState: updated?.state ?? submitted.state ?? null,
+      resultId: updated?.result?.resultId ?? null,
+      viewObject,
+      parse: {
+        summary: parsed.summary,
+        checksPassed: parsed.checksPassed,
+        hasViewObject: Boolean(parsed.viewObject),
+        rawFallback: parsed.rawFallback,
+        warnings: parsed.warnings,
+      },
+    }
+  }
+
+  /* ------------------------------------------------------------------ */
   /* HTTP 服务：静态渲染器 + 受管 RPC + 桌面接口                          */
   /* ------------------------------------------------------------------ */
 
@@ -3119,6 +3335,78 @@ export function createDesktopApp(options = {}) {
       if ((req.method || 'GET').toUpperCase() !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
       const body = await readJsonBody(req)
       const out = rollbackMcpConfig(body.agentId, injectionOptions)
+      return sendJson(res, out.ok ? 200 : statusOf(out.code), out)
+    }],
+    ['/desktop/dock', async (req, res) => {
+      if ((req.method || 'GET').toUpperCase() !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const body = await readJsonBody(req)
+      const action = String(body.action ?? 'dock').trim()
+      if (action === 'hide_all') {
+        const out = await windowDocker.hideAllExcept(body.activeAgentId ?? null)
+        return sendJson(res, 200, out)
+      }
+      const agentId = String(body.agentId ?? '').trim()
+      if (!agentId) return sendJson(res, 400, { ok: false, code: 'invalid', detail: 'agentId required' })
+      if (action === 'undock') {
+        const out = await windowDocker.detachAgent(agentId)
+        return sendJson(res, 200, out)
+      }
+      const agent = findAgent(agentId)
+      const scaleFactor = Number(body.scaleFactor ?? 1)
+      const out = await windowDocker.attachAgent({
+        agentId,
+        pids: Array.isArray(body.pids) ? body.pids : [],
+        processNames: Array.isArray(body.processNames) ? body.processNames : (agent?.processNames ?? []),
+        hostScreenRect: body.hostScreenRect ?? { x: 0, y: 0, width: 0, height: 0 },
+        rect: body.rect ?? body.cssRect ?? null,
+        scaleFactor: Number.isFinite(scaleFactor) && scaleFactor > 0 ? scaleFactor : 1,
+      })
+      const status = out.ok ? 200 : (out.code === 'unsupported' ? 501 : statusOf(out.code))
+      return sendJson(res, status, out)
+    }],
+    ['/desktop/trigger', async (req, res) => {
+      if ((req.method || 'GET').toUpperCase() !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      if (workspaceStore.isAutomationPaused()) {
+        return sendJson(res, 412, {
+          ok: false, code: 'automation_paused',
+          detail: '全局「暂停自动唤醒」熔断中，未对任何桌面窗口执行输入',
+        })
+      }
+      const body = await readJsonBody(req)
+      const agentId = String(body.agentId ?? '').trim()
+      if (!agentId) return sendJson(res, 400, { ok: false, code: 'invalid', detail: 'agentId required' })
+      const project = resolveProjectOfAgent(body.projectId, agentId)
+      const out = await triggerEngine.fire({
+        agentId,
+        kind: String(body.kind ?? 'pull_task').trim(),
+        projectId: project?.projectId ?? body.projectId ?? null,
+        projectName: body.projectName ?? project?.name ?? '',
+        taskId: body.taskId ?? '',
+        cdpPort: body.cdpPort ?? null,
+        pids: Array.isArray(body.pids) ? body.pids : [],
+        idleThresholdMs: body.idleThresholdMs ?? 800,
+        maxWaitIdleMs: body.maxWaitIdleMs ?? 3000,
+        submitKey: body.submitKey ?? 'enter',
+        intent: body.intent ?? '',
+      })
+      if (out.ok) return sendJson(res, 200, out)
+      const status = out.code === 'automation_paused' ? 412
+        : out.code === 'window_not_found' ? 404
+          : ['window_mismatch', 'user_active_deferred', 'conflict'].includes(out.code) ? 409
+            : out.code === 'unsupported' ? 501
+              : 400
+      return sendJson(res, status, out)
+    }],
+    ['/desktop/lite/prompt', async (req, res) => {
+      if ((req.method || 'GET').toUpperCase() !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const body = await readJsonBody(req)
+      const out = litePromptFor(body)
+      return sendJson(res, out.ok ? 200 : statusOf(out.code), out)
+    }],
+    ['/desktop/lite/submit', async (req, res) => {
+      if ((req.method || 'GET').toUpperCase() !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const body = await readJsonBody(req)
+      const out = submitLiteReply(body)
       return sendJson(res, out.ok ? 200 : statusOf(out.code), out)
     }],
   ])
@@ -3229,6 +3517,19 @@ export function createDesktopApp(options = {}) {
     disposing = true
     try { uiActionBridge.dispose() } catch { /* ignore */ }
     try { runner.dispose() } catch { /* ignore */ }
+    try { windowDocker.disposeTimers() } catch { /* ignore */ }
+    // 退出路径：先还原仍贴合的外部窗口，再回收 Win32 桥梁，避免 restoreAll 被 dispose 抢先截断。
+    if (windowDocker.attachedAgentIds().length > 0) {
+      try {
+        windowDocker.restoreAll()
+          .catch(() => { /* ignore */ })
+          .finally(() => { try { win32Bridge.dispose() } catch { /* ignore */ } })
+      } catch {
+        try { win32Bridge.dispose() } catch { /* ignore */ }
+      }
+    } else {
+      try { win32Bridge.dispose() } catch { /* ignore */ }
+    }
     for (const disposeRoute of [...routeDisposers, ...toolDisposers]) {
       try { disposeRoute() } catch { /* 单个卸载失败不影响其它 */ }
     }
@@ -3249,6 +3550,7 @@ export function createDesktopApp(options = {}) {
     agentLease,
     windowDocker,
     triggerEngine,
+    win32Bridge,
     mcpHub,
     scanDiscovery,
     runner,
@@ -3291,6 +3593,15 @@ export async function createDesktopServer(options = {}) {
   const close = async () => {
     if (closed) return
     closed = true
+    try {
+      await Promise.race([
+        app.windowDocker.restoreAll(),
+        new Promise((resolveTimeout) => {
+          const timer = setTimeout(resolveTimeout, 1500)
+          timer.unref?.()
+        }),
+      ])
+    } catch { /* 退出路径尽力而为 */ }
     app.dispose()
     await new Promise((resolveClose) => {
       server.close(() => resolveClose())
