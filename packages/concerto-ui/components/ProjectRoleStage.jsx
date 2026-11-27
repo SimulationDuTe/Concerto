@@ -33,7 +33,7 @@ function canSeat(agent, slotKey) {
  * - 同一桌面端只能坐一个席位（跨项目单实例约束的前置校验）
  * - 全键盘可用：卡片/席位都是 button，Enter/Space 触发
  */
-export default function ProjectRoleStage({ mode, agents, initial, busy, error, onSubmit, onCancel }) {
+export default function ProjectRoleStage({ mode, agents, categories = [], initial, busy, error, onSubmit, onCancel }) {
   const [name, setName] = React.useState(initial?.name ?? '')
   const [cwd, setCwd] = React.useState(initial?.cwd ?? '')
   const [roster, setRoster] = React.useState({
@@ -41,8 +41,27 @@ export default function ProjectRoleStage({ mode, agents, initial, busy, error, o
     workers: Array.isArray(initial?.roster?.workers) ? [...initial.roster.workers] : [],
     reviewers: Array.isArray(initial?.roster?.reviewers) ? [...initial.roster.reviewers] : [],
   })
+  // Phase 4：按席位勾选挂载的 Skill 分类（唯一真源里的分类子目录会映射给对应桌面端）。
+  const [mounts, setMounts] = React.useState({
+    skillCategories: {
+      commander: Array.isArray(initial?.mounts?.skillCategories?.commander) ? [...initial.mounts.skillCategories.commander] : [],
+      worker: Array.isArray(initial?.mounts?.skillCategories?.worker) ? [...initial.mounts.skillCategories.worker] : [],
+      reviewer: Array.isArray(initial?.mounts?.skillCategories?.reviewer) ? [...initial.mounts.skillCategories.reviewer] : [],
+    },
+    mcpMode: initial?.mounts?.mcpMode === 'direct' ? 'direct' : 'lazy',
+  })
   const [overSlot, setOverSlot] = React.useState('')
   const [localError, setLocalError] = React.useState('')
+
+  const toggleCategory = (seat, categoryId) => {
+    setMounts((prev) => {
+      const current = prev.skillCategories[seat] ?? []
+      const next = current.includes(categoryId)
+        ? current.filter((id) => id !== categoryId)
+        : [...current, categoryId]
+      return { ...prev, skillCategories: { ...prev.skillCategories, [seat]: next } }
+    })
+  }
 
   const agentById = React.useMemo(() => new Map(agents.map((agent) => [agent.id, agent])), [agents])
   const seated = new Set([roster.commander, ...roster.workers, ...roster.reviewers].filter(Boolean))
@@ -113,7 +132,7 @@ export default function ProjectRoleStage({ mode, agents, initial, busy, error, o
       return
     }
     setLocalError('')
-    onSubmit({ name: name.trim(), cwd: cwd.trim(), roster })
+    onSubmit({ name: name.trim(), cwd: cwd.trim(), roster, mounts })
   }
 
   const missing = []
@@ -210,6 +229,83 @@ export default function ProjectRoleStage({ mode, agents, initial, busy, error, o
             </button>
           )
         })}
+      </div>
+
+      <div
+        className="cc-mounts"
+        data-concerto-skill-mounts="true"
+        style={{ display: 'grid', gap: 'var(--cc-space-3)', marginTop: 'var(--cc-space-4)' }}
+      >
+        <div>
+          <strong style={{ fontSize: 'var(--cc-fs-title)' }}>Skill 分类挂载</strong>
+          <p className="cc-stage-sub" style={{ margin: 0 }}>
+            按席位勾选分类：该席位的桌面端只看得见对应分类，用子目录 Junction 精准指向全局唯一真源，不会复制第二份。
+          </p>
+        </div>
+        {categories.length === 0 ? (
+          <span className="cc-inline-hint">全局 Skill 分类库暂为空，可先到「全局中心 · Skill 分类库」创建或一键聚合。</span>
+        ) : (
+          <div style={{ display: 'grid', gap: 'var(--cc-space-3)', gridTemplateColumns: 'repeat(auto-fit, minmax(16rem, 1fr))' }}>
+            {SLOT_DEFS.map((def) => (
+              <div
+                key={def.key}
+                data-concerto-mount-seat={def.key}
+                style={{
+                  display: 'grid',
+                  gap: 'var(--cc-space-2)',
+                  padding: 'var(--cc-space-3)',
+                  border: '1px solid var(--cc-border-subtle)',
+                  borderRadius: 'var(--cc-radius-card)',
+                  background: 'var(--cc-card-nested-bg)',
+                }}
+              >
+                <strong style={{ fontSize: 'var(--cc-fs-meta)' }}>{def.title}</strong>
+                {categories.map((category) => (
+                  <label
+                    key={category.id}
+                    style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: 'var(--cc-space-2)',
+                      fontSize: 'var(--cc-fs-meta)',
+                      color: 'var(--cc-text-secondary)',
+                    }}
+                  >
+                    <input
+                      type="checkbox"
+                      data-concerto-mount={`${def.key}:${category.id}`}
+                      checked={(mounts.skillCategories[def.key] ?? []).includes(category.id)}
+                      onChange={() => toggleCategory(def.key, category.id)}
+                    />
+                    {category.name}
+                  </label>
+                ))}
+                {(mounts.skillCategories[def.key] ?? []).length === 0 ? <span className="cc-inline-hint">未挂载</span> : null}
+              </div>
+            ))}
+          </div>
+        )}
+        <div style={{ display: 'flex', alignItems: 'center', gap: 'var(--cc-space-3)', flexWrap: 'wrap' }}>
+          <span className="cc-field-label">MCP 聚合模式</span>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 'var(--cc-space-1)', fontSize: 'var(--cc-fs-meta)' }}>
+            <input
+              type="radio"
+              name="cc-mcp-mode"
+              checked={mounts.mcpMode === 'lazy'}
+              onChange={() => setMounts((prev) => ({ ...prev, mcpMode: 'lazy' }))}
+            />
+            懒发现（默认：只有检索/调用时才拉起上游，防 Token 爆炸）
+          </label>
+          <label style={{ display: 'flex', alignItems: 'center', gap: 'var(--cc-space-1)', fontSize: 'var(--cc-fs-meta)' }}>
+            <input
+              type="radio"
+              name="cc-mcp-mode"
+              checked={mounts.mcpMode === 'direct'}
+              onChange={() => setMounts((prev) => ({ ...prev, mcpMode: 'direct' }))}
+            />
+            直出（少量高频上游，工具直接可见）
+          </label>
+        </div>
       </div>
 
       <div className="cc-pool" aria-label="可选桌面端">

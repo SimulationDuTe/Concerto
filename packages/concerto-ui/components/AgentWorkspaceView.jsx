@@ -8,6 +8,7 @@ import {
   submitLiteReply,
   triggerDesktopAgent,
   fetchDesktopDiscovery,
+  fetchGlobalStatus,
   injectAgentMcp,
   previewAgentMcp,
   removeAgentMcp,
@@ -71,6 +72,20 @@ function AgentLocalPanel({ agent, hub, onNotice, onChanged }) {
   const [preview, setPreview] = React.useState(null)
   const [message, setMessage] = React.useState('')
   const [error, setError] = React.useState('')
+  // Phase 4：本端已映射的 Skill 分类 Junction 与 MCP 收敛状态。
+  const [globalInfo, setGlobalInfo] = React.useState(null)
+
+  const loadGlobal = React.useCallback(async () => {
+    if (!agent?.id) return
+    try {
+      const out = await fetchGlobalStatus(agent.id)
+      if (out?.ok) setGlobalInfo(out)
+    } catch { /* 全局中心未初始化时静默 */ }
+  }, [agent?.id])
+
+  React.useEffect(() => {
+    loadGlobal()
+  }, [loadGlobal])
 
   const lite = agent?.capabilities?.mcp !== true
   const pids = Array.isArray(agent?.pids) ? agent.pids : []
@@ -91,6 +106,7 @@ function AgentLocalPanel({ agent, hub, onNotice, onChanged }) {
       if (apply) apply(out)
       onNotice?.(label === 'scan' ? '已重新扫描本机桌面端' : `${agent.name}：${label}完成`)
       await onChanged?.()
+      await loadGlobal()
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -121,6 +137,25 @@ function AgentLocalPanel({ agent, hub, onNotice, onChanged }) {
         <dt>MCP 配置</dt><dd>{mcpText}{agent?.mcpConfigPath ? ` · ${agent.mcpConfigPath}` : ''}</dd>
         <dt>Hub 心跳</dt><dd>{agent?.lastMcpSeenAt ? `${shotTime(agent.lastMcpSeenAt)} 经 MCP 取过任务` : '尚未通过 MCP 连接'}</dd>
         <dt>Hub 地址</dt><dd>{hub?.enabled === false ? '未监听' : (hub?.url || '启动后生成')}</dd>
+        <dt>Skill 挂载</dt>
+        <dd data-concerto-global-junctions={agent?.id ?? ''}>
+          {(globalInfo?.junctions ?? []).length === 0
+            ? '未映射（未在任何项目席位勾选分类）'
+            : (globalInfo?.junctions ?? []).map((item) => (
+              `${item.kind === 'rules' ? '投影' : 'Junction'} ${item.dir} · ${item.live}/${item.managed} 生效`
+            )).join('；')}
+        </dd>
+        <dt>MCP 收敛</dt>
+        <dd data-concerto-global-converge={agent?.id ?? ''}>
+          {(() => {
+            const configured = globalInfo?.configured
+            if (!configured) return '未检测'
+            if (configured.ok === false) return configured.detail || '配置无法读取'
+            const ids = (configured.servers ?? []).map((server) => server.id)
+            if (ids.length === 0) return '未写入任何上游（仅 concerto 入口或空配置）'
+            return `仍直连 ${ids.length} 个上游：${ids.slice(0, 4).join('、')}${ids.length > 4 ? '…' : ''}`
+          })()}
+        </dd>
       </div>
 
       {lite ? (

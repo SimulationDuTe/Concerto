@@ -39,6 +39,9 @@ function steerView(steer) {
  * @param {object} [options.toolDeps] runtime/tools 的依赖注入（dispatch 等）
  * @param {Array} [options.catalog] Agent 目录
  * @param {string} [options.proxyPath] stdio 代理脚本路径（注入配置时使用）
+ * @param {Array} [options.pluginTools] 额外注册的工具（`{ name, description, inputSchema, handler(agentId,args) }`）
+ * @param {Function} [options.directTools] `(agentId) => Promise<[{ name, server, tool, description, inputSchema }]>`（直出模式）
+ * @param {Function} [options.callGlobalTool] `({ server, tool, arguments }) => Promise<object>`（直出工具调用）
  * @param {() => number} [options.now]
  */
 export function createDesktopMcpHub({
@@ -49,6 +52,9 @@ export function createDesktopMcpHub({
   toolDeps = {},
   catalog,
   proxyPath = PROXY_PATH,
+  pluginTools = [],
+  directTools = null,
+  callGlobalTool = null,
   now = () => Date.now(),
 } = {}) {
   const statuses = new Map()
@@ -188,7 +194,31 @@ export function createDesktopMcpHub({
     return { ok: true, agentId, taskId: ctx.task.taskId, steers, delivered }
   }
 
-  function toolDescriptors(roleKind) {
+  const pluginByName = new Map(
+    (Array.isArray(pluginTools) ? pluginTools : [])
+      .filter((tool) => tool && typeof tool.name === 'string' && tool.name)
+      .map((tool) => [tool.name, tool]),
+  )
+  const directCache = new Map()
+  const directCacheAt = new Map()
+
+  /** 直出模式解析：按 Agent 缓存 30s，避免每次 tools/call 都重拉上游清单。 */
+  async function directToolsOf(agentId) {
+    if (typeof directTools !== 'function' || !agentId) return []
+    const cachedAt = directCacheAt.get(agentId) ?? 0
+    if (now() - cachedAt < 30_000) return directCache.get(agentId) ?? []
+    let list = []
+    try {
+      list = await directTools(agentId)
+    } catch {
+      list = []
+    }
+    directCache.set(agentId, Array.isArray(list) ? list : [])
+    directCacheAt.set(agentId, now())
+    return directCache.get(agentId)
+  }
+
+  async function toolDescriptors(roleKind, agentId) {
     const definitions = buildToolDefinitions(runtime, toolDeps)
       .filter((def) => def.roles.includes(roleKind))
       .map((def) => ({ name: def.name, description: def.description, inputSchema: def.parameters }))
@@ -211,7 +241,17 @@ export function createDesktopMcpHub({
         },
       },
     ]
-    return [...desktopTools, ...definitions]
+    const globals = [...pluginByName.values()].map((tool) => ({
+      name: tool.name,
+      description: tool.description ?? '',
+      inputSchema: tool.inputSchema ?? { type: 'object', properties: {} },
+    }))
+    const direct = (await directToolsOf(agentId)).map((tool) => ({
+      name: tool.name,
+      description: tool.description ?? '',
+      inputSchema: tool.inputSchema ?? { type: 'object', properties: {} },
+    }))
+    return [...desktopTools, ...globals, ...direct, ...definitions]
   }
 
   function remember(agentId, toolName, projectId) {
@@ -227,6 +267,29 @@ export function createDesktopMcpHub({
 
   /** 任意工具成功后顺路带回插话：夹带 `_concertoSteers` 并标记为 MCP 已送达。 */
   async function callTool(agentId, toolName, args = {}) {
+    // 全局中心工具（懒发现元工具 + 分层 Skill 读取）不需要租约，先于任何项目上下文处理。
+    const plugin = pluginByName.get(toolName)
+    if (plugin) {
+      try {
+        const out = await plugin.handler(agentId, args)
+        remember(agentId, toolName, null)
+        return out === undefined ? { ok: true } : jsonish(out)
+      } catch (error) {
+        return { ok: false, code: 'internal_error', detail: String(error?.message || error) }
+      }
+    }
+    if (toolName.includes('__') && typeof callGlobalTool === 'function') {
+      const direct = (await directToolsOf(agentId)).find((tool) => tool.name === toolName)
+      if (direct) {
+        try {
+          const out = await callGlobalTool({ server: direct.server, tool: direct.tool, arguments: args })
+          remember(agentId, toolName, null)
+          return jsonish(out)
+        } catch (error) {
+          return { ok: false, code: 'upstream_error', detail: String(error?.message || error) }
+        }
+      }
+    }
     if (toolName === 'concerto_pull_task') {
       const out = pullTask(agentId)
       if (out.ok) remember(agentId, toolName, out.project?.projectId)
@@ -298,7 +361,8 @@ export function createDesktopMcpHub({
       const agentId = agentIdFrom(message, headers)
       const ctx = resolveContext(agentId)
       const roleKind = ctx.ok ? ctx.roleKind : 'worker'
-      return { status: 200, body: { jsonrpc: '2.0', id, result: { tools: toolDescriptors(roleKind) } } }
+      const tools = await toolDescriptors(roleKind, agentId)
+      return { status: 200, body: { jsonrpc: '2.0', id, result: { tools } } }
     }
 
     if (method === 'tools/call') {

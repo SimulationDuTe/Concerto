@@ -16,6 +16,23 @@ const HUB_TAB = 'hub'
 
 const nowIso = () => new Date().toISOString()
 
+const SEAT_KEYS = ['commander', 'worker', 'reviewer']
+
+/** Phase 4：按项目/席位保存挂载的 Skill 分类与 MCP 聚合模式（`lazy` 默认懒发现 / `direct` 勾选直出）。 */
+function normalizeMounts(raw) {
+  const toIds = (value) => [...new Set((Array.isArray(value) ? value : [])
+    .map((item) => (typeof item === 'string' ? item.trim() : ''))
+    .filter(Boolean))]
+  const cats = raw?.skillCategories ?? {}
+  const skillCategories = {}
+  for (const seat of SEAT_KEYS) skillCategories[seat] = toIds(cats[seat])
+  return {
+    skillCategories,
+    mcpMode: raw?.mcpMode === 'direct' ? 'direct' : 'lazy',
+    directServers: toIds(raw?.directServers),
+  }
+}
+
 function normalizeRoster(roster) {
   const commander = typeof roster?.commander === 'string' && roster.commander.trim() ? roster.commander.trim() : null
   const toIds = (value) => Array.isArray(value)
@@ -40,6 +57,7 @@ function sanitizeProject(raw) {
     sessionId: typeof raw.sessionId === 'string' ? raw.sessionId : '',
     runId: typeof raw.runId === 'string' ? raw.runId : '',
     roster: normalizeRoster(raw.roster),
+    mounts: normalizeMounts(raw.mounts),
     createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : nowIso(),
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : nowIso(),
   }
@@ -107,6 +125,7 @@ export function createWorkspaceStore({ stateDir = '', filePath = '' } = {}) {
           workers: [...project.roster.workers],
           reviewers: [...project.roster.reviewers],
         },
+        mounts: normalizeMounts(project.mounts),
       }))
     },
 
@@ -114,7 +133,11 @@ export function createWorkspaceStore({ stateDir = '', filePath = '' } = {}) {
       const id = typeof projectId === 'string' ? projectId.trim() : ''
       const project = id ? state.projects.get(id) : null
       if (!project) return null
-      return { ...project, roster: { ...project.roster, workers: [...project.roster.workers], reviewers: [...project.roster.reviewers] } }
+      return {
+        ...project,
+        roster: { ...project.roster, workers: [...project.roster.workers], reviewers: [...project.roster.reviewers] },
+        mounts: normalizeMounts(project.mounts),
+      }
     },
 
     createProject(input = {}) {
@@ -135,13 +158,18 @@ export function createWorkspaceStore({ stateDir = '', filePath = '' } = {}) {
         sessionId: input.sessionId,
         runId: input.runId,
         roster: input.roster,
+        mounts: input.mounts,
         createdAt: at,
         updatedAt: at,
       })
       state.projects.set(projectId, project)
       state.activeTab = projectId
       persist()
-      return { ok: true, project: { ...project, roster: { ...project.roster } }, activeTab: state.activeTab }
+      return {
+        ok: true,
+        project: { ...project, roster: { ...project.roster }, mounts: normalizeMounts(project.mounts) },
+        activeTab: state.activeTab,
+      }
     },
 
     updateProject(projectId, patch = {}) {
@@ -154,9 +182,10 @@ export function createWorkspaceStore({ stateDir = '', filePath = '' } = {}) {
       if (typeof patch.sessionId === 'string') project.sessionId = patch.sessionId
       if (typeof patch.runId === 'string') project.runId = patch.runId
       if (patch.roster && typeof patch.roster === 'object') project.roster = normalizeRoster(patch.roster)
+      if (patch.mounts && typeof patch.mounts === 'object') project.mounts = normalizeMounts(patch.mounts)
       project.updatedAt = nowIso()
       persist()
-      return { ok: true, project: { ...project, roster: { ...project.roster } } }
+      return { ok: true, project: { ...project, roster: { ...project.roster }, mounts: normalizeMounts(project.mounts) } }
     },
 
     updateRoster(projectId, roster) {
@@ -166,7 +195,18 @@ export function createWorkspaceStore({ stateDir = '', filePath = '' } = {}) {
       project.roster = normalizeRoster(roster)
       project.updatedAt = nowIso()
       persist()
-      return { ok: true, project: { ...project, roster: { ...project.roster } } }
+      return { ok: true, project: { ...project, roster: { ...project.roster }, mounts: normalizeMounts(project.mounts) } }
+    },
+
+    /** Phase 4：保存按席位挂载的 Skill 分类与 MCP 聚合模式。 */
+    updateMounts(projectId, mounts) {
+      const id = typeof projectId === 'string' ? projectId.trim() : ''
+      const project = state.projects.get(id)
+      if (!project) return { ok: false, code: 'not_found', detail: `project "${id}" not found` }
+      project.mounts = normalizeMounts(mounts)
+      project.updatedAt = nowIso()
+      persist()
+      return { ok: true, project: { ...project, roster: { ...project.roster }, mounts: normalizeMounts(project.mounts) } }
     },
 
     removeProject(projectId) {

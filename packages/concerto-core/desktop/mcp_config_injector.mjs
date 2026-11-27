@@ -235,6 +235,187 @@ export function removeMcpConfig(agentId, options = {}) {
   return { ok: true, agentId: agent.id, configPath, removed: true, wrote: true, ...backup }
 }
 
+/**
+ * 读取各端当前声明的全部 MCP 上游（只读，供收敛预览 / 采集复用）。
+ * 只解析 `mcpServers` / `[mcp_servers.*]`，其它字段原样忽略。
+ */
+export function listConfiguredServers(agentId, options = {}) {
+  const agent = resolveAgent(agentId, options)
+  if (!agent) return { ok: false, code: 'invalid', detail: `未识别的桌面端 "${agentId}"` }
+  if (agent.capabilities?.mcp !== true) return { ok: false, code: 'unsupported', detail: `${agent.name} 没有本地 MCP 通道` }
+  const { configPath, format } = resolveTarget(agent, options)
+  if (!configPath || !existsSync(configPath)) {
+    return { ok: true, agentId: agent.id, configPath, format, exists: false, servers: [] }
+  }
+  const text = readFileSync(configPath, 'utf8')
+  if (format === 'toml') {
+    return { ok: true, agentId: agent.id, configPath, format, exists: true, servers: parseTomlMcpServers(text) }
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(text)
+  } catch (error) {
+    return { ok: false, code: 'invalid_config', detail: `现有 JSON 无法解析：${error.message}`, configPath }
+  }
+  const servers = parsed?.mcpServers && typeof parsed.mcpServers === 'object' ? parsed.mcpServers : {}
+  return {
+    ok: true,
+    agentId: agent.id,
+    configPath,
+    format,
+    exists: true,
+    servers: Object.entries(servers)
+      .filter(([id]) => id !== CONFIG_KEY)
+      .map(([id, entry]) => ({
+        id,
+        transport: entry?.url ? 'http' : 'stdio',
+        command: typeof entry?.command === 'string' ? entry.command : '',
+        args: Array.isArray(entry?.args) ? entry.args.map(String) : [],
+        url: typeof entry?.url === 'string' ? entry.url : '',
+        env: entry?.env && typeof entry.env === 'object' ? { ...entry.env } : {},
+        headers: entry?.headers && typeof entry.headers === 'object' ? { ...entry.headers } : {},
+      })),
+  }
+}
+
+/** 极简 TOML 读取：只覆盖 `[mcp_servers.*]` 表（command / args / env / url）。 */
+export function parseTomlMcpServers(text) {
+  const servers = []
+  let current = null
+  for (const line of String(text ?? '').split(/\r?\n/)) {
+    const header = line.match(/^\s*\[mcp_servers\.([A-Za-z0-9._-]+)\]\s*$/)
+    if (header) {
+      current = {
+        id: header[1], transport: 'stdio', command: '', args: [], url: '', env: {}, headers: {},
+      }
+      servers.push(current)
+      continue
+    }
+    if (/^\s*\[/.test(line)) { current = null; continue }
+    if (!current) continue
+    const command = line.match(/^\s*command\s*=\s*"([^"]*)"/)
+    if (command) { current.command = command[1]; continue }
+    const url = line.match(/^\s*url\s*=\s*"([^"]*)"/)
+    if (url) { current.url = url[1]; current.transport = 'http'; continue }
+    const args = line.match(/^\s*args\s*=\s*\[(.*)\]\s*$/)
+    if (args) {
+      current.args = [...args[1].matchAll(/"([^"]*)"/g)].map((match) => match[1])
+      continue
+    }
+    const env = line.match(/^\s*env\s*=\s*\{(.*)\}\s*$/)
+    if (env) {
+      for (const pair of env[1].matchAll(/([A-Za-z_][A-Za-z0-9_]*)\s*=\s*"([^"]*)"/g)) {
+        current.env[pair[1]] = pair[2]
+      }
+    }
+  }
+  return servers.filter((server) => server.id !== CONFIG_KEY)
+}
+
+/** 删掉除 concerto 之外的 `[mcp_servers.*]` 表（收敛用）。 */
+function stripForeignTomlServers(text, keepId) {
+  const lines = String(text ?? '').split(/\r?\n/)
+  const out = []
+  let skipping = false
+  for (const line of lines) {
+    const header = line.match(/^\s*\[([^\]]+)\]\s*$/)
+    if (header) {
+      if (/^mcp_servers\./.test(header[1]) && header[1] !== `mcp_servers.${keepId}`) {
+        skipping = true
+        continue
+      }
+      skipping = false
+      out.push(line)
+      continue
+    }
+    if (skipping) continue
+    out.push(line)
+  }
+  let merged = out.join('\n').replace(/\n{3,}/g, '\n\n')
+  if (!merged.endsWith('\n')) merged += '\n'
+  return merged
+}
+
+/**
+ * 收敛预览（纯只读）：把该端除 `concerto` 之外的上游迁移到唯一真源的差异清单。
+ * 绝不落盘，供 UI 预览与用户确认。
+ */
+export function previewConvergeToHub(agentId, hubInfo = {}, options = {}) {
+  const listed = listConfiguredServers(agentId, options)
+  if (!listed.ok) return listed
+  const injection = previewMcpInjection(agentId, hubInfo, options)
+  if (!injection.ok) return injection
+  const { configPath, format, servers } = listed
+  const existing = existsSync(configPath) ? readFileSync(configPath, 'utf8') : ''
+  let nextText = ''
+  if (format === 'toml') {
+    const stripped = stripForeignTomlServers(existing, CONFIG_KEY)
+    nextText = upsertTomlBlock(stripped, tomlBlock(injection.entry))
+  } else {
+    let parsed = {}
+    if (existing.trim()) {
+      try { parsed = JSON.parse(existing) } catch (error) {
+        return { ok: false, code: 'invalid_config', detail: `现有 JSON 无法解析，已拒绝收敛：${error.message}`, configPath }
+      }
+    }
+    const next = { ...(parsed && typeof parsed === 'object' ? parsed : {}) }
+    next.mcpServers = { [CONFIG_KEY]: injection.entry }
+    nextText = `${JSON.stringify(next, null, 2)}\n`
+  }
+  return {
+    ok: true,
+    agentId: listed.agentId,
+    configPath,
+    format,
+    migrated: servers.map((server) => server.id),
+    servers,
+    before: existing,
+    after: nextText,
+    unchanged: servers.length === 0 && injection.changeType === 'unchanged',
+  }
+}
+
+/**
+ * 收敛为「只连 concerto 唯一入口」：先把其它上游写进唯一真源（含密钥搬进 0600 密库），
+ * 再原子重写该端配置，`.concerto.orig.bak` 保留首份原始文件供无损还原。
+ */
+export function convergeToHub(agentId, hubInfo = {}, options = {}) {
+  const registry = options.registry ?? null
+  if (!registry) return { ok: false, code: 'invalid', detail: '收敛需要注入全局唯一真源 registry' }
+  const preview = previewConvergeToHub(agentId, hubInfo, options)
+  if (!preview.ok) return preview
+  const imported = []
+  for (const server of preview.servers) {
+    const out = registry.upsertMcpServer({ ...server, sourceAgent: preview.agentId })
+    if (!out.ok) return { ok: false, code: 'invalid', detail: `上游 "${server.id}" 迁移失败：${out.detail}` }
+    imported.push(server.id)
+  }
+  const backup = existsSync(preview.configPath) ? backupBeforeWrite(preview.configPath) : { backupPath: null, originalBackupPath: null }
+  atomicWrite(preview.configPath, preview.after)
+  return {
+    ok: true,
+    agentId: preview.agentId,
+    configPath: preview.configPath,
+    format: preview.format,
+    imported,
+    wrote: true,
+    backupPath: backup.backupPath,
+    originalBackupPath: backup.originalBackupPath,
+    serverCount: 1,
+  }
+}
+
+/** 收敛回滚：只认 `.concerto.orig.bak`（首次收敛前的原始配置）。 */
+export function rollbackConvergeToHub(agentId, options = {}) {
+  const agent = resolveAgent(agentId, options)
+  if (!agent) return { ok: false, code: 'invalid', detail: `未识别的桌面端 "${agentId}"` }
+  const { configPath } = resolveTarget(agent, options)
+  const source = `${configPath}.concerto.orig.bak`
+  if (!existsSync(source)) return { ok: false, code: 'not_found', detail: '没有收敛前的原始备份', configPath }
+  atomicWrite(configPath, readFileSync(source))
+  return { ok: true, agentId: agent.id, configPath, restoredFrom: source }
+}
+
 /** 从备份恢复：优先首份原始 `.concerto.orig.bak`，其次最近一次 `.concerto.bak`。 */
 export function rollbackMcpConfig(agentId, options = {}) {
   const agent = resolveAgent(agentId, options)

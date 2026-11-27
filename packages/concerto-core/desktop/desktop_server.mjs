@@ -53,11 +53,40 @@ import { createTriggerEngine, checkStaleSubmissions } from './trigger_engine.mjs
 import { createWin32Bridge } from './win32_bridge.mjs'
 import { buildLiteTaskPrompt, parseLiteReply, toPublicationData } from './lite_reflow.mjs'
 import { discoverDesktopAgents } from './discovery.mjs'
-import { injectMcpConfig, previewMcpInjection, removeMcpConfig, rollbackMcpConfig, PROXY_PATH } from './mcp_config_injector.mjs'
+import {
+  convergeToHub,
+  injectMcpConfig,
+  listConfiguredServers,
+  previewConvergeToHub,
+  previewMcpInjection,
+  removeMcpConfig,
+  rollbackConvergeToHub,
+  rollbackMcpConfig,
+  PROXY_PATH,
+} from './mcp_config_injector.mjs'
 import { createDesktopMcpHub } from './mcp_hub.mjs'
+import { createGlobalRegistry, normalizeMounts } from './global_registry.mjs'
+import { createSkillJunctions } from './skill_junction.mjs'
+import { buildGatewayTools, createMcpGateway } from './mcp_gateway.mjs'
+import {
+  applyHarvestProposal,
+  buildHarvestPrompt,
+  offlineHarvestProposal,
+  parseHarvestProposal,
+  scanHostAssets,
+  summarizeProposal,
+} from './asset_harvester.mjs'
 
 const DEFAULT_STATE_DIR = join(os.homedir(), '.concerto')
 const DEFAULT_RENDERER_DIR = resolve(import.meta.dirname, '../../../dist/renderer')
+
+/** 测试注入的家目录：`mcp.homeDir` 优先，其次 `discovery.homeDir`，两者都没有时返回 null。 */
+function mcpHome(options) {
+  const fromMcp = options?.mcp && typeof options.mcp === 'object' ? options.mcp.homeDir : ''
+  if (typeof fromMcp === 'string' && fromMcp) return fromMcp
+  const fromDiscovery = options?.discovery && typeof options.discovery === 'object' ? options.discovery.homeDir : ''
+  return typeof fromDiscovery === 'string' && fromDiscovery ? fromDiscovery : null
+}
 
 const MIME_TYPES = Object.freeze({
   '.html': 'text/html; charset=utf-8',
@@ -194,6 +223,31 @@ export function createDesktopApp(options = {}) {
     protocol: options.triggerProtocol ?? null,
     cdp: options.cdpChannels ?? null,
   })
+
+  /* ---------------- Phase 4：全局唯一真源（Skill 分类库 + MCP 网关 + 一键聚合） ---------------- */
+  const globalHomeDir = typeof options.homeDir === 'string' && options.homeDir
+    ? options.homeDir
+    : (mcpHome(options) ?? os.homedir())
+  const registry = createGlobalRegistry({ stateDir })
+  const junctions = createSkillJunctions({
+    registry,
+    homeDir: globalHomeDir,
+    platform: options.platform ?? process.platform,
+    targets: options.skillTargets ?? null,
+    exec: options.linkExec ?? null,
+  })
+  const mcpGateway = createMcpGateway({
+    registry,
+    idleTimeoutMs: Number.isInteger(options.gatewayIdleMs) ? options.gatewayIdleMs : undefined,
+    env: options.gatewayEnv ?? process.env,
+    spawnImpl: options.gatewaySpawn,
+    fetchImpl: options.gatewayFetch ?? globalThis.fetch,
+    logger,
+  })
+  /** 一键聚合的内存会话：scanId → 脱敏映射表（明文密钥只活在这里，绝不落盘 / 外发）。 */
+  const harvestSessions = new Map()
+  /** 已落盘事务的撤销句柄：token → rollback()（仅进程内存，重启即失效）。 */
+  const harvestRollbacks = new Map()
 
   const antigravityBin = typeof config.antigravityBin === 'string' ? config.antigravityBin : ''
   const claudeBin = typeof config.claudeBin === 'string' ? config.claudeBin : ''
@@ -2790,6 +2844,52 @@ export function createDesktopApp(options = {}) {
     const scanned = discoverDesktopAgents({ ...discoveryOptions, forceRefresh: forceRefresh || discoveryOptions.forceRefresh === true })
     return { ...scanned, enabled: true }
   }
+  /** 某 Agent 当前归属项目的席位挂载（无租约时为空挂载）。 */
+  const mountsOfAgent = (agentId) => {
+    const lease = agentLease?.leaseOf?.(String(agentId ?? '').trim()) ?? null
+    const project = lease ? workspaceStore.getProject(lease.projectId) : null
+    return normalizeMounts(project?.mounts)
+  }
+
+  /** 直出模式：只有项目勾选了 `direct` 才把少量高频上游工具直出给该 Agent。 */
+  const directToolsForAgent = async (agentId) => {
+    const mounts = mountsOfAgent(agentId)
+    if (mounts.mcpMode !== 'direct') return []
+    const enabled = registry.listMcpServers().filter((entry) => entry.enabled !== false).map((entry) => entry.id)
+    const wanted = mounts.directServers.length > 0 ? mounts.directServers.filter((id) => enabled.includes(id)) : enabled
+    return mcpGateway.directTools(wanted)
+  }
+
+  /** 项目级 Junction 规划：按席位精准投放（不同端只看得见自身席位勾选的分类）。 */
+  const junctionAssignmentsFor = (project) => {
+    const mounts = normalizeMounts(project?.mounts)
+    const byAgent = new Map()
+    const add = (agentId, categories) => {
+      const id = typeof agentId === 'string' ? agentId.trim() : ''
+      if (!id) return
+      const set = byAgent.get(id) ?? new Set()
+      for (const category of categories ?? []) set.add(category)
+      byAgent.set(id, set)
+    }
+    add(project?.roster?.commander, mounts.skillCategories.commander)
+    for (const workerId of project?.roster?.workers ?? []) add(workerId, mounts.skillCategories.worker)
+    for (const reviewerId of project?.roster?.reviewers ?? []) add(reviewerId, mounts.skillCategories.reviewer)
+    return [...byAgent.entries()].map(([agentId, set]) => ({ agentId, categories: [...set].sort() }))
+  }
+
+  /** 合并多项目下的同一 Agent 分类并集，避免后一个项目覆盖前一个项目的受管链接。 */
+  const mergeJunctionAssignments = (assignments = []) => {
+    const byAgent = new Map()
+    for (const item of Array.isArray(assignments) ? assignments : []) {
+      const id = typeof item?.agentId === 'string' ? item.agentId.trim() : ''
+      if (!id) continue
+      const set = byAgent.get(id) ?? new Set()
+      for (const category of item.categories ?? []) set.add(category)
+      byAgent.set(id, set)
+    }
+    return [...byAgent.entries()].map(([agentId, set]) => ({ agentId, categories: [...set].sort() }))
+  }
+
   const mcpHub = createDesktopMcpHub({
     runtime,
     workspaceStore,
@@ -2798,6 +2898,9 @@ export function createDesktopApp(options = {}) {
     toolDeps: memberToolDeps,
     catalog,
     proxyPath: injectionOptions.proxyPath ?? PROXY_PATH,
+    pluginTools: buildGatewayTools(mcpGateway, registry),
+    directTools: directToolsForAgent,
+    callGlobalTool: (payload) => mcpGateway.callTool(payload),
   })
 
   const findAgent = (agentId) => catalog.find((item) => item.id === String(agentId ?? '').trim()) ?? null
@@ -2934,7 +3037,7 @@ export function createDesktopApp(options = {}) {
       },
       desktop: {
         apiBase: base,
-        phase: 3,
+        phase: 4,
         hostedMembers: false,
         windowDocking: windowDocker.capabilities(),
         triggerEngine: triggerEngine.describe('antigravity'),
@@ -2944,6 +3047,29 @@ export function createDesktopApp(options = {}) {
           enabled: discoveryEnabled,
           connectedAgents: mcpHub.connectedAgents(),
         },
+        // Phase 4：全局唯一真源摘要（分类 / Skill 数 / 上游 MCP 数 / 密库条数，纯计数不含明文）。
+        global: (() => {
+          const snap = registry.snapshot()
+          return {
+            stateDir,
+            categories: snap.categories,
+            skillCount: snap.skills.length,
+            skillCounts: snap.skillCounts,
+            mcpServers: snap.mcp.servers.map((entry) => ({
+              id: entry.id,
+              name: entry.name,
+              transport: entry.transport,
+              enabled: entry.enabled,
+              selfReferential: mcpGateway.isSelfReferential(entry),
+              secretRefs: entry.secretRefs.length,
+            })),
+            mcpMode: 'lazy',
+            secrets: snap.mcp.secrets,
+            secretsMode: snap.mcp.secretsMode,
+            corrupt: registry.corruptFlags(),
+            junctions: junctions.status(),
+          }
+        })(),
       },
       teams: store.listTeams().map((team) => ({ id: team.id, name: team.name, version: team.version })),
       runs: runtime.listRuns().length,
@@ -2996,6 +3122,7 @@ export function createDesktopApp(options = {}) {
       sessionId,
       runId,
       roster,
+      mounts: input.mounts,
     })
     if (!created.ok) {
       dropSession(sessionId)
@@ -3008,6 +3135,13 @@ export function createDesktopApp(options = {}) {
       ...agentLease.acquire({ agentId, projectId, taskId: null }),
     }))
     const lease = leases.find((item) => item.agentId === roster.commander) ?? leases[0] ?? null
+    // Phase 4：项目创建后按席位分类建立 Junction（失败不阻塞建项目，留给全局中心重试）。
+    let skillSync = null
+    try {
+      skillSync = junctions.reconcile(junctionAssignmentsFor(created.project))
+    } catch (error) {
+      logger?.warn?.('[skill-junction]', String(error?.message || error))
+    }
     return {
       ok: true,
       project: created.project,
@@ -3017,6 +3151,7 @@ export function createDesktopApp(options = {}) {
       activeTab: created.activeTab,
       lease,
       leases,
+      skillSync,
     }
   }
 
@@ -3046,12 +3181,23 @@ export function createDesktopApp(options = {}) {
     for (const newId of nextIds) {
       leases.push({ agentId: newId, ...agentLease.acquire({ agentId: newId, projectId, taskId: null }) })
     }
+    // Phase 4：席位或挂载变化后同步重建该项目的分类 Junction。
+    let skillSync = null
+    let freshProject = updated.project
+    try {
+      if (rosterInput.mounts) workspaceStore.updateMounts(projectId, rosterInput.mounts)
+      freshProject = workspaceStore.getProject(projectId) ?? updated.project
+      skillSync = junctions.reconcile(junctionAssignmentsFor(freshProject))
+    } catch (error) {
+      logger?.warn?.('[skill-junction]', String(error?.message || error))
+    }
     return {
       ok: true,
-      project: updated.project,
+      project: freshProject,
       configVersion: saved.body.configVersion,
       applied: 'next_dispatch',
       leases,
+      skillSync,
       detail: '编队已保存；进行中的执行仍按启动时的名单收口，新的派发使用新编队',
     }
   }
@@ -3416,7 +3562,247 @@ export function createDesktopApp(options = {}) {
     precondition_failed: 412, offline: 503, host_unavailable: 503,
   }[code] ?? 400)
 
+  /**
+   * Phase 4 全局中心路由：Skill 分类库 / 分类 Junction 同步 / MCP 唯一真源与收敛 / 一键聚合。
+   * 全部走桌面 token 鉴权（上层 handler 已校验），写操作一律原子写并保留备份。
+   */
+  const handleGlobal = async (req, res, url, rest) => {
+    const method = (req.method || 'GET').toUpperCase()
+    const json = async () => {
+      try { return await readJsonBody(req) } catch { return {} }
+    }
+    const bad = (out) => sendJson(res, out.code ? statusOf(out.code) : 400, out)
+
+    // ---- Skill 分类库 ----
+    if (rest === '/desktop/global/skills') {
+      if (method === 'GET') {
+        return sendJson(res, 200, {
+          ok: true,
+          categories: registry.listCategories(),
+          skills: registry.listSkills({
+            category: url.searchParams.get('category') ?? '',
+            keyword: url.searchParams.get('keyword') ?? '',
+          }),
+        })
+      }
+      if (method === 'POST') {
+        const body = await json()
+        const id = typeof body.id === 'string' ? body.id : ''
+        if (body.action === 'create-category') {
+          const out = registry.addCategory(body)
+          return sendJson(res, out.ok ? 200 : statusOf(out.code), out)
+        }
+        if (body.action === 'delete-category') {
+          const out = registry.removeCategory(body.id)
+          return sendJson(res, out.ok ? 200 : statusOf(out.code), out)
+        }
+        const exists = id && registry.getSkill(id).ok
+        const out = exists ? registry.updateSkill(id, body) : registry.createSkill(body)
+        return sendJson(res, out.ok ? 200 : statusOf(out.code), out)
+      }
+      if (method === 'DELETE') {
+        const body = await json()
+        const id = String(body.id ?? url.searchParams.get('id') ?? '').trim()
+        if (!id) return sendJson(res, 400, { ok: false, code: 'invalid', detail: 'id required' })
+        const out = registry.deleteSkill(id)
+        return sendJson(res, out.ok ? 200 : statusOf(out.code), out)
+      }
+      return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+    }
+
+    if (rest === '/desktop/global/skills/sync') {
+      if (method !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const body = await json()
+      let assignments = Array.isArray(body.assignments) ? body.assignments : null
+      if (!assignments && body.projectId) {
+        const project = workspaceStore.getProject(String(body.projectId))
+        if (!project) return sendJson(res, 404, { ok: false, code: 'not_found', detail: '项目不存在' })
+        assignments = junctionAssignmentsFor(project)
+      }
+      if (!assignments) {
+        assignments = mergeJunctionAssignments(workspaceStore.listProjects().flatMap((project) => junctionAssignmentsFor(project)))
+      }
+      const previewOnly = body.preview === true || body.apply === false
+      const out = previewOnly ? junctions.plan(assignments) : junctions.reconcile(assignments)
+      return sendJson(res, 200, out)
+    }
+
+    // ---- MCP 唯一真源 ----
+    if (rest === '/desktop/global/mcp') {
+      if (method === 'GET') {
+        return sendJson(res, 200, {
+          ok: true,
+          servers: registry.listMcpServers(),
+          secrets: registry.secretsMeta(),
+          upstreams: mcpGateway.describe(),
+        })
+      }
+      if (method === 'POST') {
+        const body = await json()
+        const out = registry.upsertMcpServer(body)
+        return sendJson(res, out.ok ? 200 : statusOf(out.code), out)
+      }
+      if (method === 'DELETE') {
+        const body = await json()
+        const id = String(body.id ?? url.searchParams.get('id') ?? '').trim()
+        if (!id) return sendJson(res, 400, { ok: false, code: 'invalid', detail: 'id required' })
+        const stopped = mcpGateway.stopUpstream(id, 'deleted')
+        const out = registry.deleteMcpServer(id)
+        return sendJson(res, out.ok ? 200 : statusOf(out.code), { ...out, stopped })
+      }
+      return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+    }
+
+    if (rest === '/desktop/global/mcp/converge') {
+      if (method !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const body = await json()
+      const info = hubInfoOrNull()
+      if (!info) return sendJson(res, 503, { ok: false, code: 'hub_unavailable', detail: 'MCP Hub 尚未监听' })
+      const agentIds = Array.isArray(body.agentIds) && body.agentIds.length > 0
+        ? body.agentIds.map(String)
+        : catalog.filter((agent) => agent.capabilities?.mcp).map((agent) => agent.id)
+      const preview = body.preview === true || body.apply === false
+      const results = []
+      for (const agentId of agentIds) {
+        if (preview) {
+          results.push(previewConvergeToHub(agentId, info, injectionOptions))
+        } else {
+          const out = convergeToHub(agentId, info, { ...injectionOptions, registry })
+          if (out.ok) {
+            // 收敛后立刻把 `concerto` 注入回目标端，保证仍是唯一入口。
+            out.injected = injectMcpConfig(agentId, info, injectionOptions)
+          }
+          results.push(out)
+        }
+      }
+      return sendJson(res, 200, { ok: true, preview, results })
+    }
+
+    if (rest === '/desktop/global/mcp/rollback') {
+      if (method !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const body = await json()
+      const agentIds = Array.isArray(body.agentIds) && body.agentIds.length > 0 ? body.agentIds.map(String) : []
+      if (body.agentId) agentIds.push(String(body.agentId))
+      if (agentIds.length === 0) return sendJson(res, 400, { ok: false, code: 'invalid', detail: 'agentId required' })
+      const results = agentIds.map((agentId) => rollbackConvergeToHub(agentId, injectionOptions))
+      return sendJson(res, 200, { ok: true, results })
+    }
+
+    if (rest === '/desktop/global/mcp/servers') {
+      if (method !== 'GET') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const agentId = url.searchParams.get('agentId') ?? ''
+      const out = listConfiguredServers(agentId, injectionOptions)
+      return sendJson(res, out.ok ? 200 : statusOf(out.code), out)
+    }
+
+    // ---- 席位挂载 ----
+    if (rest === '/desktop/global/mounts') {
+      if (method !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const body = await json()
+      const projectId = String(body.projectId ?? '').trim()
+      if (!projectId) return sendJson(res, 400, { ok: false, code: 'invalid', detail: 'projectId required' })
+      const out = workspaceStore.updateMounts(projectId, body.mounts)
+      if (!out.ok) return bad(out)
+      const synced = body.sync === false ? null : junctions.reconcile(junctionAssignmentsFor(out.project))
+      return sendJson(res, 200, { ok: true, project: out.project, synced })
+    }
+
+    // ---- 一键聚合 ----
+    if (rest === '/desktop/global/harvest/scan') {
+      if (method !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const body = await json()
+      const result = scanHostAssets({
+        homeDir: globalHomeDir,
+        targets: options.skillTargets ?? null,
+        platform: options.platform ?? process.platform,
+        catalog,
+      })
+      const scanId = `harvest-${randomUUID().slice(0, 12)}`
+      harvestSessions.set(scanId, {
+        vault: result.vault,
+        scan: result.scan,
+        createdAt: new Date().toISOString(),
+      })
+      // 只回脱敏结果 + 提示词，明文映射表留在内存会话里。
+      return sendJson(res, 200, {
+        ok: true,
+        scanId,
+        scan: result.scan,
+        prompt: body.includePrompt === false ? null : buildHarvestPrompt(result.scan),
+        offlineProposal: body.includeOfflineProposal === true ? summarizeProposal(offlineHarvestProposal(result.scan).proposal ?? {}) : null,
+        secrets: { count: result.vault.size() },
+      })
+    }
+
+    if (rest === '/desktop/global/harvest/apply') {
+      if (method !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const body = await json()
+      if (body.confirmed !== true) {
+        return sendJson(res, 412, { ok: false, code: 'confirmation_required', detail: '一键聚合必须由用户显式确认后才落盘' })
+      }
+      const session = harvestSessions.get(String(body.scanId ?? '')) ?? null
+      if (!session) return sendJson(res, 404, { ok: false, code: 'not_found', detail: '扫描会话已失效，请重新扫描' })
+      const parsed = body.proposal ? parseHarvestProposal(body.proposal) : offlineHarvestProposal(session.scan)
+      if (!parsed.ok) return sendJson(res, 400, parsed)
+      const previousAssignments = mergeJunctionAssignments(workspaceStore.listProjects().flatMap((project) => junctionAssignmentsFor(project)))
+      const info = hubInfoOrNull()
+      const applied = applyHarvestProposal({
+        proposal: parsed.proposal,
+        vault: session.vault,
+        registry,
+        junctions,
+        confirmed: true,
+        previousAssignments,
+        convergeAgent: info
+          ? (agentId) => convergeToHub(agentId, info, { ...injectionOptions, registry })
+          : null,
+        rollbackAgent: info
+          ? (agentId) => rollbackConvergeToHub(agentId, injectionOptions)
+          : null,
+      })
+      if (!applied.ok) return bad(applied)
+      harvestSessions.delete(String(body.scanId))
+      const rollbackToken = `harvest-rollback-${randomUUID().slice(0, 8)}`
+      harvestRollbacks.set(rollbackToken, applied.rollback)
+      return sendJson(res, 200, {
+        ok: true,
+        summary: applied.summary,
+        proposal: summarizeProposal(parsed.proposal),
+        warnings: parsed.warnings,
+        rollbackToken,
+      })
+    }
+
+    if (rest === '/desktop/global/harvest/rollback') {
+      if (method !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const body = await json()
+      const token = String(body.rollbackToken ?? '').trim()
+      const undo = token ? harvestRollbacks.get(token) : null
+      if (!undo) return sendJson(res, 404, { ok: false, code: 'not_found', detail: '回滚令牌不存在或已过期' })
+      const out = undo()
+      harvestRollbacks.delete(token)
+      return sendJson(res, out.ok ? 200 : 500, { ok: out.ok, errors: out.errors ?? [], rolledBack: token })
+    }
+
+    if (rest === '/desktop/global/status') {
+      if (method !== 'GET') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const agentId = String(url.searchParams.get('agentId') ?? '').trim()
+      const all = junctions.status()
+      return sendJson(res, 200, {
+        ok: true,
+        junctions: agentId ? all.filter((item) => item.agentId === agentId) : all,
+        upstreams: mcpGateway.describe(),
+        mounts: agentId ? mountsOfAgent(agentId) : null,
+        configured: agentId ? listConfiguredServers(agentId, injectionOptions) : null,
+        secrets: registry.secretsMeta(),
+      })
+    }
+
+    return sendJson(res, 404, { ok: false, code: 'not_found' })
+  }
+
   const handleDesktop = async (req, res, url, rest) => {
+    if (rest.startsWith('/desktop/global/')) return handleGlobal(req, res, url, rest)
     const projectMatch = rest.match(/^\/desktop\/projects\/([^/]+)(\/roster)?$/)
     if (projectMatch) {
       const projectId = decodeURIComponent(projectMatch[1])
@@ -3533,6 +3919,10 @@ export function createDesktopApp(options = {}) {
     for (const disposeRoute of [...routeDisposers, ...toolDisposers]) {
       try { disposeRoute() } catch { /* 单个卸载失败不影响其它 */ }
     }
+    // Phase 4：网关持有上游子进程，必须整树回收，避免残留孤儿进程。
+    try { mcpGateway.close() } catch { /* ignore */ }
+    harvestSessions.clear()
+    harvestRollbacks.clear()
     try { runtime.close?.() } catch { /* ignore */ }
   }
 
@@ -3552,6 +3942,10 @@ export function createDesktopApp(options = {}) {
     triggerEngine,
     win32Bridge,
     mcpHub,
+    // Phase 4：全局唯一真源（Skill 分类库 / Junction / MCP 网关 / 一键聚合）。
+    globalRegistry: registry,
+    skillJunctions: junctions,
+    mcpGateway,
     scanDiscovery,
     runner,
     // 测试与深链客户端用：直接拿到路由表与成员工具调用入口，避免再起一层 HTTP。
@@ -3566,6 +3960,18 @@ export function createDesktopApp(options = {}) {
     updateRoster: updateDesktopRoster,
     removeProject: removeDesktopProject,
     setAutomationPaused,
+    // Phase 4：席位挂载写入 + 分类 Junction 同步（路由与测试共用同一入口）。
+    updateMounts: (projectId, mounts) => {
+      const out = workspaceStore.updateMounts(projectId, mounts)
+      if (!out.ok) return out
+      let synced = null
+      try { synced = junctions.reconcile(junctionAssignmentsFor(out.project)) } catch (error) {
+        return { ok: false, code: 'invalid', detail: String(error?.message || error), project: out.project }
+      }
+      return { ok: true, project: out.project, synced }
+    },
+    syncGlobalSkills: (assignments) => junctions.reconcile(assignments),
+    previewGlobalSkills: (assignments) => junctions.plan(assignments),
     dispose,
   }
 }
@@ -3588,6 +3994,7 @@ export async function createDesktopServer(options = {}) {
   const address = server.address()
   const port = typeof address === 'object' && address ? address.port : 0
   app.mcpHub.setBaseUrl(`http://127.0.0.1:${port}`)
+  app.mcpGateway.setHubUrl(`http://127.0.0.1:${port}${app.apiBase}/mcp`)
 
   let closed = false
   const close = async () => {

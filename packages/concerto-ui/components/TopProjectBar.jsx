@@ -13,6 +13,7 @@ export default function TopProjectBar({
   onCloseProject,
   automationPaused,
   onToggleAutomation,
+  onOpenCenter,
   theme,
   onToggleTheme,
 }) {
@@ -60,6 +61,15 @@ export default function TopProjectBar({
         </button>
       </nav>
       <div className="cc-topbar-actions">
+        <button
+          type="button"
+          className="cc-icon-btn"
+          data-concerto-action="open-global-center"
+          title="全局中心：Skill 分类库 / MCP 网关 / 一键聚合（Ctrl+K）"
+          onClick={onOpenCenter}
+        >
+          全局中心
+        </button>
         <button
           type="button"
           className="cc-switch"

@@ -108,3 +108,81 @@ export const submitLiteReply = (payload) => request('/desktop/lite/submit', {
   method: 'POST',
   body: JSON.stringify(payload),
 })
+
+/* ------------------------------------------------------------------ */
+/* Phase 4：全局中心（Skill 分类库 / MCP 网关 / 一键聚合）               */
+/* ------------------------------------------------------------------ */
+
+export function fetchGlobalSkills({ category = '', keyword = '' } = {}) {
+  const params = new URLSearchParams()
+  if (category) params.set('category', category)
+  if (keyword) params.set('keyword', keyword)
+  const qs = params.toString()
+  return request(`/desktop/global/skills${qs ? `?${qs}` : ''}`)
+}
+
+export const saveGlobalSkill = (payload) => request('/desktop/global/skills', {
+  method: 'POST',
+  body: JSON.stringify(payload),
+})
+
+export const deleteGlobalSkill = (id) => request('/desktop/global/skills', {
+  method: 'DELETE',
+  body: JSON.stringify({ id }),
+})
+
+export const syncGlobalSkills = (payload = {}) => request('/desktop/global/skills/sync', {
+  method: 'POST',
+  body: JSON.stringify(payload),
+})
+
+export const fetchGlobalMcp = () => request('/desktop/global/mcp')
+
+export const upsertGlobalMcp = (payload) => request('/desktop/global/mcp', {
+  method: 'POST',
+  body: JSON.stringify(payload),
+})
+
+export const deleteGlobalMcp = (id) => request('/desktop/global/mcp', {
+  method: 'DELETE',
+  body: JSON.stringify({ id }),
+})
+
+export const previewGlobalMcpConverge = (payload = {}) => request('/desktop/global/mcp/converge', {
+  method: 'POST',
+  body: JSON.stringify({ ...payload, preview: true }),
+})
+
+export const convergeGlobalMcp = (payload = {}) => request('/desktop/global/mcp/converge', {
+  method: 'POST',
+  body: JSON.stringify({ ...payload, preview: false }),
+})
+
+export const rollbackGlobalMcp = (payload = {}) => request('/desktop/global/mcp/rollback', {
+  method: 'POST',
+  body: JSON.stringify(payload),
+})
+
+export function fetchGlobalStatus(agentId = '') {
+  return request(`/desktop/global/status${agentId ? `?agentId=${encodeURIComponent(agentId)}` : ''}`)
+}
+
+export const saveProjectMounts = (projectId, mounts, options = {}) => request('/desktop/global/mounts', {
+  method: 'POST',
+  body: JSON.stringify({ projectId, mounts, ...options }),
+})
+
+export const harvestScan = (payload = {}) => request('/desktop/global/harvest/scan', {
+  method: 'POST',
+  body: JSON.stringify(payload),
+})
+
+export const harvestApply = (payload = {}) => request('/desktop/global/harvest/apply', {
+  method: 'POST',
+  body: JSON.stringify(payload),
+})
+
+export const harvestRollback = (rollbackToken) => request('/desktop/global/harvest/rollback', {
+  method: 'POST',
+  body: JSON.stringify({ rollbackToken }),
+})

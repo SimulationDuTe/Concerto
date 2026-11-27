@@ -6,6 +6,7 @@ import TopProjectBar from './components/TopProjectBar.jsx'
 import AgentBlobRail, { presenceLine } from './components/AgentBlobRail.jsx'
 import ProjectRoleStage from './components/ProjectRoleStage.jsx'
 import AgentWorkspaceView from './components/AgentWorkspaceView.jsx'
+import GlobalCenter from './components/GlobalCenter.jsx'
 import {
   createDesktopProject,
   dockDesktopAgent,
@@ -40,6 +41,8 @@ export default function App() {
   const [stage, setStage] = React.useState(null)
   const [busy, setBusy] = React.useState(false)
   const [stageError, setStageError] = React.useState('')
+  const [center, setCenter] = React.useState(null)
+  const [palette, setPalette] = React.useState(false)
   const [theme, setTheme] = React.useState(readTheme)
   const hostTheme = useHostTheme()
 
@@ -126,28 +129,54 @@ export default function App() {
 
   const selectTab = (nextTab) => {
     setTab(nextTab)
+    setCenter(null)
     setStage(null)
     setStageError('')
   }
 
-  // Phase 3：离开成员承载区（切回 Hub / 团队总览 / 打开编队面板）隐藏所有贴合窗口；
+  // Phase 3：离开成员承载区（切回 Hub / 团队总览 / 打开编队面板 / 打开全局中心）隐藏所有贴合窗口；
   // 在项目内切换不同成员时，仅保留当前成员可见并隐藏其它已贴合窗口。
   React.useEffect(() => {
     const currentView = tab === HUB ? 'hub' : (projectView[tab] || 'team')
-    if (tab === HUB || currentView === 'team' || Boolean(stage)) {
+    if (tab === HUB || currentView === 'team' || Boolean(stage) || Boolean(center)) {
       hideDockedDesktopAgents().catch(() => { /* 浏览器调试壳无原生桥 */ })
     } else {
       dockDesktopAgent({ action: 'hide_all', activeAgentId: currentView }).catch(() => { /* 浏览器调试壳无原生桥 */ })
     }
-  }, [tab, projectView, stage])
+  }, [tab, projectView, stage, center])
+
+  // Phase 4：全局命令面板（Ctrl+K）。团队视图里的 Ctrl+K 归 TeamHome 自己的面板，
+  // 这里只在 Hub / 成员承载区 / 全局中心打开时接管，避免两个面板同时弹出。
+  React.useEffect(() => {
+    const onKey = (event) => {
+      if (event.key === 'Escape') { setPalette(false); return }
+      const isK = String(event.key || '').toLowerCase() === 'k'
+      if (!isK || !(event.ctrlKey || event.metaKey) || event.altKey) return
+      if (stage) return
+      const teamVisible = Boolean(activeProject) && view === 'team' && !center
+      if (teamVisible) return
+      event.preventDefault()
+      setPalette((prev) => !prev)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [stage, activeProject, view, center])
+
+  const openCenter = (tab = 'skills') => {
+    setPalette(false)
+    setStage(null)
+    setStageError('')
+    setCenter({ tab })
+  }
 
   const openCreate = () => {
+    setCenter(null)
     setStage({ mode: 'create' })
     setStageError('')
   }
-
   const openEdit = () => {
     if (!activeProject) return
+    setCenter(null)
     setStage({ mode: 'edit', projectId: activeProject.projectId })
     setStageError('')
   }
@@ -157,7 +186,7 @@ export default function App() {
     setStageError('')
     try {
       if (stage?.mode === 'edit' && activeProject) {
-        const out = await updateDesktopRoster(activeProject.projectId, payload.roster)
+        const out = await updateDesktopRoster(activeProject.projectId, { ...payload.roster, mounts: payload.mounts })
         if (!out?.ok) throw new Error(out?.detail || '编队保存失败')
         setStage(null)
         flash(out.detail || '编队已保存')
@@ -236,6 +265,19 @@ export default function App() {
     ? members.find((member) => member.id === selectedAgentId) ?? null
     : null
 
+  // Phase 4 全局命令面板条目（含 /concerto-harvest 快捷指令）。
+  const paletteCommands = [
+    { id: 'global-skills', label: '全局中心 · Skill 分类库', run: () => openCenter('skills') },
+    { id: 'global-mcp', label: '全局中心 · MCP 网关（唯一真源 / 收敛 / 回滚）', run: () => openCenter('mcp') },
+    { id: 'global-harvest', label: '/concerto-harvest 一键聚合（扫描 → 归类 → 原子切换）', run: () => openCenter('harvest') },
+    { id: 'create-project', label: '新建项目', run: () => { setPalette(false); openCreate() } },
+    {
+      id: 'toggle-theme',
+      label: `切换到${theme === 'dark' ? '亮色' : '暗色'}主题`,
+      run: () => { setPalette(false); setTheme((prev) => (prev === 'dark' ? 'light' : 'dark')) },
+    },
+  ]
+
   return (
     <div className="concerto-surface cc-workbench" style={hostTheme.cssVars} data-concerto-theme={theme} data-concerto-workbench="ready">
       <TopProjectBar
@@ -246,6 +288,7 @@ export default function App() {
         onCloseProject={closeProject}
         automationPaused={boot?.automationPaused === true}
         onToggleAutomation={toggleAutomation}
+        onOpenCenter={() => openCenter('skills')}
         theme={theme}
         onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
       />
@@ -262,19 +305,29 @@ export default function App() {
             } else {
               setHubAgentId(agentId)
             }
+            setCenter(null)
             setStage(null)
           }}
           leases={boot?.leases ?? []}
           projects={projects}
         />
         <main className="cc-canvas">
-          {stage ? (
+          {center ? (
+            <GlobalCenter
+              boot={boot}
+              agents={agents}
+              initialTab={center.tab}
+              onClose={() => setCenter(null)}
+              onNotice={flash}
+            />
+          ) : stage ? (
             <div className="cc-canvas-scroll">
               <ProjectRoleStage
                 mode={stage.mode}
                 agents={agents}
+                categories={boot?.desktop?.global?.categories ?? []}
                 initial={stage.mode === 'edit' && activeProject
-                  ? { name: activeProject.name, cwd: activeProject.cwd, roster: activeProject.roster }
+                  ? { name: activeProject.name, cwd: activeProject.cwd, roster: activeProject.roster, mounts: activeProject.mounts }
                   : { name: '', cwd: '', roster: { commander: '', workers: [], reviewers: [] } }}
                 busy={busy}
                 error={stageError}
@@ -327,6 +380,53 @@ export default function App() {
           )}
         </main>
       </div>
+      {palette ? (
+        <div
+          role="presentation"
+          data-concerto-palette="global"
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'var(--cc-overlay-bg)',
+            display: 'grid',
+            placeItems: 'center',
+            zIndex: 60,
+          }}
+          onClick={() => setPalette(false)}
+        >
+          <div
+            role="dialog"
+            aria-label="全局命令面板"
+            style={{
+              minWidth: '24rem',
+              maxWidth: '34rem',
+              display: 'grid',
+              gap: 'var(--cc-space-2)',
+              padding: 'var(--cc-space-4)',
+              border: '1px solid var(--cc-border)',
+              borderRadius: 'var(--cc-radius-lg)',
+              background: 'var(--cc-panel-bg)',
+              boxShadow: 'var(--cc-shadow-pop)',
+            }}
+            onClick={(event) => event.stopPropagation()}
+          >
+            <strong style={{ fontSize: 'var(--cc-fs-title)' }}>全局命令面板</strong>
+            <span style={{ color: 'var(--cc-text-muted)', fontSize: 'var(--cc-fs-micro)' }}>Ctrl+K 开关 · Esc 关闭</span>
+            {paletteCommands.map((command) => (
+              <button
+                key={command.id}
+                type="button"
+                className="cc-ghost-btn"
+                data-concerto-command={command.id}
+                style={{ justifyContent: 'flex-start', textAlign: 'left' }}
+                onClick={command.run}
+              >
+                {command.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      ) : null}
       {notice ? (
         <div className="cc-notice" role="status" aria-live="polite">{notice}</div>
       ) : null}
