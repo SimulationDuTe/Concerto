@@ -116,12 +116,14 @@ const MIME_TYPES = Object.freeze({
  * @returns {Promise<{url:string, port:number, token:string, server:import('node:http').Server, runtime:object, store:object, workspaceStore:object, agentLease:object, close:Function}>}
  */
 export function createDesktopApp(options = {}) {
-  const stateDir = typeof options.stateDir === 'string' && options.stateDir.trim() ? options.stateDir.trim() : DEFAULT_STATE_DIR
+  const customStateDir = typeof options.stateDir === 'string' && options.stateDir.trim() ? options.stateDir.trim() : ''
+  const stateDir = customStateDir || DEFAULT_STATE_DIR
   const config = {
     apiBase: '/concerto',
     maxTeams: 64,
     statePath: join(stateDir, 'teams.json'),
-    runtimePath: DEFAULT_RUNTIME_PATH,
+    // 指定了隔离 stateDir（测试 / CONCERTO_STATE_DIR）时，runtime.sqlite 也必须落在其内，绝不泄露到真实 ~/.concerto。
+    runtimePath: customStateDir ? join(stateDir, 'runtime.sqlite') : DEFAULT_RUNTIME_PATH,
     defaultCwd: '',
     antigravityBin: '',
     claudeBin: '',

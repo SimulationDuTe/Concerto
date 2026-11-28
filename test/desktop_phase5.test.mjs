@@ -535,3 +535,25 @@ test('pack-desktop --check passes offline and writes nothing', () => {
   assert.equal(result.ok, true, JSON.stringify(result.problems))
   assert.equal(result.summary.asarUnpack.includes('packages/concerto-core/connector/mcp-stdio-proxy.mjs'), true)
 })
+
+test('createDesktopServer isolates runtime.sqlite inside custom stateDir when config.runtimePath is omitted', async () => {
+  const dir = tmpDir('concerto-phase5-statedir-')
+  const srv = await createDesktopServer({
+    stateDir: dir,
+    rendererDir: resolve('dist/renderer'),
+    logger: silentLogger,
+  })
+  try {
+    const created = srv.createProject({
+      name: 'Isolated Runtime',
+      cwd: dir,
+      roster: { commander: 'codex', workers: ['claude-desktop'], reviewers: [] },
+    })
+    assert.equal(created.ok, true, JSON.stringify(created))
+    assert.equal(existsSync(join(dir, 'runtime.sqlite')), true, 'runtime.sqlite 必须落在自定义 stateDir 内')
+    assert.equal(existsSync(join(dir, 'teams.json')), true)
+  } finally {
+    await srv.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

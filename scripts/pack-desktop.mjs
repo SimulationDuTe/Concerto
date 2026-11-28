@@ -149,6 +149,39 @@ export function validatePackConfig({ config, pkg, iconExists = null } = {}) {
   }
 }
 
+/**
+ * 确保 `dist/renderer` 是最新产物（打包前置步骤）。
+ *
+ * electron-builder 只做「收集 + 压缩」，不会自己跑渲染器构建；缺了这一步就会出现
+ * 「装好的 .exe 打开是旧界面 / 白屏」的经典事故。这里在调用 builder 之前同步跑一次
+ * `scripts/build-renderer.mjs`（与 `npm run build:renderer` 完全等价），失败即中止打包。
+ *
+ * 纯离线校验（`--check`）不经过此函数，因此 pack:check 契约与零写盘性质保持不变。
+ */
+function buildRenderer() {
+  const script = join(REPO_ROOT, 'scripts', 'build-renderer.mjs')
+  if (!existsSync(script)) {
+    process.stderr.write(`[pack] 找不到渲染器构建脚本：${script}\n`)
+    process.exitCode = 1
+    return false
+  }
+  process.stdout.write('[pack] 先构建渲染器 → dist/renderer\n')
+  const result = spawnSync(process.execPath, [script], { cwd: REPO_ROOT, stdio: 'inherit' })
+  if (result.status !== 0) {
+    process.stderr.write(`[pack] 渲染器构建失败（exit ${result.status ?? 'null'}），已中止打包。\n`)
+    process.exitCode = result.status || 1
+    return false
+  }
+  for (const required of ['index.html', 'app.js', 'theme.css']) {
+    if (!existsSync(join(REPO_ROOT, 'dist', 'renderer', required))) {
+      process.stderr.write(`[pack] dist/renderer/${required} 缺失，已中止打包。\n`)
+      process.exitCode = 1
+      return false
+    }
+  }
+  return true
+}
+
 function findBuilderBinary() {
   const bin = process.platform === 'win32' ? 'electron-builder.cmd' : 'electron-builder'
   const local = join(REPO_ROOT, 'node_modules', '.bin', bin)
@@ -181,6 +214,7 @@ function runBuilder(mode) {
     return
   }
   const args = mode === 'dir' ? ['--dir'] : ['--win', 'nsis', 'portable']
+  if (!buildRenderer()) return
   const result = spawnSync(found.command, [...found.prefix, ...args], {
     cwd: REPO_ROOT,
     stdio: 'inherit',

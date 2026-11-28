@@ -27,6 +27,7 @@
   },
   "devDependencies": {
     "electron": "^35.7.5",
+    "electron-builder": "^26.18.0",
     "esbuild": "^0.28.2"
   }
 }

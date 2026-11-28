@@ -13,6 +13,16 @@ import { pathsFromApp } from './paths.mjs'
 
 const APP_ID = 'com.concerto.desktop'
 
+/**
+ * 运行态目录（`teams.json`、自定义端 Manifest、Skill/MCP 索引都落在这里）。
+ * 默认 `~/.concerto`；`CONCERTO_STATE_DIR` 仅用于打包态实测 / 运维隔离，指向临时目录，
+ * 不是可远程利用的开关：它只能改「配置与运行态写在哪」，不改变任何鉴权或执行边界。
+ */
+function stateDirOverride() {
+  const raw = typeof process.env.CONCERTO_STATE_DIR === 'string' ? process.env.CONCERTO_STATE_DIR.trim() : ''
+  return raw || undefined
+}
+
 let mainWindow = null
 let desktopServer = null
 let boundsSyncTimer = null
@@ -88,6 +98,7 @@ app.whenReady().then(async () => {
   // 否则外部桌面端用系统 node 启动代理时会报 ENOENT（Electron 打包最常见的坑）。
   const paths = pathsFromApp(app)
   desktopServer = await createDesktopServer({
+    stateDir: stateDirOverride(),
     rendererDir: paths.rendererDir,
     mcp: { proxyPath: paths.proxyPath },
     // Phase 2：真实桌面壳开启本机只读扫描与常驻 MCP Hub；测试/冒烟必须显式传隔离目录。

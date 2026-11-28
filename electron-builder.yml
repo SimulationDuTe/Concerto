@@ -26,6 +26,11 @@ asarUnpack:
   - packages/concerto-core/connector/mcp-stdio-proxy.mjs
 win:
   icon: build/icon.png
+  # 只关掉「代码签名」，不关 signAndEditExecutable：
+  # 图标 / 版本信息由 electron-builder 26 的纯 JS resedit 写入（无需 winCodeSign 解包），
+  # 这样在非管理员、未开开发者模式的 Windows 上不会再触发
+  # "Cannot create symbolic link ... A required privilege is not held by the client"。
+  signExecutable: false
   target:
     - nsis
     - portable
