@@ -1,7 +1,7 @@
 {
   "version": 1,
   "created_at": "2026-11-19T02:59:40Z",
-  "updated_at": "2026-11-27T15:01:38Z",
+  "updated_at": "2026-11-28T07:24:29Z",
   "files": {
     ".agents/skills/concerto-engineering/SKILL.md": {
       "role": "index",
@@ -83,9 +83,9 @@
     },
     "aoci.code.txt": {
       "role": "index",
-      "sha256": "3986f5c7c79585754597e24e52efda79d1da9651db8fcca4039fb619f99b823f",
-      "size": 76031,
-      "normalized_sha256": "3986f5c7c79585754597e24e52efda79d1da9651db8fcca4039fb619f99b823f"
+      "sha256": "964e79d8b0b645f420d396bc37f027e0d7211820f9ddcc8b564c5b34d81f1684",
+      "size": 76052,
+      "normalized_sha256": "964e79d8b0b645f420d396bc37f027e0d7211820f9ddcc8b564c5b34d81f1684"
     },
     "aoci.meta.txt": {
       "role": "index",
@@ -101,15 +101,15 @@
     },
     "electron-builder.yml": {
       "role": "index",
-      "sha256": "66b43a6219fd1c656509c13f19fda3dcd3f10d3b5f906fb70db2eb46a555b91a",
-      "size": 805,
-      "normalized_sha256": "66b43a6219fd1c656509c13f19fda3dcd3f10d3b5f906fb70db2eb46a555b91a"
+      "sha256": "376b6a7d5b2a0f7ed96ef0aaae208422ede5938eaed5a2bd6652ef2e9dbc3864",
+      "size": 1171,
+      "normalized_sha256": "376b6a7d5b2a0f7ed96ef0aaae208422ede5938eaed5a2bd6652ef2e9dbc3864"
     },
     "electron/main.mjs": {
       "role": "index",
-      "sha256": "15be75036e01510a037505bbbb88c24fc23f4cb778d44e53b2a58fe4530d680e",
-      "size": 7788,
-      "normalized_sha256": "15be75036e01510a037505bbbb88c24fc23f4cb778d44e53b2a58fe4530d680e"
+      "sha256": "b84de6354f170daf7302cae4ebfdcfdf97dfd37c0242915fb62aa2374f6121a0",
+      "size": 8332,
+      "normalized_sha256": "b84de6354f170daf7302cae4ebfdcfdf97dfd37c0242915fb62aa2374f6121a0"
     },
     "electron/paths.mjs": {
       "role": "index",
@@ -125,15 +125,15 @@
     },
     "package-lock.json": {
       "role": "observe",
-      "sha256": "d46afbf3bcb4d354a4f46e9240d3c9745c61d4a77b5383ae4a363f8b586e445e",
-      "size": 49458,
-      "normalized_sha256": "d46afbf3bcb4d354a4f46e9240d3c9745c61d4a77b5383ae4a363f8b586e445e"
+      "sha256": "4a4307e63da25f96e8ac511adb5bbfbe2394b924e34db8261485a34159445133",
+      "size": 162772,
+      "normalized_sha256": "4a4307e63da25f96e8ac511adb5bbfbe2394b924e34db8261485a34159445133"
     },
     "package.json": {
       "role": "index",
-      "sha256": "f380d35e0cbcac8b7f079ba7c631ab2cb36207f8072d17ed6f8a9d16792f0897",
-      "size": 1104,
-      "normalized_sha256": "f380d35e0cbcac8b7f079ba7c631ab2cb36207f8072d17ed6f8a9d16792f0897"
+      "sha256": "efbd7014f33d23eb8f2b96d6aa4dca87a91828312ea3164bc12fc28953a756b7",
+      "size": 1140,
+      "normalized_sha256": "efbd7014f33d23eb8f2b96d6aa4dca87a91828312ea3164bc12fc28953a756b7"
     },
     "packages/concerto-core/connector/acp-adapter.mjs": {
       "role": "index",
@@ -221,9 +221,9 @@
     },
     "packages/concerto-core/desktop/desktop_server.mjs": {
       "role": "index",
-      "sha256": "f7d1db7df9b6e07fb5b4b10d7c8a8107c47604afade3c7284cbb78f1260e4669",
-      "size": 199734,
-      "normalized_sha256": "f7d1db7df9b6e07fb5b4b10d7c8a8107c47604afade3c7284cbb78f1260e4669"
+      "sha256": "10bae53b63c941038747bd080940e4ffecd14bd793eeff96c85d494c979246de",
+      "size": 199978,
+      "normalized_sha256": "10bae53b63c941038747bd080940e4ffecd14bd793eeff96c85d494c979246de"
     },
     "packages/concerto-core/desktop/diagnostics.mjs": {
       "role": "index",
@@ -1313,9 +1313,9 @@
     },
     "scripts/pack-desktop.mjs": {
       "role": "index",
-      "sha256": "3613fec5fd0d370a104cd63673d7f07d9b2e97baf73aa3ba9c398d7b81c30d98",
-      "size": 8723,
-      "normalized_sha256": "3613fec5fd0d370a104cd63673d7f07d9b2e97baf73aa3ba9c398d7b81c30d98"
+      "sha256": "c470edaec8e9bca84fe1c7b68b00a0feded332c394cdba790bbdab1345226a3e",
+      "size": 10205,
+      "normalized_sha256": "c470edaec8e9bca84fe1c7b68b00a0feded332c394cdba790bbdab1345226a3e"
     },
     "scripts/smoke.mjs": {
       "role": "index",
@@ -1427,9 +1427,9 @@
     },
     "test/desktop_phase5.test.mjs": {
       "role": "index",
-      "sha256": "d285eedbe126f0ad8a8b54471a8b0083d179cc241de7ce7e5b4a67116bcff486",
-      "size": 24457,
-      "normalized_sha256": "d285eedbe126f0ad8a8b54471a8b0083d179cc241de7ce7e5b4a67116bcff486"
+      "sha256": "63a0737222099a2c968a667aa5a537177e6a815d045b2413ba40bab9e1e20161",
+      "size": 25282,
+      "normalized_sha256": "63a0737222099a2c968a667aa5a537177e6a815d045b2413ba40bab9e1e20161"
     },
     "test/desktop_workbench.test.mjs": {
       "role": "index",
