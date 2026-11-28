@@ -18,7 +18,7 @@ const MCP_LABEL = {
   configured: '已收敛到 concerto',
   not_configured: '可安全接入（未注入）',
   invalid_config: '配置损坏',
-  unsupported: '无 MCP（轻量端）',
+  unsupported: '无本地 MCP 配置（走轻回流）',
 }
 
 function text(value) {

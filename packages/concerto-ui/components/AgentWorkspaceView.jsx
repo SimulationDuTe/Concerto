@@ -15,6 +15,7 @@ import {
   rollbackAgentMcp,
 } from '../desktop.js'
 import AgentGlyph from './AgentGlyph.jsx'
+import { capabilityBadge, categoryLabel } from '../../concerto-core/desktop/agent_catalog.mjs'
 
 const ACTIVE_STATES = new Set(['queued', 'running', 'waiting_input', 'waiting_approval', 'review', 'interrupting'])
 const LITE_ACTIONABLE_STATES = new Set(['pending', 'blocked', ...ACTIVE_STATES])
@@ -160,7 +161,8 @@ function AgentLocalPanel({ agent, hub, onNotice, onChanged }) {
 
       {lite ? (
         <p className="cc-empty-note" data-concerto-lite-note="true">
-          {agent?.name ?? '这款桌面端'}没有本地 MCP 通道；在项目视图可用底部「轻量回流条」把任务提示词带去对话端，再把结构化结果带回工作台。
+          {agent?.name ?? '这款桌面端'}没有本地 MCP 配置文件：项目内用底部「轻量回流条」把任务提示词带进对话端，再把结构化结果交卷带回来。
+          {agent?.capabilities?.codeWorkspace ? '它自带本地工作区与沙箱终端；席位勾选 Skill 分类后会以 Junction 写入其标准 Skill 目录。' : ''}
         </p>
       ) : (
         <>
@@ -442,8 +444,8 @@ export default function AgentWorkspaceView({
             <h2 className="cc-agentview-name">{agent?.name ?? agent?.id}</h2>
             <div className="cc-badge-row">
               <span className="cc-badge">{state || 'idle'}</span>
-              <span className="cc-badge" data-kind={agent?.capabilities?.mcp ? 'mcp' : (agent?.capabilities?.protocol ? 'protocol' : 'lite')}>
-                {agent?.capabilities?.mcp ? 'MCP 全自动' : (agent?.capabilities?.protocol ? '协议直连' : '轻量对话')}
+              <span className="cc-badge" data-kind={capabilityBadge(agent).key}>
+                {capabilityBadge(agent).label}
               </span>
               {mode === 'project' && roleKind ? <span className="cc-badge">{roleKind === 'commander' ? '指挥者' : (roleKind === 'reviewer' ? '审查者' : '工作者')}</span> : null}
               {lease ? <span className="cc-badge">占用：{lease.projectId}</span> : null}
@@ -496,9 +498,9 @@ export default function AgentWorkspaceView({
             ) : (
               <>
                 <div className="cc-kv">
-                  <dt>类别</dt><dd>{agent?.category === 'ide' ? 'IDE（有编码工作区）' : (agent?.category === 'chat_mcp' ? '对话式 + MCP' : '轻量对话')}</dd>
-                  <dt>接口</dt><dd>{agent?.capabilities?.mcp ? 'MCP' : (agent?.capabilities?.protocol ? '协议' : '仅对话')}</dd>
-                  <dt>连接器</dt><dd>{agent?.connectorId ? (agent.connectorReady ? `${agent.connectorId} 已接入` : `${agent.connectorId} 未就绪`) : (agent?.capabilities?.mcp ? '本地 MCP Hub' : '轻量对话（Phase 3 回流）')}</dd>
+                  <dt>类别</dt><dd>{categoryLabel(agent?.category)}</dd>
+                  <dt>接口</dt><dd>{agent?.capabilities?.mcp ? 'MCP' : (agent?.capabilities?.protocol ? '协议' : (agent?.capabilities?.codeWorkspace ? '本地工作区 + 轻回流' : '仅对话'))}</dd>
+                  <dt>连接器</dt><dd>{agent?.connectorId ? (agent.connectorReady ? `${agent.connectorId} 已接入` : `${agent.connectorId} 未就绪`) : (agent?.capabilities?.mcp ? '本地 MCP Hub' : '轻回流（提示词带入 + 结构化交卷）')}</dd>
                   <dt>触发顺序</dt><dd>{(agent?.triggerOrder ?? []).join(' → ') || '—'}</dd>
                 </div>
               </>

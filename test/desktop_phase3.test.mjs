@@ -590,6 +590,7 @@ test('desktop phase-3 routes enforce auth, automation pause, and write lite resu
   const dir = mkdtempSync(join(os.tmpdir(), 'concerto-phase3-'))
   const srv = await createDesktopServer({
     stateDir: dir,
+    homeDir: dir,
     statePath: join(dir, 'teams.json'),
     config: { runtimePath: join(dir, 'runtime.json') },
     rendererDir: resolve('dist/renderer'),
@@ -657,6 +658,13 @@ test('desktop phase-3 routes enforce auth, automation pause, and write lite resu
     assert.equal(submitted.viewObject.version, 1)
     assert.equal(submitted.resultId.startsWith('result-'), true)
 
+    // 轻回流门禁：有 MCP / 协议通道的端不许走轻回流交卷。
+    const gateRes = await post('/desktop/lite/submit', { projectId: created.project.projectId, agentId: 'antigravity', taskId, text: reply })
+    const gate = await gateRes.json()
+    assert.equal(gate.ok, false)
+    assert.equal(gate.code, 'invalid')
+    assert.match(gate.detail, /不是轻回流端/)
+
     const sessionRes = await fetch(`${srv.url}/concerto/session?sessionId=${encodeURIComponent(sessionId)}`, { headers })
     assert.equal(sessionRes.status, 200)
     const session = await sessionRes.json()
@@ -684,6 +692,7 @@ test('bootstrap exposes staleWarning for a running task without MCP heartbeat', 
   const dir = mkdtempSync(join(os.tmpdir(), 'concerto-phase3-stale-'))
   const srv = await createDesktopServer({
     stateDir: dir,
+    homeDir: dir,
     statePath: join(dir, 'teams.json'),
     config: { runtimePath: join(dir, 'runtime.json'), policyRequiresReview: false },
     rendererDir: resolve('dist/renderer'),
@@ -735,6 +744,7 @@ test('desktop_server resolves omitted taskId for lite prompt/submit and restores
 
   const srv = await createDesktopServer({
     stateDir: dir,
+    homeDir: dir,
     statePath: join(dir, 'teams.json'),
     config: { runtimePath: join(dir, 'runtime.json') },
     rendererDir: resolve('dist/renderer'),

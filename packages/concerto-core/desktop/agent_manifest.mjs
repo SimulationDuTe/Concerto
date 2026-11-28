@@ -16,7 +16,7 @@ import { join } from 'node:path'
 export const AGENT_MANIFEST_VERSION = 1
 export const AGENT_MANIFEST_DIR = 'agents'
 export const AGENT_TIERS = Object.freeze(['primary', 'candidate'])
-export const AGENT_CATEGORIES = Object.freeze(['ide', 'chat_mcp', 'chat_lite'])
+export const AGENT_CATEGORIES = Object.freeze(['ide', 'chat_mcp', 'work_lite', 'chat_lite'])
 export const TRIGGER_CHANNELS = Object.freeze(['protocol', 'cdp', 'uia'])
 export const SKILL_TARGET_KINDS = Object.freeze(['skills', 'rules'])
 export const RESERVED_AGENT_IDS = Object.freeze(['concerto', 'local', 'system'])

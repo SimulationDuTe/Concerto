@@ -7,6 +7,7 @@ import AgentBlobRail, { presenceLine } from './components/AgentBlobRail.jsx'
 import ProjectRoleStage from './components/ProjectRoleStage.jsx'
 import AgentWorkspaceView from './components/AgentWorkspaceView.jsx'
 import GlobalCenter from './components/GlobalCenter.jsx'
+import { capabilityBadge } from '../concerto-core/desktop/agent_catalog.mjs'
 import {
   createDesktopProject,
   dockDesktopAgent,
@@ -467,8 +468,8 @@ function HubLanding({ agents, projects, onCreate, onPickAgent }) {
               <span>{agent.name}</span>
             </span>
             <span className="cc-badge-row">
-              <span className="cc-badge" data-kind={agent.capabilities.mcp ? 'mcp' : (agent.capabilities.protocol ? 'protocol' : 'lite')}>
-                {agent.capabilities.mcp ? 'MCP 全自动' : (agent.capabilities.protocol ? '协议直连' : '轻量对话')}
+              <span className="cc-badge" data-kind={capabilityBadge(agent).key}>
+                {capabilityBadge(agent).label}
               </span>
               <span className="cc-badge" data-kind={agent.connectorReady ? 'protocol' : 'lite'}>
                 {agent.connectorReady ? '连接器已接入' : 'Phase 2 接入'}

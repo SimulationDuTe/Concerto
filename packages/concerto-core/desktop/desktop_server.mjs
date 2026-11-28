@@ -45,7 +45,7 @@ import {
   scopesOverlap,
 } from '../runtime/workspace_scope.mjs'
 import { expectedCapabilitiesForMember } from '../domain/team_profile.mjs'
-import { buildAgentCatalog } from './agent_catalog.mjs'
+import { buildAgentCatalog, isLiteReflowAgent } from './agent_catalog.mjs'
 import { loadCustomAgentManifests, mergeAgentCatalog, skillTargetsFromCatalog } from './agent_manifest.mjs'
 import { buildDesktopDiagnostics, renderDiagnosticsMarkdown } from './diagnostics.mjs'
 import { createAgentLeaseManager } from './agent_lease.mjs'
@@ -3374,8 +3374,8 @@ export function createDesktopApp(options = {}) {
     const agentId = String(body.agentId ?? '').trim()
     if (!agentId) return { ok: false, code: 'invalid', detail: 'agentId required' }
     const agent = findAgent(agentId)
-    if (agent && agent.category !== 'chat_lite') {
-      return { ok: false, code: 'invalid', detail: `${agent.name} 不是轻量对话端，请走 MCP / 协议通道` }
+    if (agent && !isLiteReflowAgent(agent)) {
+      return { ok: false, code: 'invalid', detail: `${agent.name} 不是轻回流端，请走 MCP / 协议通道` }
     }
     const project = resolveProjectOfAgent(body.projectId, agentId)
     const runId = String(body.runId ?? body.teamSessionId ?? project?.runId ?? '').trim()

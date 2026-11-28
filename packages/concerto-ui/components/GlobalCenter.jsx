@@ -269,7 +269,7 @@ export default function GlobalCenter({ agents = [], boot = null, initialTab = 's
     await run(loadMcp)
   }
 
-  const candidateAgents = agents.filter((agent) => agent.capabilities?.mcp || agent.category !== 'chat_lite')
+  const candidateAgents = agents.filter((agent) => agent.capabilities?.mcp === true || (agent.skillTargets ?? []).length > 0)
 
   return (
     <section className="cc-canvas-scroll" data-cc-global-center={tab} style={{ padding: 'var(--cc-space-5)', overflow: 'auto' }}>

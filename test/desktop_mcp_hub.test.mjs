@@ -254,7 +254,12 @@ test('injector: doubao is unsupported and writes nothing', () => {
   const result = injectMcpConfig('doubao', { url: 'http://127.0.0.1:1/concerto/mcp', token: 't' }, { homeDir: dir })
   assert.equal(result.ok, false)
   assert.equal(result.code, 'unsupported')
+  // 豆包工作端有 Skill 目录但没有任何可注入的本地明文 MCP 配置文件：预览与注入都必须零写盘。
+  const preview = previewMcpInjection('doubao', { url: 'http://127.0.0.1:1/concerto/mcp', token: 't' }, { homeDir: dir })
+  assert.equal(preview.ok, false)
+  assert.equal(preview.code, 'unsupported')
   assert.equal(existsSync(join(dir, '.doubao')), false)
+  assert.equal(existsSync(join(dir, 'AppData')), false, 'Skill 目录存在也不得成为注入副作用')
   rmSync(dir, { recursive: true, force: true })
 })
 
@@ -268,6 +273,7 @@ test('MCP hub: auth, initialize/tools/list, pull contract, steer piggyback, HTTP
   const proxyConfig = join(dir, 'cursor-mcp.json')
   const app = createDesktopApp({
     stateDir: dir,
+    homeDir: dir,
     authToken: token,
     config: { statePath: join(dir, 'teams.json'), runtimePath: join(dir, 'runtime.json') },
     discovery: {

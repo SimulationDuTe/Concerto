@@ -250,6 +250,7 @@ export const WORKBENCH_CSS = `
   .cc-badge[data-kind="mcp"] { color: var(--cc-accent-text); border-color: var(--cc-accent-border); background: var(--cc-accent-soft); }
   .cc-badge[data-kind="protocol"] { color: var(--cc-state-done); border-color: var(--cc-state-done); background: var(--cc-state-done-bg); }
   .cc-badge[data-kind="lite"] { color: var(--cc-state-attention); border-color: var(--cc-state-attention); background: var(--cc-state-attention-bg); }
+  .cc-badge[data-kind="work_lite"] { color: var(--cc-accent-text); border-color: var(--cc-accent-border); background: var(--cc-accent-soft); }
   .cc-badge-row { display: flex; flex-wrap: wrap; gap: var(--cc-space-1); }
 
   /* ---------- 选角舞台 ---------- */

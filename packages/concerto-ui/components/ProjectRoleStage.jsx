@@ -1,6 +1,7 @@
 import React from 'react'
 import AgentGlyph from './AgentGlyph.jsx'
 import { hasNativeBridge, pickDirectory } from '../desktop.js'
+import { capabilityBadge, isLiteReflowAgent } from '../../concerto-core/desktop/agent_catalog.mjs'
 
 const SLOT_DEFS = [
   { key: 'commander', title: '指挥者', hint: '负责拆解计划、分派任务、收口验收（单实例）' },
@@ -11,9 +12,7 @@ const SLOT_DEFS = [
 const DRAG_MIME = 'application/x-concerto-agent'
 
 function badgeOf(agent) {
-  if (agent.capabilities?.mcp) return { kind: 'mcp', label: 'MCP 全自动' }
-  if (agent.capabilities?.protocol) return { kind: 'protocol', label: '协议直连' }
-  return { kind: 'lite', label: '轻量对话' }
+  return capabilityBadge(agent)
 }
 
 function canSeat(agent, slotKey) {
@@ -140,7 +139,7 @@ export default function ProjectRoleStage({ mode, agents, categories = [], initia
   if (roster.workers.length === 0) missing.push('工作者')
   const liteWorkers = roster.workers
     .map((id) => agentById.get(id))
-    .filter((agent) => agent && agent.category === 'chat_lite')
+    .filter((agent) => agent && isLiteReflowAgent(agent))
 
   return (
     <section className="cc-stage" data-concerto-role-stage={mode} aria-label="拖拽选角舞台">
@@ -330,7 +329,7 @@ export default function ProjectRoleStage({ mode, agents, categories = [], initia
             >
               <span className="cc-pool-card-name">{agent.name}</span>
               <span className="cc-badge-row">
-                <span className="cc-badge" data-kind={badge.kind}>{badge.label}</span>
+                <span className="cc-badge" data-kind={badge.key}>{badge.label}</span>
                 <span className="cc-badge" data-kind={agent.installed ? 'protocol' : 'lite'}>
                   {agent.installed ? '本机已装' : (agent.installed === null || agent.installed === undefined ? '未扫描' : '未检测到')}
                 </span>
@@ -361,7 +360,7 @@ export default function ProjectRoleStage({ mode, agents, categories = [], initia
         {missing.length > 0 ? <span className="cc-inline-hint">还缺：{missing.join('、')}</span> : null}
         {liteWorkers.length > 0 ? (
           <span className="cc-inline-hint" data-concerto-lite-warning="true">
-            提示：{liteWorkers.map((a) => a.name).join('、')}为轻量对话端（无 MCP / 无编码工作区），适合调研、文案与讨论，不建议承担重编码改动。
+            提示：{liteWorkers.map((a) => a.name).join('、')}无本地 MCP 配置文件，靠「轻回流」交接任务与交卷{liteWorkers.some((a) => a.capabilities?.codeWorkspace) ? '（其中的本地工作端可用沙箱终端读改工作区）' : ''}，不建议承担需要 MCP 工具链的重编码改动。
           </span>
         ) : null}
         {localError || error ? <span className="cc-inline-error" role="alert">{localError || error}</span> : null}

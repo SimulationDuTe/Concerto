@@ -8,7 +8,9 @@ import {
   buildAgentCatalog,
   candidateAgents,
   capabilityBadge,
+  categoryLabel,
   getCatalogAgent,
+  isLiteReflowAgent,
   primaryAgents,
   PRIMARY_AGENT_IDS,
   CANDIDATE_AGENT_IDS,
@@ -17,7 +19,7 @@ import { createAgentLeaseManager } from '../packages/concerto-core/desktop/agent
 import { createWorkspaceStore, WORKSPACE_HUB_TAB } from '../packages/concerto-core/desktop/workspace_store.mjs'
 import { createDesktopServer } from '../packages/concerto-core/desktop/desktop_server.mjs'
 
-test('agent_catalog exposes 7 primary + 2 candidate desktop agents with honest doubao chat_lite capability', () => {
+test('agent_catalog exposes 7 primary + 2 candidate desktop agents with honest doubao work_lite capability', () => {
   const catalog = buildAgentCatalog()
   assert.equal(catalog.length, 9)
   assert.deepEqual(
@@ -28,18 +30,32 @@ test('agent_catalog exposes 7 primary + 2 candidate desktop agents with honest d
   assert.equal(primaryAgents(catalog).length, 7)
   assert.equal(candidateAgents(catalog).length, 2)
 
+  // 豆包工作端（Agent Mode）：本地工作区 + 标准 Skill 目录是真的，本地明文 MCP 配置不存在。
   const doubao = getCatalogAgent('doubao', catalog)
-  assert.equal(doubao.category, 'chat_lite')
-  assert.equal(doubao.capabilities.mcp, false)
-  assert.equal(doubao.capabilities.codeWorkspace, false)
+  assert.equal(doubao.category, 'work_lite')
+  assert.equal(doubao.capabilities.mcp, false, '没有可注入的本地明文 MCP 配置，不得虚标 mcp')
+  assert.equal(doubao.capabilities.protocol, false)
+  assert.equal(doubao.capabilities.codeWorkspace, true)
   assert.equal(doubao.capabilities.canLead, false)
-  assert.equal(capabilityBadge(doubao).key, 'lite')
-  assert.match(doubao.note, /非编码/)
+  assert.equal(doubao.capabilities.canWork, true)
+  assert.equal(doubao.capabilities.canReview, true)
+  assert.equal(capabilityBadge(doubao).key, 'work_lite')
+  assert.match(capabilityBadge(doubao).label, /工作端/)
+  assert.equal(categoryLabel('work_lite'), '本地工作端（无本地 MCP）')
+  assert.equal(doubao.installHints[0], '%LOCALAPPDATA%/Doubao/Application')
+  assert.ok(doubao.installHints.includes('%LOCALAPPDATA%/Programs/Doubao'), '保留旧版安装目录兜底')
+  assert.deepEqual(doubao.mcpConfigPaths, [])
+  assert.equal(doubao.skillTargets.length, 1)
+  assert.equal(doubao.skillTargets[0].kind, 'skills')
+  assert.match(doubao.skillTargets[0].dir, /workspace\/\.user_skills$/)
+  assert.deepEqual([...doubao.triggerOrder], ['uia'])
+  assert.equal(isLiteReflowAgent(doubao), true, '豆包仍走轻回流收卷')
 
   const cursor = getCatalogAgent('cursor', catalog)
   assert.equal(cursor.capabilities.mcp, true)
   assert.equal(cursor.capabilities.codeWorkspace, true)
   assert.equal(capabilityBadge(cursor).key, 'mcp')
+  assert.equal(isLiteReflowAgent(cursor), false)
 })
 
 test('agent_lease enforces single-instance cross-project locking with FIFO queue and auto-handoff', () => {
@@ -131,6 +147,7 @@ test('desktop_server enforces auth, manages cross-project single-instance leases
   const dir = mkdtempSync(join(os.tmpdir(), 'concerto-dsrv-'))
   const srv = await createDesktopServer({
     stateDir: dir,
+    homeDir: dir,
     rendererDir: resolve('dist/renderer'),
     logger: { info() {}, warn() {}, error() {} },
   })

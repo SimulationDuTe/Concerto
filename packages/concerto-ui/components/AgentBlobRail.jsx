@@ -16,15 +16,16 @@ function stateOfAgent(agent) {
 
 /**
  * Phase 2：把本机扫描与 MCP 心跳翻译成一句人话。
- * 顺序：MCP 活跃 > 运行中 > 已安装 > 未检测到；轻量对话端单独说明。
+ * 顺序：MCP 活跃 > 运行中 > 已安装 > 未检测到；无本地 MCP 的端按类别单独说明。
  */
 export function presenceLine(agent) {
   if (!agent) return '未知'
   if (agent.lastMcpSeenAt) return 'MCP 活跃'
   const lite = agent.capabilities?.mcp !== true
+  const liteLabel = agent.capabilities?.codeWorkspace ? '工作端（无 MCP）' : '仅对话'
   const mcp = agent.mcpStatus === 'configured' ? 'MCP 已接入' : (agent.mcpStatus === 'invalid_config' ? 'MCP 配置损坏' : '待接入 MCP')
-  if (agent.running) return lite ? '运行中 · 仅对话' : `运行中 · ${mcp}`
-  if (agent.installed) return lite ? '已安装 · 仅对话' : `已安装 · ${mcp}`
+  if (agent.running) return lite ? `运行中 · ${liteLabel}` : `运行中 · ${mcp}`
+  if (agent.installed) return lite ? `已安装 · ${liteLabel}` : `已安装 · ${mcp}`
   return agent.installed === null ? '未扫描' : '未检测到'
 }
 

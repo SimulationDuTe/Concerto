@@ -6,7 +6,7 @@
  */
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { join, resolve } from 'node:path'
 import test from 'node:test'
@@ -21,6 +21,8 @@ import {
 } from '../packages/concerto-core/desktop/agent_manifest.mjs'
 import { discoverDesktopAgents, invalidateDiscoveryCache } from '../packages/concerto-core/desktop/discovery.mjs'
 import { buildDesktopDiagnostics, renderDiagnosticsMarkdown } from '../packages/concerto-core/desktop/diagnostics.mjs'
+import { createGlobalRegistry } from '../packages/concerto-core/desktop/global_registry.mjs'
+import { createSkillJunctions } from '../packages/concerto-core/desktop/skill_junction.mjs'
 import { loadPackInputs, parseBuilderYaml, validatePackConfig } from '../scripts/pack-desktop.mjs'
 import { resolveDesktopPaths } from '../electron/paths.mjs'
 
@@ -107,7 +109,10 @@ test('huawei-madao and kiro are fully declared, dispatchable candidates with mcp
   const targets = skillTargetsFromCatalog(catalog)
   assert.ok(targets['huawei-madao'].length >= 1)
   assert.ok(targets.kiro.length >= 2)
-  assert.deepEqual(targets.doubao, [])
+  // 豆包工作端：标准 Skill 目录挂载目标（内置只读 `.skills` 不投放）。
+  assert.equal(targets.doubao.length, 1)
+  assert.equal(targets.doubao[0].kind, 'skills')
+  assert.match(targets.doubao[0].dir, /workspace\/\.user_skills$/)
 })
 
 /* ------------------------------------------------------------------ */
@@ -245,8 +250,11 @@ test('diagnostics composer reports install/process/mcp/skill/trigger readiness p
 
     const doubao = report.agents.find((agent) => agent.id === 'doubao')
     assert.equal(doubao.mcp.status, 'unsupported')
+    assert.equal(doubao.mcp.required, false, '豆包没有可注入的本地明文 MCP 配置')
+    assert.equal(doubao.category, 'work_lite')
     assert.equal(doubao.trigger.available.includes('uia'), true)
-    assert.equal(doubao.readiness.hints.some((line) => line.includes('Skill 分类映射')), false, '无 Skill 目标的豆包不应出现 Skill 映射提示')
+    assert.equal(doubao.skill.targets.length, 1, '豆包工作端应曝光 Skill 投放目标')
+    assert.equal(doubao.readiness.hints.some((line) => line.includes('Skill 分类映射')), true, '有 Skill 目标但未映射时应提示补齐')
 
     assert.equal(report.summary.total, 9)
     assert.equal(report.summary.running, 1)
@@ -375,6 +383,7 @@ test('a manifest端 declared dispatchable:false stays visible but cannot take a 
     writeManifest(stateDir, 'viewer-only.json', { ...ACME_MANIFEST, id: 'viewer-only', name: 'Viewer Only', dispatchable: false })
     const srv = await createDesktopServer({
       stateDir,
+      homeDir: join(dir, 'home'),
       statePath: join(dir, 'teams.json'),
       config: { runtimePath: join(dir, 'runtime.json') },
       rendererDir: resolve('dist/renderer'),
@@ -540,6 +549,7 @@ test('createDesktopServer isolates runtime.sqlite inside custom stateDir when co
   const dir = tmpDir('concerto-phase5-statedir-')
   const srv = await createDesktopServer({
     stateDir: dir,
+    homeDir: dir,
     rendererDir: resolve('dist/renderer'),
     logger: silentLogger,
   })
@@ -554,6 +564,130 @@ test('createDesktopServer isolates runtime.sqlite inside custom stateDir when co
     assert.equal(existsSync(join(dir, 'teams.json')), true)
   } finally {
     await srv.close()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+/* ------------------------------------------------------------------ */
+/* 5. 豆包工作端（Agent Mode）接入 + 无目标端守卫                          */
+/* ------------------------------------------------------------------ */
+
+test('doubao work_lite mounts junctions into the Agent Mode .user_skills dir and keeps the builtin .skills library untouched', () => {
+  const dir = tmpDir('concerto-doubao-junction-')
+  try {
+    const registry = createGlobalRegistry({ stateDir: join(dir, 'state') })
+    assert.equal(registry.createSkill({
+      id: 'alpha', name: 'alpha', category: 'frontend-aesthetics', summary: 'alpha 摘要', content: '# alpha\n',
+    }).ok, true)
+    const junctions = createSkillJunctions({
+      registry,
+      homeDir: dir,
+      platform: process.platform,
+      targets: skillTargetsFromCatalog(buildAgentCatalog()),
+    })
+
+    const agentModeRoot = join(dir, 'AppData', 'Local', 'Doubao', 'User Data', 'Default', '.doubao', 'agent_mode', 'workspace')
+    const userSkills = join(agentModeRoot, '.user_skills')
+    assert.deepEqual(junctions.targetsOf('doubao').map((target) => target.dir), [userSkills], '必须展开 ~ 到注入的 homeDir')
+
+    // 用户自己在同一目录里建的真实 Skill：绝不能被当成悬空链接删掉。
+    mkdirSync(join(userSkills, 'my-own-skill'), { recursive: true })
+    writeFileSync(join(userSkills, 'my-own-skill', 'SKILL.md'), '# 用户自己的\n', 'utf8')
+
+    const out = junctions.reconcile([{ agentId: 'doubao', categories: ['frontend-aesthetics'] }])
+    assert.equal(out.ok, true, JSON.stringify(out))
+    assert.equal(out.totals.create, 1, JSON.stringify(out.totals))
+    assert.equal(lstatSync(join(userSkills, 'alpha')).isSymbolicLink(), true)
+    assert.equal(existsSync(join(userSkills, 'alpha', 'SKILL.md')), true, 'Junction 下必须直接可读 SKILL.md')
+    assert.equal(existsSync(join(userSkills, 'my-own-skill', 'SKILL.md')), true, '非托管 Skill 必须原样保留')
+    assert.equal(existsSync(join(userSkills, '.concerto-managed.json')), true)
+    assert.equal(existsSync(join(agentModeRoot, '.skills')), false, '内置只读技能库不得被创建或投放')
+
+    // 幂等：同一份分配再跑一次不新增。
+    assert.equal(junctions.reconcile([{ agentId: 'doubao', categories: ['frontend-aesthetics'] }]).totals.create, 0)
+    // 取消分类：只删受管链接。
+    junctions.reconcile([{ agentId: 'doubao', categories: [] }])
+    assert.equal(existsSync(join(userSkills, 'alpha')), false)
+    assert.equal(existsSync(join(userSkills, 'my-own-skill', 'SKILL.md')), true)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('discovery locates doubao through %LOCALAPPDATA%/Doubao/Application without touching its data dirs', () => {
+  const dir = tmpDir('concerto-doubao-discovery-')
+  try {
+    const installDir = join(dir, 'AppData', 'Local', 'Doubao', 'Application')
+    mkdirSync(installDir, { recursive: true })
+    invalidateDiscoveryCache()
+    const out = discoverDesktopAgents({
+      homeDir: dir,
+      env: { LOCALAPPDATA: join(dir, 'AppData', 'Local') },
+      platform: 'win32',
+      execCommand: () => ({ ok: false, stdout: '', stderr: 'not found' }),
+      fileExists: (path) => existsSync(path),
+      readText: (path) => readFileSync(path, 'utf8'),
+      forceRefresh: true,
+    })
+    const doubao = out.agents.find((agent) => agent.id === 'doubao')
+    assert.equal(doubao.installed, true, '真实安装目录必须被命中')
+    assert.equal(resolve(doubao.executablePath), resolve(installDir), '安装提示里的 %LOCALAPPDATA% 必须展开后再命中')
+    assert.equal(doubao.mcpStatus, 'unsupported')
+    assert.equal(existsSync(join(dir, 'AppData', 'Local', 'Doubao', 'User Data')), false, '只读探测不得创建任何豆包目录')
+  } finally {
+    invalidateDiscoveryCache()
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('agents without skill targets keep zero mapping hints and receive no junction writes', () => {
+  const dir = tmpDir('concerto-no-target-guard-')
+  try {
+    // 显式 fixture：既没有 skillTargets，也没有本地明文 MCP —— 通用守卫不依赖内置目录里的任何一端。
+    const fixture = {
+      id: 'acme-chat',
+      name: 'Acme Chat',
+      shortBadge: 'AC',
+      tier: 'candidate',
+      category: 'chat_lite',
+      capabilities: { mcp: false, protocol: false, codeWorkspace: false, canLead: false, canWork: true, canReview: false },
+      triggerOrder: ['uia'],
+      processNames: ['acme-chat'],
+      installHints: [],
+      mcpConfigPaths: [],
+      skillTargets: [],
+      connectorId: null,
+      dispatchable: true,
+      source: 'manifest',
+      note: '无 MCP / 无 Skill 目标的端',
+    }
+    const report = buildDesktopDiagnostics({
+      discovery: { agents: [{ id: 'acme-chat', installed: true, running: true, pids: [1] }], platform: 'win32' },
+      catalog: [fixture],
+      junctionStatus: [],
+      bridgeCapabilities: { supported: true, platform: 'win32' },
+      now: '2026-01-01T00:00:00.000Z',
+    })
+    const agent = report.agents[0]
+    assert.equal(agent.mcp.status, 'unsupported')
+    assert.deepEqual(agent.skill.targets, [])
+    assert.equal(agent.readiness.hints.some((line) => line.includes('Skill 分类映射')), false, '无 Skill 目标的端不应出现 Skill 映射提示')
+    assert.match(renderDiagnosticsMarkdown(report), /无目标/)
+
+    const registry = createGlobalRegistry({ stateDir: join(dir, 'state') })
+    const junctions = createSkillJunctions({
+      registry,
+      homeDir: dir,
+      platform: process.platform,
+      targets: skillTargetsFromCatalog([fixture]),
+    })
+    assert.deepEqual(junctions.targetsOf('acme-chat'), [])
+    const out = junctions.reconcile([{ agentId: 'acme-chat', categories: ['frontend-aesthetics'] }])
+    assert.equal(out.ok, true)
+    assert.deepEqual(out.preview.items, [], '没有投放目标时不产生任何落盘计划')
+    assert.deepEqual(out.applied, [], '没有投放目标时不做任何落盘')
+    assert.equal(existsSync(join(dir, 'acme-chat')), false, '零写盘')
+  } finally {
     rmSync(dir, { recursive: true, force: true })
   }
 })

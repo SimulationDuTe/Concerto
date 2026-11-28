@@ -3,7 +3,8 @@
  *
  * 只描述「这台机器上有哪些可以承载 Concerto 席位的桌面端」以及它们的能力边界：
  * - tier: primary（7 款主力）/ candidate（2 款候选）
- * - category: ide（编码工作区）/ chat_mcp（对话式 + MCP）/ chat_lite（轻量对话，无 MCP）
+ * - category: ide（编码工作区）/ chat_mcp（对话式 + MCP）/ work_lite（本地工作端，无本地 MCP 配置）
+ *   / chat_lite（轻量对话，既无 MCP 也无工作区）
  * - capabilities: mcp / protocol / codeWorkspace / canLead / canWork / canReview
  * - triggerOrder: 接入顺序（协议优先，其次 CDP，最后 UIA）
  * - dispatchable: 是否允许在项目里正式入座并派发（候选端 Phase 5 起为 true，仍保留 tier 徽章）
@@ -109,14 +110,20 @@ const CATALOG = Object.freeze([
     name: '豆包',
     shortBadge: 'DB',
     tier: PRIMARY,
-    category: 'chat_lite',
-    capabilities: { mcp: false, protocol: false, codeWorkspace: false, canLead: false, canWork: true, canReview: false },
+    category: 'work_lite',
+    capabilities: { mcp: false, protocol: false, codeWorkspace: true, canLead: false, canWork: true, canReview: true },
     triggerOrder: ['uia'],
     processNames: ['Doubao.exe', 'doubao'],
-    installHints: ['%LOCALAPPDATA%/Programs/Doubao', '~/AppData/Local/Programs/Doubao'],
+    installHints: [
+      '%LOCALAPPDATA%/Doubao/Application',
+      '%LOCALAPPDATA%/Programs/Doubao',
+      '~/AppData/Local/Doubao/Application',
+    ],
     mcpConfigPaths: [],
-    skillTargets: [],
-    note: '轻量对话端：没有 MCP 与编码工作区，适合非编码生成/调研，靠轻回流结构化收卷。',
+    skillTargets: [
+      { kind: 'skills', dir: '~/AppData/Local/Doubao/User Data/Default/.doubao/agent_mode/workspace/.user_skills' },
+    ],
+    note: '本地工作端（Agent Mode）：自带沙箱终端与 `<skill-id>/SKILL.md` 用户 Skill 目录，可担工作者/审查者；MCP 连接器只能在应用内自建（定义在账号侧），无本地明文配置可注入，故走轻回流收卷。',
   }),
   entry({
     id: 'claude-desktop',
@@ -219,11 +226,31 @@ export function candidateAgents(catalog = CATALOG) {
   return catalog.filter((item) => item.tier === CANDIDATE)
 }
 
-/** 能力徽章文案：UI 用它渲染「MCP全自动 / 协议直连 / 轻量对话」。 */
+/** 类别文案（目录与 UI 共用的唯一真源）。 */
+export const AGENT_CATEGORY_LABELS = Object.freeze({
+  ide: 'IDE（有编码工作区）',
+  chat_mcp: '对话式 + MCP',
+  work_lite: '本地工作端（无本地 MCP）',
+  chat_lite: '轻量对话',
+})
+
+export function categoryLabel(category) {
+  const key = typeof category === 'string' ? category.trim() : ''
+  return AGENT_CATEGORY_LABELS[key] ?? (key || '未知类别')
+}
+
+/** 轻回流端：没有本地 MCP 通道，只能靠结构化提示词 + 交卷收束（work_lite 仍有本地工作区）。 */
+export function isLiteReflowAgent(agent) {
+  if (!agent || agent.capabilities?.mcp === true || agent.capabilities?.protocol === true) return false
+  return agent.category === 'chat_lite' || agent.category === 'work_lite'
+}
+
+/** 能力徽章文案：UI 用它渲染「MCP全自动 / 协议直连 / 工作端 · 轻回流 / 轻量对话」。 */
 export function capabilityBadge(agent) {
   if (!agent) return { key: 'unknown', label: '未知能力' }
   if (agent.capabilities?.mcp) return { key: 'mcp', label: 'MCP 全自动' }
   if (agent.capabilities?.protocol) return { key: 'protocol', label: '协议直连' }
+  if (agent.category === 'work_lite') return { key: 'work_lite', label: '工作端 · 轻回流' }
   return { key: 'lite', label: '轻量对话' }
 }
 

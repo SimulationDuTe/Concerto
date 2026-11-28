@@ -42,8 +42,11 @@ export const DEFAULT_SKILL_TARGETS = Object.freeze({
   'claude-desktop': [{ kind: 'skills', dir: '~/.claude/skills' }],
   'huawei-madao': [{ kind: 'skills', dir: '~/.madao/skills' }],
   kiro: [{ kind: 'skills', dir: '~/.kiro/skills' }],
-  // 豆包没有本地 MCP / 编码工作区，也不消费标准 skills 目录。
-  doubao: [],
+  // 豆包工作端（Agent Mode）只消费 `workspace/.user_skills/<skill-id>/SKILL.md`；
+  // 内置只读技能库 `.skills`（47+ 个随包下发）不投放，避免与商店托管内容互相覆盖。
+  doubao: [
+    { kind: 'skills', dir: '~/AppData/Local/Doubao/User Data/Default/.doubao/agent_mode/workspace/.user_skills' },
+  ],
 })
 
 const stripLongPrefix = (value) => String(value ?? '').replace(/^\\\\\?\\/, '')
