@@ -139,7 +139,11 @@ export default function ProjectRoleStage({ mode, agents, categories = [], initia
   if (roster.workers.length === 0) missing.push('工作者')
   const liteWorkers = roster.workers
     .map((id) => agentById.get(id))
-    .filter((agent) => agent && isLiteReflowAgent(agent))
+    .filter((agent) => agent && isLiteReflowAgent(agent) && !(agent.mcpConfigMode === 'app_managed' && agent.lastMcpSeenAt))
+  // 应用内配置型但还没配：轻回流只是兜底，真正的解法是去应用里填一次连接器。
+  const pendingAppWorkers = roster.workers
+    .map((id) => agentById.get(id))
+    .filter((agent) => agent && agent.mcpConfigMode === 'app_managed' && !agent.lastMcpSeenAt)
 
   return (
     <section className="cc-stage" data-concerto-role-stage={mode} aria-label="拖拽选角舞台">
@@ -358,6 +362,11 @@ export default function ProjectRoleStage({ mode, agents, categories = [], initia
         </button>
         <button type="button" className="cc-ghost-btn" onClick={onCancel}>取消</button>
         {missing.length > 0 ? <span className="cc-inline-hint">还缺：{missing.join('、')}</span> : null}
+        {pendingAppWorkers.length > 0 ? (
+          <span className="cc-inline-hint" data-concerto-app-mcp-warning="true">
+            提示：{pendingAppWorkers.map((a) => a.name).join('、')}支持本地 stdio MCP，连接器在应用内填一次即可（Agent 面板可一键复制参数）；连上后自动走 MCP 工具链。
+          </span>
+        ) : null}
         {liteWorkers.length > 0 ? (
           <span className="cc-inline-hint" data-concerto-lite-warning="true">
             提示：{liteWorkers.map((a) => a.name).join('、')}无本地 MCP 配置文件，靠「轻回流」交接任务与交卷{liteWorkers.some((a) => a.capabilities?.codeWorkspace) ? '（其中的本地工作端可用沙箱终端读改工作区）' : ''}，不建议承担需要 MCP 工具链的重编码改动。

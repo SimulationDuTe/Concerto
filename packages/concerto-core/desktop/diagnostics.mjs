@@ -18,6 +18,7 @@ const MCP_LABEL = {
   configured: '已收敛到 concerto',
   not_configured: '可安全接入（未注入）',
   invalid_config: '配置损坏',
+  app_managed: '应用内配置（一次填入，重启自动连线）',
   unsupported: '无本地 MCP 配置（走轻回流）',
 }
 
@@ -59,7 +60,10 @@ function triggerChannels(agent, bridgeCapabilities, platform) {
   }
 }
 
-function readinessOf({ installed, running, mcpStatus, mcpRequired, skillMapped, hasSkillTargets = true, inferredFromProcess = false }) {
+function readinessOf({
+  installed, running, mcpStatus, mcpRequired, skillMapped, hasSkillTargets = true, inferredFromProcess = false,
+  appManaged = false, mcpConnected = false,
+}) {
   const blockers = []
   const hints = []
   if (!installed) blockers.push('未检测到安装')
@@ -67,6 +71,10 @@ function readinessOf({ installed, running, mcpStatus, mcpRequired, skillMapped, 
   if (installed && !running) hints.push('进程未运行（派发前需启动）')
   if (mcpRequired && mcpStatus === 'invalid_config') blockers.push('MCP 配置损坏，需先修复')
   if (mcpRequired && mcpStatus === 'not_configured') hints.push('MCP 尚未注入 concerto 入口')
+  // 应用内配置型：不是 blocker；没心跳时给一次性的「去应用里配一次」指引。
+  if (appManaged && !mcpConnected) {
+    hints.push('在豆包应用内「新增自定义连接器」填入 Concerto 提供的 stdio 命令（一次配置，重启不失效）')
+  }
   if (hasSkillTargets && !skillMapped) hints.push('尚未建立 Skill 分类映射')
 
   let level = 'ready'
@@ -94,6 +102,7 @@ export function buildDesktopDiagnostics({
   bridgeProbe = null,
   userIdleMs = null,
   global = null,
+  mcpSeen = {},
   now = new Date().toISOString(),
 } = {}) {
   const scannedAgents = Array.isArray(discovery.agents) ? discovery.agents : []
@@ -116,6 +125,9 @@ export function buildDesktopDiagnostics({
     const capabilities = agent.capabilities ?? scan.capabilities ?? {}
     const mcpRequired = capabilities.mcp === true
     const mcpStatus = scan.mcpStatus ?? (mcpRequired ? 'not_configured' : 'unsupported')
+    const appManaged = mcpStatus === 'app_managed' || agent.mcpConfigMode === 'app_managed'
+    const lastSeenAt = (mcpSeen && mcpSeen[id]) || scan.lastMcpSeenAt || null
+    const mcpConnected = Boolean(lastSeenAt)
     const skill = junctionMap.get(id) ?? null
     const skillTargets = skill ? skill.targets : (agent.skillTargets ?? []).map((target) => ({ ...target }))
     const trigger = triggerChannels({ ...agent, capabilities }, bridgeCapabilities, discovery.platform ?? process.platform)
@@ -127,6 +139,8 @@ export function buildDesktopDiagnostics({
       skillMapped: Boolean(skill && skill.mapped > 0),
       hasSkillTargets: skillTargets.length > 0,
       inferredFromProcess,
+      appManaged,
+      mcpConnected,
     })
     return {
       id,
@@ -146,6 +160,9 @@ export function buildDesktopDiagnostics({
         label: MCP_LABEL[mcpStatus] ?? mcpStatus,
         configPath: scan.mcpConfigPath || (Array.isArray(agent.mcpConfigPaths) ? agent.mcpConfigPaths[0] ?? '' : ''),
         converged: mcpStatus === 'configured',
+        appManaged,
+        connected: mcpConnected,
+        lastSeenAt,
       },
       skill: {
         targets: skill ? skill.targets : (agent.skillTargets ?? []).map((target) => ({ ...target })),

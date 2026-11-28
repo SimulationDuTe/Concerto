@@ -59,6 +59,8 @@ export function createDesktopMcpHub({
 } = {}) {
   const statuses = new Map()
   let baseUrl = ''
+  // 运行时端点快照：createDesktopServer 收到真实端口后写入；纯 createDesktopApp() 场景保持 null。
+  const endpoints = { hubFile: null, stableProxyPath: null }
 
   const catalogOf = (agentId) => {
     const list = Array.isArray(catalog) ? catalog : []
@@ -362,6 +364,8 @@ export function createDesktopMcpHub({
       const ctx = resolveContext(agentId)
       const roleKind = ctx.ok ? ctx.roleKind : 'worker'
       const tools = await toolDescriptors(roleKind, agentId)
+      // 列工具同样证明这条 MCP 链路活着：让它点亮心跳，UI 的「MCP 活跃」不必等第一次取任务。
+      if (agentId) remember(agentId, 'tools/list', ctx.ok ? ctx.projectId : null)
       return { status: 200, body: { jsonrpc: '2.0', id, result: { tools } } }
     }
 
@@ -445,7 +449,15 @@ export function createDesktopMcpHub({
         url: baseUrl ? `${baseUrl.replace(/\/+$/, '')}${apiBase}/mcp` : null,
         token: authToken,
         proxyPath,
+        hubFile: endpoints.hubFile,
+        stableProxyPath: endpoints.stableProxyPath,
       }
+    },
+    /** 无状态端点文件（hub.json）与固定路径代理脚本由 server 层在 listen 成功后回填。 */
+    setEndpoints(next = {}) {
+      endpoints.hubFile = typeof next.hubFile === 'string' && next.hubFile ? next.hubFile : null
+      endpoints.stableProxyPath = typeof next.stableProxyPath === 'string' && next.stableProxyPath ? next.stableProxyPath : null
+      return { ...endpoints }
     },
     snapshot() { return [...statuses.values()].map((item) => jsonish(item)) },
     connectedAgents() {

@@ -51,6 +51,12 @@ export const rollbackAgentMcp = (agentId) => request('/desktop/mcp/rollback', {
   body: JSON.stringify({ agentId }),
 })
 
+/** 应用内配置型端（豆包）的 stdio 连接器参数：一律由服务端按真实 stateDir 生成，前端不拼路径。 */
+export const fetchManualMcpConfig = (agentId) => request('/desktop/mcp/manual-config', {
+  method: 'POST',
+  body: JSON.stringify({ agentId }),
+})
+
 /** 原生目录选择（Electron preload 提供）；浏览器调试时回退为手填路径。 */
 export async function pickDirectory() {
   try {

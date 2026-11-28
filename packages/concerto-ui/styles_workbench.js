@@ -539,4 +539,48 @@ export const WORKBENCH_CSS = `
     font-size: var(--cc-fs-micro);
     white-space: pre-wrap;
   }
+
+  /* ---------- 应用内 MCP 连接器卡片（豆包等 app_managed 端） ---------- */
+  .cc-app-mcp {
+    display: flex;
+    flex-direction: column;
+    gap: var(--cc-space-2);
+    padding: var(--cc-space-3);
+    border: 1px dashed var(--cc-accent-border);
+    border-radius: var(--cc-radius-card);
+    background: var(--cc-accent-soft);
+  }
+  .cc-app-mcp-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--cc-space-2); }
+  .cc-app-mcp-title { color: var(--cc-text-primary); font-size: var(--cc-fs-caption); font-weight: 600; flex: 1 1 auto; min-width: 0; }
+  .cc-app-mcp-note { margin: 0; color: var(--cc-text-secondary); font-size: var(--cc-fs-caption); }
+  .cc-app-mcp-rows { display: flex; flex-direction: column; gap: var(--cc-space-1); }
+  .cc-app-mcp-row {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr) max-content;
+    align-items: center;
+    gap: var(--cc-space-2);
+    padding: var(--cc-space-1) var(--cc-space-2);
+    border-radius: var(--cc-radius-ctrl);
+    background: var(--cc-card-nested-bg);
+  }
+  .cc-app-mcp-row-json { align-items: start; }
+  .cc-app-mcp-key { color: var(--cc-text-tertiary); font-size: var(--cc-fs-micro); white-space: nowrap; }
+  .cc-app-mcp-val {
+    margin: 0;
+    color: var(--cc-text-secondary);
+    font-family: var(--cc-font-mono);
+    font-size: var(--cc-fs-micro);
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+  .cc-app-mcp-actions { display: flex; flex-wrap: wrap; gap: var(--cc-space-1); }
+  .cc-app-mcp-steps {
+    margin: 0;
+    padding-left: var(--cc-space-4);
+    color: var(--cc-text-secondary);
+    font-size: var(--cc-fs-caption);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+  }
 `

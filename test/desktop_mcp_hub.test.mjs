@@ -110,7 +110,7 @@ test('discovery: install/running/MCP status per agent with injected probes and z
 
   assert.equal(byId.doubao.running, true, 'process match is case-insensitive across .exe')
   assert.deepEqual(byId.doubao.pids, [777])
-  assert.equal(byId.doubao.mcpStatus, 'unsupported')
+  assert.equal(byId.doubao.mcpStatus, 'app_managed', '豆包是应用内配置型：无本地 mcp.json，但支持 stdio MCP')
 
   assert.equal(byId.kiro.installed, false)
   assert.equal(typeof byId.kiro.error, 'string', 'single-agent probe crash is contained')
@@ -249,15 +249,21 @@ test('injector: TOML manages only [mcp_servers.concerto] and preserves comments 
   rmSync(dir, { recursive: true, force: true })
 })
 
-test('injector: doubao is unsupported and writes nothing', () => {
+test('injector: doubao is app_managed and writes nothing', () => {
   const dir = tmpRoot('inject-doubao')
-  const result = injectMcpConfig('doubao', { url: 'http://127.0.0.1:1/concerto/mcp', token: 't' }, { homeDir: dir })
+  const hub = { url: 'http://127.0.0.1:1/concerto/mcp', token: 't' }
+  const result = injectMcpConfig('doubao', hub, { homeDir: dir })
   assert.equal(result.ok, false)
-  assert.equal(result.code, 'unsupported')
+  assert.equal(result.code, 'app_managed')
+  assert.equal(result.appManaged, true)
+  assert.equal(result.manualConfig.transport, 'stdio')
+  assert.equal(result.manualConfig.command, 'node')
+  assert.ok(result.manualConfig.args.includes('--auto'))
+  assert.ok(result.manualConfig.args.includes('--agent=doubao'))
   // 豆包工作端有 Skill 目录但没有任何可注入的本地明文 MCP 配置文件：预览与注入都必须零写盘。
-  const preview = previewMcpInjection('doubao', { url: 'http://127.0.0.1:1/concerto/mcp', token: 't' }, { homeDir: dir })
+  const preview = previewMcpInjection('doubao', hub, { homeDir: dir })
   assert.equal(preview.ok, false)
-  assert.equal(preview.code, 'unsupported')
+  assert.equal(preview.code, 'app_managed')
   assert.equal(existsSync(join(dir, '.doubao')), false)
   assert.equal(existsSync(join(dir, 'AppData')), false, 'Skill 目录存在也不得成为注入副作用')
   rmSync(dir, { recursive: true, force: true })

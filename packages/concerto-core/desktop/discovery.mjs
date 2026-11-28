@@ -121,10 +121,14 @@ function mcpConfigStatus(agent, { fileExists, readText, homeDir, env }) {
     const first = rawPaths.length > 0 ? expandConfigPath(rawPaths[0], { homeDir, env }) : ''
     return { mcpConfigPath: first, mcpConfigExists: first ? fileExists(first) : false, mcpStatus: 'unsupported' }
   }
+  // 应用内配置型（豆包工作端等）：MCP 是真的，但本机没有可读写的明文配置，不能谎报 unsupported。
+  if (agent.mcpConfigMode === 'app_managed' || rawPaths.length === 0) {
+    return { mcpConfigPath: '', mcpConfigExists: false, mcpStatus: 'app_managed' }
+  }
   // 一个端可能有多个候选配置位置（如华为码道 CodeArts 的 %APPDATA% 与 ~/.madao）：
   // 优先取真实存在的那份，不存在时如实回报第一候选，便于 UI 提示「可安全接入」。
   const expanded = rawPaths.map((rawPath) => expandConfigPath(rawPath, { homeDir, env })).filter(Boolean)
-  if (expanded.length === 0) return { mcpConfigPath: '', mcpConfigExists: false, mcpStatus: 'unsupported' }
+  if (expanded.length === 0) return { mcpConfigPath: '', mcpConfigExists: false, mcpStatus: 'app_managed' }
   const configPath = expanded.find((candidate) => fileExists(candidate)) ?? expanded[0]
   if (!fileExists(configPath)) return { mcpConfigPath: configPath, mcpConfigExists: false, mcpStatus: 'not_configured' }
   let text

@@ -15,7 +15,7 @@ import os from 'node:os'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { dirname, extname, join, resolve } from 'node:path'
-import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, statSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createTeamStore } from '../runtime/team_store.mjs'
 import { createTeamRuntime } from '../runtime/team_runtime.mjs'
 import { registerConcertoTools } from '../runtime/tools.mjs'
@@ -56,6 +56,7 @@ import { createWin32Bridge } from './win32_bridge.mjs'
 import { buildLiteTaskPrompt, parseLiteReply, toPublicationData } from './lite_reflow.mjs'
 import { discoverDesktopAgents } from './discovery.mjs'
 import {
+  buildManualMcpConfig,
   convergeToHub,
   injectMcpConfig,
   listConfiguredServers,
@@ -2896,6 +2897,7 @@ export function createDesktopApp(options = {}) {
       bridgeCapabilities: caps,
       bridgeProbe,
       userIdleMs,
+      mcpSeen: Object.fromEntries(catalog.map((agent) => [agent.id, mcpHub.lastSeenOf(agent.id)]).filter(([, seen]) => seen)),
       global: snapshot
         ? {
             stateDir,
@@ -3361,12 +3363,23 @@ export function createDesktopApp(options = {}) {
     if (!contract) {
       return { ok: false, code: 'not_found', detail: '需要 taskId 或 taskContract 才能生成轻量任务提示词' }
     }
+    // 应用内配置型端（豆包）：MCP 是主通道，轻回流是断线兜底——这里如实说明当前处于哪条通道，避免两套说法打架。
+    const target = agentId ? findAgent(agentId) : null
+    const appManaged = target?.mcpConfigMode === 'app_managed'
+    const lastSeenAt = agentId ? mcpHub.lastSeenOf(agentId) : null
     return {
       ok: true,
       agentId: agentId || null,
       projectId: project?.projectId ?? null,
       taskId: contract.taskId ?? (body.taskId ? String(body.taskId) : null),
       prompt: buildLiteTaskPrompt(contract),
+      channel: appManaged ? 'app_managed' : 'lite',
+      mcpConnected: Boolean(lastSeenAt),
+      notice: appManaged
+        ? (lastSeenAt
+          ? '该端已连上 Concerto MCP：优先用 concerto_* 工具领活与交卷，这份提示词仅在连接器临时失联时作为兜底。'
+          : '该端尚未连上 MCP：先在豆包「新增自定义连接器」按应用内卡片配置一次；此提示词可直接作为降级兜底。')
+        : null,
     }
   }
 
@@ -3530,6 +3543,26 @@ export function createDesktopApp(options = {}) {
       if ((req.method || 'GET').toUpperCase() !== 'GET') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
       const refresh = new URL(req.url || '/', 'http://127.0.0.1').searchParams.get('refresh') === '1'
       return sendJson(res, 200, scanDiscovery(refresh))
+    }],
+    ['/desktop/mcp/manual-config', async (req, res) => {
+      if ((req.method || 'GET').toUpperCase() !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const body = await readJsonBody(req)
+      const info = hubInfoOrNull()
+      if (!info) return sendJson(res, 503, { ok: false, code: 'hub_unavailable', detail: 'MCP Hub 尚未监听' })
+      if (!info.stableProxyPath) return sendJson(res, 503, { ok: false, code: 'hub_unavailable', detail: '固定路径代理尚未就绪' })
+      const manual = buildManualMcpConfig(body.agentId, {
+        stableProxyPath: info.stableProxyPath,
+        hubFile: info.hubFile,
+        homeDir: injectionOptions.homeDir,
+      })
+      const seenAt = body.agentId ? mcpHub.lastSeenOf(String(body.agentId)) : null
+      return sendJson(res, 200, {
+        ok: true,
+        agentId: manual.agentId,
+        manualConfig: manual,
+        status: seenAt ? 'connected' : 'waiting',
+        lastMcpSeenAt: seenAt,
+      })
     }],
     ['/desktop/mcp/preview', async (req, res) => {
       if ((req.method || 'GET').toUpperCase() !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
@@ -4021,6 +4054,7 @@ export function createDesktopApp(options = {}) {
     ok: true,
     token: authToken,
     apiBase: base,
+    stateDir,
     rendererDir,
     handler,
     catalog,
@@ -4091,10 +4125,55 @@ export async function createDesktopServer(options = {}) {
   app.mcpHub.setBaseUrl(`http://127.0.0.1:${port}`)
   app.mcpGateway.setHubUrl(`http://127.0.0.1:${port}${app.apiBase}/mcp`)
 
+  /**
+   * 端点发现文件：<stateDir>/hub.json + <stateDir>/bin/concerto-mcp-proxy.mjs。
+   *
+   * 为什么需要：豆包工作端的自定义连接器只能填固定命令，而便携版每次解压到新的 %TEMP%，
+   * 打包路径会变；把代理脚本复制到 stateDir 的固定路径，并让代理每次请求现读 hub.json，
+   * 用户只需在豆包里配一次，重启 Concerto / 换 exe 都不会断线。
+   * 全部落在 stateDir 下（`CONCERTO_STATE_DIR` 或自定义 stateDir），不硬编码 ~/.concerto。
+   */
+  const hubFile = join(app.stateDir, 'hub.json')
+  const stableProxyPath = join(app.stateDir, 'bin', 'concerto-mcp-proxy.mjs')
+  const proxySource = app.mcpHub.hubInfo(app.apiBase).proxyPath
+  try {
+    if (proxySource && existsSync(proxySource)) {
+      const sourceBytes = readFileSync(proxySource)
+      let upToDate = false
+      try {
+        upToDate = existsSync(stableProxyPath) && readFileSync(stableProxyPath).equals(sourceBytes)
+      } catch { upToDate = false }
+      if (!upToDate) {
+        mkdirSync(dirname(stableProxyPath), { recursive: true })
+        const tmpProxy = `${stableProxyPath}.${process.pid}.tmp`
+        writeFileSync(tmpProxy, sourceBytes, { mode: 0o755 })
+        renameSync(tmpProxy, stableProxyPath)
+      }
+    }
+  } catch { /* 端点文件是增强能力：复制失败不阻断服务启动 */ }
+  try {
+    const payload = {
+      version: 1,
+      url: `http://127.0.0.1:${port}${app.apiBase}/mcp`,
+      token: app.mcpHub.hubInfo(app.apiBase).token,
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+    }
+    const tmpHub = `${hubFile}.${process.pid}.tmp`
+    writeFileSync(tmpHub, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 })
+    renameSync(tmpHub, hubFile)
+  } catch { /* 同上：不阻断启动 */ }
+  app.mcpHub.setEndpoints({ hubFile, stableProxyPath })
+
   let closed = false
   const close = async () => {
     if (closed) return
     closed = true
+    // 只清理自己写的端点文件：另一个实例可能已覆盖 hub.json，删错会让别人的代理失联。
+    try {
+      const current = JSON.parse(readFileSync(hubFile, 'utf8'))
+      if (current?.pid === process.pid) rmSync(hubFile, { force: true })
+    } catch { /* 文件不存在或已被替换 */ }
     try {
       await Promise.race([
         app.windowDocker.restoreAll(),
@@ -4116,6 +4195,8 @@ export async function createDesktopServer(options = {}) {
     server,
     port,
     url: `http://127.0.0.1:${port}`,
+    hubFile,
+    stableProxyPath,
     close,
   }
 }

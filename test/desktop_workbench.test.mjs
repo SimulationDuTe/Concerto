@@ -11,6 +11,7 @@ import {
   categoryLabel,
   getCatalogAgent,
   isLiteReflowAgent,
+  mcpConfigModeOf,
   primaryAgents,
   PRIMARY_AGENT_IDS,
   CANDIDATE_AGENT_IDS,
@@ -19,7 +20,7 @@ import { createAgentLeaseManager } from '../packages/concerto-core/desktop/agent
 import { createWorkspaceStore, WORKSPACE_HUB_TAB } from '../packages/concerto-core/desktop/workspace_store.mjs'
 import { createDesktopServer } from '../packages/concerto-core/desktop/desktop_server.mjs'
 
-test('agent_catalog exposes 7 primary + 2 candidate desktop agents with honest doubao work_lite capability', () => {
+test('agent_catalog exposes 7 primary + 2 candidate desktop agents with honest doubao work_mcp capability', () => {
   const catalog = buildAgentCatalog()
   assert.equal(catalog.length, 9)
   assert.deepEqual(
@@ -30,30 +31,33 @@ test('agent_catalog exposes 7 primary + 2 candidate desktop agents with honest d
   assert.equal(primaryAgents(catalog).length, 7)
   assert.equal(candidateAgents(catalog).length, 2)
 
-  // 豆包工作端（Agent Mode）：本地工作区 + 标准 Skill 目录是真的，本地明文 MCP 配置不存在。
+  // 豆包工作端（Agent Mode）：支持本地 stdio MCP，但连接器定义保存在账号侧 → 应用内配置型（app_managed）。
   const doubao = getCatalogAgent('doubao', catalog)
-  assert.equal(doubao.category, 'work_lite')
-  assert.equal(doubao.capabilities.mcp, false, '没有可注入的本地明文 MCP 配置，不得虚标 mcp')
+  assert.equal(doubao.category, 'work_mcp')
+  assert.equal(doubao.capabilities.mcp, true, '应用内「新增自定义连接器」支持 stdio，可如实标注 mcp:true')
   assert.equal(doubao.capabilities.protocol, false)
   assert.equal(doubao.capabilities.codeWorkspace, true)
-  assert.equal(doubao.capabilities.canLead, false)
+  assert.equal(doubao.capabilities.canLead, true)
   assert.equal(doubao.capabilities.canWork, true)
   assert.equal(doubao.capabilities.canReview, true)
-  assert.equal(capabilityBadge(doubao).key, 'work_lite')
-  assert.match(capabilityBadge(doubao).label, /工作端/)
-  assert.equal(categoryLabel('work_lite'), '本地工作端（无本地 MCP）')
+  assert.equal(doubao.mcpConfigMode, 'app_managed')
+  assert.equal(mcpConfigModeOf(doubao), 'app_managed')
+  assert.equal(capabilityBadge(doubao).key, 'mcp')
+  assert.match(capabilityBadge(doubao).label, /应用内配置/)
+  assert.equal(categoryLabel('work_mcp'), '本地工作端 · 应用内 MCP')
   assert.equal(doubao.installHints[0], '%LOCALAPPDATA%/Doubao/Application')
   assert.ok(doubao.installHints.includes('%LOCALAPPDATA%/Programs/Doubao'), '保留旧版安装目录兜底')
-  assert.deepEqual(doubao.mcpConfigPaths, [])
+  assert.deepEqual(doubao.mcpConfigPaths, [], '应用内配置型不虚构本地配置文件')
   assert.equal(doubao.skillTargets.length, 1)
   assert.equal(doubao.skillTargets[0].kind, 'skills')
   assert.match(doubao.skillTargets[0].dir, /workspace\/\.user_skills$/)
   assert.deepEqual([...doubao.triggerOrder], ['uia'])
-  assert.equal(isLiteReflowAgent(doubao), true, '豆包仍走轻回流收卷')
+  assert.equal(isLiteReflowAgent(doubao), true, '未连上 MCP 时仍可走轻回流兜底收卷')
 
   const cursor = getCatalogAgent('cursor', catalog)
   assert.equal(cursor.capabilities.mcp, true)
   assert.equal(cursor.capabilities.codeWorkspace, true)
+  assert.equal(cursor.mcpConfigMode, 'file')
   assert.equal(capabilityBadge(cursor).key, 'mcp')
   assert.equal(isLiteReflowAgent(cursor), false)
 })

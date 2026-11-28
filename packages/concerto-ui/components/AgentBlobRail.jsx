@@ -22,8 +22,14 @@ export function presenceLine(agent) {
   if (!agent) return '未知'
   if (agent.lastMcpSeenAt) return 'MCP 活跃'
   const lite = agent.capabilities?.mcp !== true
+  const appManaged = agent.mcpConfigMode === 'app_managed'
   const liteLabel = agent.capabilities?.codeWorkspace ? '工作端（无 MCP）' : '仅对话'
   const mcp = agent.mcpStatus === 'configured' ? 'MCP 已接入' : (agent.mcpStatus === 'invalid_config' ? 'MCP 配置损坏' : '待接入 MCP')
+  if (appManaged) {
+    if (agent.running) return '运行中 · 待应用内配 MCP'
+    if (agent.installed) return '已安装 · 应用内 MCP'
+    return agent.installed === null ? '未扫描' : '未检测到'
+  }
   if (agent.running) return lite ? `运行中 · ${liteLabel}` : `运行中 · ${mcp}`
   if (agent.installed) return lite ? `已安装 · ${liteLabel}` : `已安装 · ${mcp}`
   return agent.installed === null ? '未扫描' : '未检测到'

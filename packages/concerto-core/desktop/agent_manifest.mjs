@@ -16,7 +16,9 @@ import { join } from 'node:path'
 export const AGENT_MANIFEST_VERSION = 1
 export const AGENT_MANIFEST_DIR = 'agents'
 export const AGENT_TIERS = Object.freeze(['primary', 'candidate'])
-export const AGENT_CATEGORIES = Object.freeze(['ide', 'chat_mcp', 'work_lite', 'chat_lite'])
+export const AGENT_CATEGORIES = Object.freeze(['ide', 'chat_mcp', 'work_mcp', 'work_lite', 'chat_lite'])
+/** MCP 配置形态：file（可写本地明文 mcp.json）/ app_managed（应用内表单配置，无本地文件）/ none。 */
+export const MCP_CONFIG_MODES = Object.freeze(['file', 'app_managed', 'none'])
 export const TRIGGER_CHANNELS = Object.freeze(['protocol', 'cdp', 'uia'])
 export const SKILL_TARGET_KINDS = Object.freeze(['skills', 'rules'])
 export const RESERVED_AGENT_IDS = Object.freeze(['concerto', 'local', 'system'])
@@ -120,7 +122,14 @@ export function validateAgentManifest(input, { builtinIds = [] } = {}) {
     })
 
   const installHints = stringList(input.installHints, 'installHints', errors)
-  const mcpConfigPaths = stringList(input.mcpConfigPaths, 'mcpConfigPaths', errors, { required: capabilities.mcp })
+  const declaredMode = text(input.mcpConfigMode)
+  if (declaredMode && !MCP_CONFIG_MODES.includes(declaredMode)) {
+    errors.push({ field: 'mcpConfigMode', detail: `mcpConfigMode 只支持 ${MCP_CONFIG_MODES.join(' / ')}` })
+  }
+  const appManaged = declaredMode === 'app_managed'
+  // app_managed 端本就没有本地明文配置：不强制 mcpConfigPaths，避免逼用户编一条假路径出来。
+  const mcpConfigPaths = stringList(input.mcpConfigPaths, 'mcpConfigPaths', errors, { required: capabilities.mcp && !appManaged })
+  const mcpConfigMode = declaredMode || (capabilities.mcp ? (mcpConfigPaths.length > 0 ? 'file' : 'none') : 'none')
   for (const candidatePath of mcpConfigPaths) {
     if (!/^(~|[A-Za-z]:[\\/]|%[^%]+%|\/)/.test(candidatePath)) {
       errors.push({ field: 'mcpConfigPaths', detail: `配置路径需为绝对路径或 ~/%VAR% 开头："${candidatePath}"` })
@@ -174,6 +183,7 @@ export function validateAgentManifest(input, { builtinIds = [] } = {}) {
       tier,
       category,
       capabilities,
+      mcpConfigMode,
       triggerOrder,
       processNames,
       installHints,

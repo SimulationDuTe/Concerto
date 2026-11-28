@@ -11,6 +11,7 @@
  * - 解析失败时拒绝写入，绝不覆盖用户文件。
  */
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import os from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { getCatalogAgent, buildAgentCatalog } from './agent_catalog.mjs'
 import { expandConfigPath } from './discovery.mjs'
@@ -48,6 +49,58 @@ export function buildMcpServerEntry(agentId, hubInfo = {}, options = {}) {
     return { command: String(hubInfo.command), args: Array.isArray(hubInfo.args) ? [...hubInfo.args] : [proxyPath], env }
   }
   return { command: 'node', args: [proxyPath], env }
+}
+
+function isAppManaged(agent) {
+  return agent?.capabilities?.mcp === true && agent.mcpConfigMode === 'app_managed'
+}
+
+/**
+ * 应用内配置型端（豆包工作端）：生成一份可直接抄进「新增自定义连接器」表单的 stdio 配置。
+ *
+ * 关键点是 `--auto`：代理每次请求现读 hub.json，Concerto 重启换端口/令牌、换成便携版 exe 都不用重配。
+ * 因此 env 里**不再需要** URL/Token（保留 CONCERTO_AGENT_ID 只是让表单更直观）。
+ */
+export function buildManualMcpConfig(agentId, options = {}) {
+  const id = String(agentId ?? '').trim()
+  const stableProxyPath = String(options.stableProxyPath ?? options.proxyPath ?? '').trim()
+  const defaultHubFile = join(options.homeDir ?? os.homedir(), '.concerto', 'hub.json')
+  const hubFile = String(options.hubFile ?? defaultHubFile).trim() || defaultHubFile
+  const args = [stableProxyPath, '--auto', `--agent=${id}`]
+  if (resolve(hubFile) !== resolve(defaultHubFile)) args.push(`--hub=${hubFile}`)
+  const env = { CONCERTO_AGENT_ID: id }
+  const entry = { command: 'node', args: [...args], env: { ...env } }
+  const quote = (value) => (/[\s"]/u.test(value) ? `"${value}"` : value)
+  return {
+    agentId: id,
+    transport: 'stdio',
+    command: 'node',
+    args,
+    // 参数字段里不要再塞 node（命令是单独一栏），粘贴时避免重复可执行文件。
+    argsLine: args.map(quote).join(' '),
+    env,
+    hubFile,
+    stableProxyPath,
+    mcpServersJson: `${JSON.stringify({ mcpServers: { [CONFIG_KEY]: entry } }, null, 2)}\n`,
+    steps: [
+      '打开豆包工作端 → 技能 / 连接器 → 新增自定义连接器（传输类型选 stdio）',
+      '命令填 node，参数粘贴上面的参数行，点「连接」即可（配置一次，重启 Concerto 也不失效）',
+    ],
+  }
+}
+
+function appManagedResult(agent, options = {}, extra = {}) {
+  const manualConfig = buildManualMcpConfig(agent.id, options)
+  return {
+    ok: false,
+    code: 'app_managed',
+    appManaged: true,
+    agentId: agent.id,
+    configPath: '',
+    detail: `${agent.name} 的 MCP 走应用内「自定义连接器」，没有可写的本地明文配置文件；请把 manualConfig 填进豆包表单一次`,
+    manualConfig,
+    ...extra,
+  }
 }
 
 function tomlBlock(entry) {
@@ -131,6 +184,7 @@ export function previewMcpInjection(agentId, hubInfo = {}, options = {}) {
   const agent = resolveAgent(agentId, options)
   if (!agent) return { ok: false, code: 'invalid', detail: `未识别的桌面端 "${agentId}"` }
   if (agent.capabilities?.mcp !== true) return { ok: false, code: 'unsupported', detail: `${agent.name} 没有本地 MCP 通道` }
+  if (isAppManaged(agent)) return appManagedResult(agent, options)
   const { configPath, format } = resolveTarget(agent, options)
   if (!configPath) return { ok: false, code: 'unsupported', detail: `${agent.name} 未声明 MCP 配置路径` }
   const entry = buildMcpServerEntry(agent.id, hubInfo, options)
@@ -209,6 +263,7 @@ export function removeMcpConfig(agentId, options = {}) {
   const agent = resolveAgent(agentId, options)
   if (!agent) return { ok: false, code: 'invalid', detail: `未识别的桌面端 "${agentId}"` }
   if (agent.capabilities?.mcp !== true) return { ok: false, code: 'unsupported', detail: `${agent.name} 没有本地 MCP 通道` }
+  if (isAppManaged(agent)) return appManagedResult(agent, options)
   const { configPath, format } = resolveTarget(agent, options)
   const { existed, text } = readConfig(configPath)
   if (!existed) return { ok: true, agentId: agent.id, configPath, removed: false, detail: '配置文件不存在，无需移除' }
@@ -243,6 +298,9 @@ export function listConfiguredServers(agentId, options = {}) {
   const agent = resolveAgent(agentId, options)
   if (!agent) return { ok: false, code: 'invalid', detail: `未识别的桌面端 "${agentId}"` }
   if (agent.capabilities?.mcp !== true) return { ok: false, code: 'unsupported', detail: `${agent.name} 没有本地 MCP 通道` }
+  if (isAppManaged(agent)) {
+    return { ok: true, agentId: agent.id, configPath: '', format: 'none', servers: [], appManaged: true, detail: '应用内配置型端：没有本地明文 MCP 配置' }
+  }
   const { configPath, format } = resolveTarget(agent, options)
   if (!configPath || !existsSync(configPath)) {
     return { ok: true, agentId: agent.id, configPath, format, exists: false, servers: [] }
@@ -341,6 +399,9 @@ function stripForeignTomlServers(text, keepId) {
  * 绝不落盘，供 UI 预览与用户确认。
  */
 export function previewConvergeToHub(agentId, hubInfo = {}, options = {}) {
+  const agent = resolveAgent(agentId, options)
+  if (!agent) return { ok: false, code: 'invalid', detail: `未识别的桌面端 "${agentId}"` }
+  if (isAppManaged(agent)) return appManagedResult(agent, options)
   const listed = listConfiguredServers(agentId, options)
   if (!listed.ok) return listed
   const injection = previewMcpInjection(agentId, hubInfo, options)
@@ -381,6 +442,9 @@ export function previewConvergeToHub(agentId, hubInfo = {}, options = {}) {
  */
 export function convergeToHub(agentId, hubInfo = {}, options = {}) {
   const registry = options.registry ?? null
+  // 应用内配置型没有可迁移的本地上游配置：先短路，避免误报「缺少 registry」。
+  const appManagedAgent = resolveAgent(agentId, options)
+  if (appManagedAgent && isAppManaged(appManagedAgent)) return appManagedResult(appManagedAgent, options)
   if (!registry) return { ok: false, code: 'invalid', detail: '收敛需要注入全局唯一真源 registry' }
   const preview = previewConvergeToHub(agentId, hubInfo, options)
   if (!preview.ok) return preview
@@ -409,6 +473,7 @@ export function convergeToHub(agentId, hubInfo = {}, options = {}) {
 export function rollbackConvergeToHub(agentId, options = {}) {
   const agent = resolveAgent(agentId, options)
   if (!agent) return { ok: false, code: 'invalid', detail: `未识别的桌面端 "${agentId}"` }
+  if (isAppManaged(agent)) return appManagedResult(agent, options)
   const { configPath } = resolveTarget(agent, options)
   const source = `${configPath}.concerto.orig.bak`
   if (!existsSync(source)) return { ok: false, code: 'not_found', detail: '没有收敛前的原始备份', configPath }
@@ -420,6 +485,7 @@ export function rollbackConvergeToHub(agentId, options = {}) {
 export function rollbackMcpConfig(agentId, options = {}) {
   const agent = resolveAgent(agentId, options)
   if (!agent) return { ok: false, code: 'invalid', detail: `未识别的桌面端 "${agentId}"` }
+  if (isAppManaged(agent)) return appManagedResult(agent, options)
   const { configPath } = resolveTarget(agent, options)
   const candidates = [`${configPath}.concerto.orig.bak`, `${configPath}.concerto.bak`]
   const source = candidates.find((path) => existsSync(path))

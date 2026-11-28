@@ -1,22 +1,78 @@
 #!/usr/bin/env node
 /**
- * Concerto MCP Stdio Proxy — 供支持 stdio MCP 的外部 Agent（Antigravity/ACP、Claude Code、Gemini CLI、OpenCode 等）使用。
+ * Concerto MCP Stdio Proxy — 供支持 stdio MCP 的外部 Agent（Antigravity/ACP、Claude Code、Gemini CLI、OpenCode、豆包工作端等）使用。
  *
  * 从 stdin 读取 JSON-RPC 2.0 行消息，通过单次执行令牌转发到 Concerto Host 的本地回环 MCP 端点，
  * 再将 JSON-RPC 响应逐行写回 stdout。零外部依赖，跨平台一致。
+ *
+ * 两种取址模式：
+ * 1. 旧模式（完全兼容）：环境变量 CONCERTO_MCP_URL + CONCERTO_MCP_TOKEN 齐备时，启动即固定端点。
+ * 2. 自动发现（--auto / CONCERTO_HUB_FILE / --hub=…）：每次请求现读 hub.json，Concerto 重启换端口、换令牌
+ *    后无需重启本代理；端点文件缺失或 Concerto 未启动时返回 -32000 的 JSON-RPC error，绝不退出。
  */
+import { readFile } from 'node:fs/promises'
+import os from 'node:os'
+import { join } from 'node:path'
 import readline from 'node:readline'
 
-const url = process.env.CONCERTO_MCP_URL
-const token = process.env.CONCERTO_MCP_TOKEN
-const agentId = process.env.CONCERTO_AGENT_ID ?? ''
-
-if (!url || !token) {
-  process.stderr.write('[concerto-mcp-proxy] CONCERTO_MCP_URL and CONCERTO_MCP_TOKEN are required\n')
-  process.exit(1)
+const argv = process.argv.slice(2)
+const argValue = (name) => {
+  const prefix = `--${name}=`
+  const hit = argv.find((item) => item.startsWith(prefix))
+  return hit ? hit.slice(prefix.length) : ''
 }
 
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
+const autoMode = argv.includes('--auto') || Boolean(process.env.CONCERTO_HUB_FILE) || Boolean(argValue('hub'))
+const agentId = argValue('agent') || process.env.CONCERTO_AGENT_ID || ''
+const hubFile = argValue('hub') || process.env.CONCERTO_HUB_FILE || join(os.homedir(), '.concerto', 'hub.json')
+
+let fixedEndpoint = null
+if (!autoMode) {
+  const url = process.env.CONCERTO_MCP_URL
+  const token = process.env.CONCERTO_MCP_TOKEN
+  if (!url || !token) {
+    process.stderr.write('[concerto-mcp-proxy] CONCERTO_MCP_URL and CONCERTO_MCP_TOKEN are required\n')
+    process.exit(1)
+  }
+  fixedEndpoint = { url, token }
+}
+
+function errorFor(id, code, message) {
+  return JSON.stringify({ jsonrpc: '2.0', id, error: { code, message } })
+}
+
+function hasRequestId(msg) {
+  return Boolean(msg) && typeof msg === 'object' && Object.prototype.hasOwnProperty.call(msg, 'id')
+    && msg.id !== undefined && msg.id !== null
+}
+
+/** 自动发现模式：每次转发都重读端点文件，Concerto 换端口 / 换令牌后无需重启本进程。 */
+async function currentEndpoint() {
+  if (fixedEndpoint) return fixedEndpoint
+  let text
+  try {
+    text = await readFile(hubFile, 'utf8')
+  } catch (error) {
+    const code = error?.code === 'ENOENT' ? '找不到端点文件' : '无法读取端点文件'
+    const hint = new Error(`${code} ${hubFile}（请先启动 Concerto 桌面端）`)
+    hint.concertoOffline = true
+    throw hint
+  }
+  let hub
+  try {
+    hub = JSON.parse(text)
+  } catch {
+    const hint = new Error(`端点文件内容损坏：${hubFile}（请重启 Concerto 桌面端重写该文件）`)
+    hint.concertoOffline = true
+    throw hint
+  }
+  if (!hub || typeof hub.url !== 'string' || !hub.url || typeof hub.token !== 'string' || !hub.token) {
+    const hint = new Error(`端点文件缺少 url/token：${hubFile}（请重启 Concerto 桌面端重写该文件）`)
+    hint.concertoOffline = true
+    throw hint
+  }
+  return { url: hub.url, token: hub.token }
+}
 
 async function forward(line) {
   const trimmed = line.trim()
@@ -27,13 +83,32 @@ async function forward(line) {
   } catch {
     return
   }
-  const hasId = Object.prototype.hasOwnProperty.call(msg, 'id') && msg.id !== undefined && msg.id !== null
+  const batch = Array.isArray(msg)
+  const requestIds = batch ? msg.filter(hasRequestId).map((item) => item.id) : (hasRequestId(msg) ? [msg.id] : [])
+  const hasId = requestIds.length > 0
+
+  let endpoint
   try {
-    const res = await fetch(url, {
+    endpoint = await currentEndpoint()
+  } catch (error) {
+    // 只有带 id 的请求才回错误；notification 静默丢弃，绝不往 stdout 写垃圾字节。
+    if (!hasId) return
+    const message = `Concerto 未运行：${String(error?.message || error)}`
+    if (batch) {
+      const errors = msg.filter(hasRequestId).map((item) => JSON.parse(errorFor(item.id, -32000, message)))
+      process.stdout.write(`${JSON.stringify(errors)}\n`)
+    } else {
+      process.stdout.write(`${errorFor(msg.id, -32000, message)}\n`)
+    }
+    return
+  }
+
+  try {
+    const res = await fetch(endpoint.url, {
       method: 'POST',
       headers: {
         'content-type': 'application/json',
-        authorization: `Bearer ${token}`,
+        authorization: `Bearer ${endpoint.token}`,
         ...(agentId ? { 'x-concerto-agent-id': agentId } : {}),
       },
       body: JSON.stringify(msg),
@@ -43,22 +118,32 @@ async function forward(line) {
     if (text.trim()) {
       process.stdout.write(`${text.trim()}\n`)
     } else if (hasId) {
-      process.stdout.write(`${JSON.stringify({
-        jsonrpc: '2.0',
-        id: msg.id,
-        error: { code: -32603, message: `Empty MCP bridge response (HTTP ${res.status})` },
-      })}\n`)
+      const message = `Empty MCP bridge response (HTTP ${res.status})`
+      if (batch) {
+        const errors = msg.filter(hasRequestId).map((item) => JSON.parse(errorFor(item.id, -32603, message)))
+        process.stdout.write(`${JSON.stringify(errors)}\n`)
+      } else {
+        process.stdout.write(`${errorFor(msg.id, -32603, message)}\n`)
+      }
     }
   } catch (error) {
-    if (hasId) {
-      process.stdout.write(`${JSON.stringify({
-        jsonrpc: '2.0',
-        id: msg.id,
-        error: { code: -32603, message: String(error?.message || error) },
-      })}\n`)
+    if (!hasId) return
+    const offline = error?.concertoOffline === true
+    const refused = /ECONNREFUSED|fetch failed/i.test(String(error?.message || error))
+    const code = offline || refused ? -32000 : -32603
+    const message = code === -32000
+      ? `Concerto 未运行：${String(error?.message || error)}（请启动 Concerto 桌面端后重试）`
+      : String(error?.message || error)
+    if (batch) {
+      const errors = msg.filter(hasRequestId).map((item) => JSON.parse(errorFor(item.id, code, message)))
+      process.stdout.write(`${JSON.stringify(errors)}\n`)
+    } else {
+      process.stdout.write(`${errorFor(msg.id, code, message)}\n`)
     }
   }
 }
+
+const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
 
 let queue = Promise.resolve()
 rl.on('line', (line) => {

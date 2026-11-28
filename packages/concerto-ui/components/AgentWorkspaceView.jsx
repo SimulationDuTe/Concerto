@@ -9,6 +9,7 @@ import {
   triggerDesktopAgent,
   fetchDesktopDiscovery,
   fetchGlobalStatus,
+  fetchManualMcpConfig,
   injectAgentMcp,
   previewAgentMcp,
   removeAgentMcp,
@@ -48,6 +49,7 @@ const MCP_STATUS_LABEL = {
   configured: '已写入 concerto 条目',
   not_configured: '未写入',
   invalid_config: '现有配置无法解析',
+  app_managed: '应用内配置（一次填入，重启自动连线）',
   unsupported: '不支持 MCP',
 }
 
@@ -55,6 +57,32 @@ const CHANGE_LABEL = {
   create: '将新建配置',
   update: '将更新 concerto 条目',
   unchanged: '已是目标状态，无需写入',
+}
+
+/** 剪贴板兜底：非安全上下文或浏览器拒绝权限时退回隐藏 textarea，保证复制按钮永远可用。 */
+async function copyText(text) {
+  const value = String(text ?? '')
+  if (!value) return false
+  try {
+    if (globalThis.navigator?.clipboard?.writeText) {
+      await globalThis.navigator.clipboard.writeText(value)
+      return true
+    }
+  } catch { /* 落到兜底分支 */ }
+  try {
+    const area = globalThis.document.createElement('textarea')
+    area.value = value
+    area.setAttribute('readonly', 'readonly')
+    area.style.position = 'fixed'
+    area.style.opacity = '0'
+    globalThis.document.body.appendChild(area)
+    area.select()
+    const ok = globalThis.document.execCommand('copy')
+    globalThis.document.body.removeChild(area)
+    return ok
+  } catch {
+    return false
+  }
 }
 
 function shotTime(value) {
@@ -89,12 +117,32 @@ function AgentLocalPanel({ agent, hub, onNotice, onChanged }) {
   }, [loadGlobal])
 
   const lite = agent?.capabilities?.mcp !== true
+  const appManaged = agent?.mcpConfigMode === 'app_managed'
   const pids = Array.isArray(agent?.pids) ? agent.pids : []
   const installedText = agent?.installed === null || agent?.installed === undefined
     ? '未扫描'
     : (agent.installed ? (agent.executablePath || '已安装') : '未检测到')
   const runningText = pids.length > 0 ? `运行中 · PID ${pids.join(', ')}` : (agent?.running ? '运行中（PID 未知）' : '未运行')
   const mcpText = lite ? '无本地 MCP 通道' : (MCP_STATUS_LABEL[agent?.mcpStatus] ?? '未检测')
+
+  // 应用内配置型：连接器参数由服务端按真实 stateDir 现场生成（hubFile / 固定路径代理）。
+  const [manual, setManual] = React.useState(null)
+  const [copied, setCopied] = React.useState('')
+  const loadManual = React.useCallback(async () => {
+    if (!agent?.id || agent.mcpConfigMode !== 'app_managed') return
+    try {
+      const out = await fetchManualMcpConfig(agent.id)
+      if (out?.ok) setManual(out)
+    } catch { /* Hub 未监听时保持占位 */ }
+  }, [agent?.id, agent?.mcpConfigMode])
+  React.useEffect(() => { loadManual() }, [loadManual])
+
+  const copy = async (label, text) => {
+    const ok = await copyText(text)
+    setCopied(ok ? label : '')
+    if (!ok) setError('浏览器拒绝了剪贴板权限，请手动选中复制')
+    else setError('')
+  }
 
   const run = async (label, action, apply) => {
     if (!agent?.id || busy) return
@@ -151,6 +199,7 @@ function AgentLocalPanel({ agent, hub, onNotice, onChanged }) {
           {(() => {
             const configured = globalInfo?.configured
             if (!configured) return '未检测'
+            if (configured.appManaged) return '应用内连接器（无本地配置文件，直连 Concerto Hub）'
             if (configured.ok === false) return configured.detail || '配置无法读取'
             const ids = (configured.servers ?? []).map((server) => server.id)
             if (ids.length === 0) return '未写入任何上游（仅 concerto 入口或空配置）'
@@ -159,7 +208,95 @@ function AgentLocalPanel({ agent, hub, onNotice, onChanged }) {
         </dd>
       </div>
 
-      {lite ? (
+      {appManaged ? (
+        <div className="cc-app-mcp" data-concerto-app-managed={agent?.id ?? ''}>
+          <div className="cc-app-mcp-head">
+            <span className="cc-badge" data-kind={agent?.lastMcpSeenAt ? 'mcp' : 'protocol'} data-concerto-app-mcp-status={agent?.lastMcpSeenAt ? 'connected' : 'waiting'}>
+              {agent?.lastMcpSeenAt ? 'MCP 已连线活跃' : '待在豆包内添加一次'}
+            </span>
+            <span className="cc-app-mcp-title">应用内自定义 MCP 连接器（一次填入，永久自动连线）</span>
+            <button
+              type="button"
+              className="cc-ghost-btn"
+              data-concerto-action="refresh-mcp-link"
+              disabled={Boolean(busy)}
+              onClick={() => run('refresh', () => fetchDesktopDiscovery(true), () => {
+                setMessage('已刷新连线状态')
+              })}
+            >
+              {busy === 'refresh' ? '刷新中…' : '刷新连线状态'}
+            </button>
+          </div>
+          <p className="cc-app-mcp-note">
+            {agent?.lastMcpSeenAt
+              ? `本机 Hub 已收到该端的 MCP 调用（最近 ${shotTime(agent.lastMcpSeenAt)}），换版本 / 换端口都会自动重连。`
+              : '连接器定义保存在豆包账号侧：在应用内填一次即可，之后 Concerto 重启、换便携版 .exe 都不用再改。'}
+          </p>
+
+          {manual?.manualConfig ? (
+            <div className="cc-app-mcp-rows" data-concerto-manual-config="true">
+              <div className="cc-app-mcp-row">
+                <span className="cc-app-mcp-key">传输类型</span>
+                <code className="cc-app-mcp-val">{manual.manualConfig.transport}</code>
+                <button type="button" className="cc-ghost-btn" onClick={() => copy('transport', manual.manualConfig.transport)}>
+                  {copied === 'transport' ? '已复制' : '复制'}
+                </button>
+              </div>
+              <div className="cc-app-mcp-row">
+                <span className="cc-app-mcp-key">命令（Command）</span>
+                <code className="cc-app-mcp-val">{manual.manualConfig.command}</code>
+                <button type="button" className="cc-ghost-btn" onClick={() => copy('command', manual.manualConfig.command)}>
+                  {copied === 'command' ? '已复制' : '复制'}
+                </button>
+              </div>
+              <div className="cc-app-mcp-row">
+                <span className="cc-app-mcp-key">参数（Args）</span>
+                <code className="cc-app-mcp-val" data-concerto-manual-args="true">{manual.manualConfig.argsLine}</code>
+                <button type="button" className="cc-ghost-btn" onClick={() => copy('args', manual.manualConfig.argsLine)}>
+                  {copied === 'args' ? '已复制' : '复制'}
+                </button>
+              </div>
+              <div className="cc-app-mcp-row cc-app-mcp-row-json">
+                <span className="cc-app-mcp-key">参数（JSON 数组）</span>
+                <code className="cc-app-mcp-val">{JSON.stringify(manual.manualConfig.args)}</code>
+                <button type="button" className="cc-ghost-btn" onClick={() => copy('argsJson', JSON.stringify(manual.manualConfig.args))}>
+                  {copied === 'argsJson' ? '已复制' : '复制'}
+                </button>
+              </div>
+              <div className="cc-app-mcp-row">
+                <span className="cc-app-mcp-key">环境变量（可选）</span>
+                <code className="cc-app-mcp-val">
+                  {Object.entries(manual.manualConfig.env ?? {}).map(([key, value]) => `${key}=${value}`).join(' ') || '无需填写（参数已含 --agent）'}
+                </code>
+                <button
+                  type="button"
+                  className="cc-ghost-btn"
+                  onClick={() => copy('env', Object.entries(manual.manualConfig.env ?? {}).map(([key, value]) => `${key}=${value}`).join('\n'))}
+                >
+                  {copied === 'env' ? '已复制' : '复制'}
+                </button>
+              </div>
+              <div className="cc-app-mcp-actions">
+                <button
+                  type="button"
+                  className="cc-primary-btn"
+                  data-concerto-action="copy-mcp-json"
+                  onClick={() => copy('json', manual.manualConfig.mcpServersJson)}
+                >
+                  {copied === 'json' ? '已复制完整配置' : '复制完整配置 JSON'}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <p className="cc-empty-note">Hub 尚未监听：先启动 Concerto 桌面端，参数会自动出现在这里。</p>
+          )}
+
+          <ol className="cc-app-mcp-steps">
+            <li>打开豆包工作端 → 技能 / 连接器 → 「新增自定义连接器」。</li>
+            <li>选 stdio，粘贴上面的命令与参数 → 点连接。之后重启 Concerto 或升级版本都无需再配。</li>
+          </ol>
+        </div>
+      ) : lite ? (
         <p className="cc-empty-note" data-concerto-lite-note="true">
           {agent?.name ?? '这款桌面端'}没有本地 MCP 配置文件：项目内用底部「轻量回流条」把任务提示词带进对话端，再把结构化结果交卷带回来。
           {agent?.capabilities?.codeWorkspace ? '它自带本地工作区与沙箱终端；席位勾选 Skill 分类后会以 Junction 写入其标准 Skill 目录。' : ''}
