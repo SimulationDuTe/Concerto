@@ -32,7 +32,7 @@ const EXTERNAL_TOOLS = [
   },
   {
     name: 'delegate_task',
-    description: 'Delegate one task to a named worker in the authorized project. The same requestId replays the original request; reusing it with different content is rejected.',
+    description: 'Delegate one task to a named worker in the authorized project. The same requestId replays the original request; reusing it with different content is rejected. On an accepted dispatch, end this assistant turn; Runtime owns progress, updates the original message/project panel, and starts independent review when the worker settles. Do not poll or sleep.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -50,7 +50,7 @@ const EXTERNAL_TOOLS = [
   },
   {
     name: 'get_task_status',
-    description: 'Read the current Runtime projection for one task in the authorized project: state, execution, block reason, delivery summary, review conclusion and pinned artifact references.',
+    description: 'Read the current Runtime projection for one task in the authorized project: state, execution, block reason, delivery summary, review conclusion and pinned artifact references. This is a user/decision query, not a waiting mechanism; do not poll it while a dispatched task is running.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,
@@ -525,22 +525,44 @@ export function createExternalCommanderMcp({
 
   const delegateReceipt = (ctx, out, record, replayed) => {
     const task = out.taskId ? taskOf(ctx, out.taskId) : null
+    const status = out.status || statusOfTask(task)
+    const state = out.state || stateOfTask(task)
+    const accepted = out.ok !== false
     return {
-      ok: out.ok !== false,
+      ok: accepted,
       requestId: record.requestId,
       acceptedAt: record.createdAt,
       replayed,
       projectId: ctx.projectId,
       ...(out.taskId ? { taskId: out.taskId } : {}),
       memberId: out.memberId || task?.memberId || record.memberId,
-      status: out.status || statusOfTask(task),
-      state: out.state || stateOfTask(task),
+      status,
+      state,
       ...(out.executionId || task?.executionId ? { executionId: out.executionId || task.executionId } : {}),
       ...(out.reason || task?.blockedReason ? { reason: out.reason || task.blockedReason } : {}),
       ...(Array.isArray(out.waitingOn) && out.waitingOn.length > 0 ? { waitingOn: out.waitingOn } : {}),
       ...(out.gate ? { gate: out.gate } : {}),
       ...(out.detail ? { detail: out.detail } : {}),
       ...(out.code ? { code: out.code } : {}),
+      ...(accepted ? { accepted: true } : {}),
+      ...(accepted && status === 'dispatched' ? {
+        nextAction: 'end_turn',
+        doNotPoll: true,
+        runtimeOwnsProgress: true,
+        autoReview: task ? task.requiresReview !== false : true,
+        handoff: 'Dispatch accepted. Runtime owns progress and will update the original message and project panel. End this assistant turn now; do not call get_task_status repeatedly or wait in a sleep loop. Runtime will wake you only when a decision is required.',
+      } : {}),
+      ...(accepted && status === 'pending' && out.gate === 'dependency' ? {
+        nextAction: 'end_turn',
+        doNotPoll: true,
+        runtimeOwnsProgress: true,
+        handoff: 'Task accepted and queued on its dependency. Runtime will cascade it when the prerequisite completes; end this turn and do not poll.',
+      } : {}),
+      ...(accepted && status === 'pending' && out.gate === 'plan_approval' ? {
+        nextAction: 'await_user',
+        doNotPoll: true,
+        handoff: 'Task is waiting for plan approval. Stop this turn; the user must approve the current plan before Runtime can dispatch.',
+      } : {}),
     }
   }
 

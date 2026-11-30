@@ -189,7 +189,7 @@ export function buildToolDefinitions(runtime, deps = {}) {
     {
       name: 'delegate_task',
       roles: ROLES.delegate_task,
-      description: 'Commander only: delegate one piece of work to a named worker in this project. Use this when the user asks another Agent to take on part of the work. Take memberId from the existing project member list in get_team_status.metadata.members; the named member is never swapped for someone else. Creates one task from title, objective, acceptance, constraints and dependsOn, then dispatches it to that member when plan approval, pause, dependency and workspace gates allow. Returns the real status: dispatched with executionId, or pending with the blocking reason. Retrying inside the same turn reuses the same task and at most one execution.',
+      description: 'Commander only: delegate one piece of work to a named worker in this project. Use this when the user asks another Agent to take on part of the work. Take memberId from the existing project member list in get_team_status.metadata.members; the named member is never swapped for someone else. Creates one task from title, objective, acceptance, constraints and dependsOn, then dispatches it to that member when plan approval, pause, dependency and workspace gates allow. Returns the real status: dispatched with executionId, or pending with the blocking reason. On an accepted dispatch, end this assistant turn immediately; do not poll get_task or sleep, and do not dispatch_review while the worker runs. Runtime owns progress and the original message/project panel, and starts independent review when the worker settles. Retrying inside the same turn reuses the same task and at most one execution.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -219,7 +219,7 @@ export function buildToolDefinitions(runtime, deps = {}) {
     {
       name: 'dispatch_task',
       roles: ROLES.dispatch_task,
-      description: 'Commander only: dispatch one pending task to a team worker. Freezes optional skillRefs and delivers temporary taskContext. A recorded capability mismatch blocks the task. After resolving it, use unblock_task and dispatch with a new commandId. Replays return the original outcome.',
+      description: 'Commander only: dispatch one pending task to a team worker. Freezes optional skillRefs and delivers temporary taskContext. A recorded capability mismatch blocks the task. After resolving it, use unblock_task and dispatch with a new commandId. Replays return the original outcome. A successful receipt includes accepted=true and nextAction=end_turn: end this assistant turn immediately, do not poll get_task or sleep, and do not dispatch_review while the worker runs. Runtime owns progress, the original message/project panel, and automatic independent review.',
       parameters: {
         type: 'object',
         additionalProperties: false,
@@ -263,7 +263,7 @@ export function buildToolDefinitions(runtime, deps = {}) {
     {
       name: 'dispatch_tasks_batch',
       roles: ROLES.dispatch_tasks_batch,
-      description: 'Commander only: dispatch 1 to 8 independent pending tasks in parallel in a single round. Concurrent write tasks in a Git repo automatically use isolated worktrees; dependent tasks with completed upstream worktrees automatically stack on top of the upstream commit.',
+      description: 'Commander only: dispatch 1 to 8 independent pending tasks in parallel in a single round. Concurrent write tasks in a Git repo automatically use isolated worktrees; dependent tasks with completed upstream worktrees automatically stack on top of the upstream commit. If any dispatch is accepted, end this assistant turn immediately; do not poll get_task or sleep. Runtime owns progress and starts independent review when workers settle.',
       parameters: {
         type: 'object',
         additionalProperties: false,

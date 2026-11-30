@@ -20,6 +20,23 @@ const MAX_TOOL_EVENTS_PER_MSG = 60
 const DEFAULT_SANDBOX = 'workspace-write'
 const DEFAULT_APPROVALS = 'ask'
 
+/**
+ * Project Commander 的开发者契约。Codex/ACP 的原生 system prompt 不知道
+ * Concerto 的 Runtime 事件边界，容易把“等任务完成”理解成持续 get_task + sleep。
+ * 这段契约在 thread/start 时注入，让派发回执成为本轮可结束的授权。
+ */
+export const PROJECT_COMMANDER_DEVELOPER_INSTRUCTIONS = [
+  '[Concerto Project Commander — Turn Contract]',
+  'Concerto Runtime is the source of truth for task, execution, review, approval and wake state. The project chat is a UI projection of those facts.',
+  'When delegate_task, dispatch_task or dispatch_tasks_batch returns accepted=true / nextAction=end_turn:',
+  '- End this assistant turn immediately. Do not call get_task, do not run sleep or any wait loop, and do not call dispatch_review while the worker is running.',
+  '- Runtime owns progress. Worker settlement, verification gates, automatic independent review, the original message and the project panel update without another commander turn.',
+  '- Runtime starts a new turn only when a decision is needed: a review needs an assignee, a review settles and needs adjudication, a gate fails, a dependency/cascade needs action, or a member question arrives.',
+  '- If nextAction=await_user, stop and let the user act (plan approval, pause, or an explicit decision).',
+  '- If a review wake reports reviewDispatch.status=needs_assignment, use dispatch_review with an eligible reviewer; otherwise do not dispatch the same review again.',
+  '- Prefer delegate_task for ordinary worker delegation: it creates one task, dispatches it, and binds the receipt to the original message. Use low-level create_task / dispatch_task only when the task already exists.',
+].join('\n')
+
 const nowIso = () => new Date().toISOString()
 
 function isPidAlive(pid) {
@@ -562,6 +579,9 @@ export function createDesktopSessionManager({
     const projectBinding = session.scope === 'project'
       ? resolvedTools
       : (resolvedTools?.allowHub === true ? resolvedTools : null)
+    const developerInstructions = session.scope === 'project' && session.roleKind === 'commander'
+      ? PROJECT_COMMANDER_DEVELOPER_INSTRUCTIONS
+      : null
     const effectiveCwd = projectBinding?.cwd || session.cwd || defaultCwd || process.cwd()
     session.cwd = effectiveCwd
     session.status = 'connecting'
@@ -803,6 +823,7 @@ export function createDesktopSessionManager({
         prompt: text,
         sandbox: session.sandbox,
         approvals: session.approvals,
+        ...(developerInstructions ? { developerInstructions } : {}),
         ...(wantResume ? { resumeSessionId: session.nativeSessionId, strictResume: true } : {}),
         persistThread: true,
         ...(projectBinding?.dynamicTools?.length ? {

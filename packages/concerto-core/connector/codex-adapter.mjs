@@ -399,7 +399,7 @@ export function createCodexAdapter({ bin = '', defaultCwd = '', planModel = '', 
         try { server?.close?.() } catch { /* ignore */ }
       }
     },
-    start({ cwd, prompt, sandbox = 'read-only', approvals = 'ask', dynamicTools = [], onToolCall = null, onEvent = () => {}, afterTurn = null, resumeSessionId = null, strictResume = false, persistThread = true, effort = 'low' }) {
+    start({ cwd, prompt, sandbox = 'read-only', approvals = 'ask', dynamicTools = [], developerInstructions = null, onToolCall = null, onEvent = () => {}, afterTurn = null, resumeSessionId = null, strictResume = false, persistThread = true, effort = 'low' }) {
       if (!['ask', 'accept', 'decline'].includes(approvals)) throw new Error('approvals must be ask, accept or decline')
       let threadId, turnId, activeTurn = false, cancelRequested = false, text = '', resumed = false
       let planning = Boolean(planModel)
@@ -519,6 +519,7 @@ export function createCodexAdapter({ bin = '', defaultCwd = '', planModel = '', 
                   ...(cwd || defaultCwd ? { cwd: cwd || defaultCwd } : {}),
                   sandbox,
                   approvalPolicy,
+                  ...(typeof developerInstructions === 'string' && developerInstructions.trim() ? { developerInstructions: developerInstructions.trim() } : {}),
                   ...(Array.isArray(dynamicTools) && dynamicTools.length > 0 ? { dynamicTools } : {}),
                 })
               } catch (firstErr) {
@@ -545,6 +546,7 @@ export function createCodexAdapter({ bin = '', defaultCwd = '', planModel = '', 
               sandbox,
               approvalPolicy,
               ephemeral: persistThread === false,
+              ...(typeof developerInstructions === 'string' && developerInstructions.trim() ? { developerInstructions: developerInstructions.trim() } : {}),
               ...(Array.isArray(dynamicTools) && dynamicTools.length > 0 ? { dynamicTools } : {}),
             })
             threadId = thread.thread.id

@@ -1785,11 +1785,27 @@ export function createDesktopApp(options = {}) {
   // 平台托管、网页与自定义 API 成员不占用本机桌面实例，沿用各自已声明的并发规则。
   const ensureSeatLease = createSeatLeaseGuard(agentLease)
 
-  function dispatchResponse(result) {
+  function commanderHandoff(task) {
+    if (!task || !['running', 'review'].includes(task.state)) return {}
+    return {
+      accepted: true,
+      nextAction: 'end_turn',
+      doNotPoll: true,
+      runtimeOwnsProgress: true,
+      autoReview: task.requiresReview !== false,
+      wakeOn: ['execution.settled', 'review.started', 'review.settled', 'decision.required'],
+      handoff: 'Dispatch accepted. Runtime owns progress and will update the original message and project panel. End this assistant turn now; do not call get_task, sleep, or dispatch_review while the worker is running. Runtime will start a new turn only when a decision is required.',
+    }
+  }
+
+  function dispatchResponse(result, teamSessionId = null) {
     // Recording the blockage succeeded; the requested dispatch still failed.
-    return result.ok && result.state === 'blocked'
+    const normalized = result.ok && result.state === 'blocked'
       ? { ...result, ok: false, code: 'capability_mismatch', detail: result.blockedReason }
       : result
+    if (!normalized?.ok || !normalized.taskId || !teamSessionId) return normalized
+    const task = runtime.getTask({ taskId: normalized.taskId }, teamSessionId)?.task ?? null
+    return { ...normalized, ...commanderHandoff(task) }
   }
 
   const tasks = {
@@ -1833,7 +1849,7 @@ export function createDesktopApp(options = {}) {
           executionId: replayedExecution.executionId,
           state: replayedExecution.state,
           ...(replayedExecution.worktree ? { worktree: replayedExecution.worktree } : {}),
-        })
+        }, scope.teamSessionId)
       }
 
       const liveCmdCwd = resolveSessionCwd(host.sessions.get(scope.sessionId))
@@ -1866,7 +1882,7 @@ export function createDesktopApp(options = {}) {
             requestedSkillRefs: input.skillRefs ?? null,
           })
         : null
-      if (replayPrecheck) return dispatchResponse(replayPrecheck)
+      if (replayPrecheck) return dispatchResponse(replayPrecheck, scope.teamSessionId)
 
       const snapshot = runtime.getStatus(scope.teamSessionId)
       const cap = inspectMemberCapabilitySync(scope.teamId, target, snapshot)
@@ -1875,7 +1891,7 @@ export function createDesktopApp(options = {}) {
       if (!access.ok) return access
       const seatScope = seatLeaseScopeOf(scope)
       const seatLease = seatScope ? ensureSeatLease({ scope: seatScope, target, taskId: input.taskId ?? null }) : { ok: true, legacy: true }
-      if (!seatLease.ok) return dispatchResponse(seatLease)
+      if (!seatLease.ok) return dispatchResponse(seatLease, scope.teamSessionId)
       const skillSplit = blockedReason ? { ok: true, runtimeRefs: input.skillRefs, deliveries: [] } : splitGlobalSkillRefs(input.skillRefs, access)
       if (!skillSplit.ok) return skillSplit
       const skillResolved = blockedReason ? null : runtime.resolveSkillRefsForDispatch(scope.teamSessionId, skillSplit.runtimeRefs, {
@@ -2047,7 +2063,7 @@ export function createDesktopApp(options = {}) {
       if (worktree && (!out?.ok || !out?.executionId)) {
         removeGitWorktree(worktree)
       }
-      return dispatchResponse(out)
+      return dispatchResponse(out, scope.teamSessionId)
     },
     async dispatchReview(input, caller = { kind: 'http_api', actorId: 'local-owner' }, automatic = null) {
       const owned = automatic ?? ownedRun(input)
@@ -2359,6 +2375,13 @@ export function createDesktopApp(options = {}) {
         ok: dispatchedCount > 0,
         dispatchedCount,
         failedCount: results.length - dispatchedCount,
+        ...(dispatchedCount > 0 ? {
+          accepted: true,
+          nextAction: 'end_turn',
+          doNotPoll: true,
+          runtimeOwnsProgress: true,
+          handoff: 'All accepted dispatches are owned by Runtime. End this assistant turn now; do not poll get_task or sleep. Runtime will update the original message/project panel and start review when workers settle.',
+        } : {}),
         results,
       }
     },
@@ -3230,6 +3253,19 @@ export function createDesktopApp(options = {}) {
     const receipt = (status, extra = {}) => {
       const after = runtime.getStatus(activeRunId)
       const task = (after?.tasks ?? []).find((t) => t.taskId === taskId) ?? null
+      const next = status === 'dispatched'
+        ? commanderHandoff(task)
+        : (status === 'pending' && ['dependency', 'paused'].includes(extra.gate)
+          ? {
+              accepted: true,
+              nextAction: extra.gate === 'dependency' ? 'end_turn' : 'await_user',
+              doNotPoll: true,
+              runtimeOwnsProgress: true,
+              handoff: extra.gate === 'dependency'
+                ? 'Task accepted and queued on its dependency. Runtime will cascade it when the prerequisite completes; end this turn and do not poll.'
+                : 'Task accepted but dispatch is paused. Runtime will not advance until the user resumes; end this turn and wait for the user.',
+            }
+          : {})
       return {
         ok: true,
         taskId,
@@ -3242,6 +3278,8 @@ export function createDesktopApp(options = {}) {
         ...(extra.waitingOn?.length ? { waitingOn: extra.waitingOn } : {}),
         ...(extra.gate ? { gate: extra.gate } : {}),
         ...(extra.worktreeWarning ? { worktreeWarning: extra.worktreeWarning } : {}),
+        ...(task ? { requiresReview: task.requiresReview !== false } : {}),
+        ...next,
         source,
       }
     }

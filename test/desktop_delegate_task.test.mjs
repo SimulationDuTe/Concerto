@@ -50,6 +50,7 @@ const readline = require('node:readline')
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n')
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity })
 let toolNames = []
+let threadParams = null
 let seq = 0
 let pending = null
 
@@ -64,7 +65,7 @@ function readPlan() {
 }
 
 function finish(turnId, payload) {
-  send({ method: 'item/completed', params: { item: { type: 'agentMessage', text: JSON.stringify(payload) } } })
+  send({ method: 'item/completed', params: { item: { type: 'agentMessage', text: JSON.stringify({ ...payload, threadParams }) } } })
   send({ method: 'turn/completed', params: { threadId: 'thread-delegate', turn: { id: turnId, status: 'completed' } } })
 }
 
@@ -121,6 +122,7 @@ rl.on('line', async (line) => {
   if (msg.method === 'initialize') return send({ id: msg.id, result: { userAgent: 'fixture' } })
   if (msg.method === 'initialized') return undefined
   if (msg.method === 'thread/start') {
+    threadParams = msg.params
     toolNames = (msg.params?.dynamicTools ?? []).map((tool) => tool.name)
     return send({ id: msg.id, result: { thread: { id: 'thread-delegate' } } })
   }
@@ -354,6 +356,11 @@ test('delegate_task creates one task and dispatches it to the named worker from 
   assert.equal(receipt.ok, true, JSON.stringify(receipt))
   assert.equal(receipt.memberId, 'antigravity')
   assert.equal(receipt.status, 'dispatched')
+  assert.equal(receipt.accepted, true)
+  assert.equal(receipt.nextAction, 'end_turn')
+  assert.equal(receipt.doNotPoll, true)
+  assert.match(String(parsed.threadParams?.developerInstructions), /End this assistant turn immediately/)
+  assert.match(String(parsed.threadParams?.developerInstructions), /Do not call get_task/)
   assert.match(String(receipt.taskId), /^task-/)
 
   const snapshot = app.runtime.getStatus(project.runId)
