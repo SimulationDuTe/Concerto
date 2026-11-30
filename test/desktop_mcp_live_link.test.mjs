@@ -232,7 +232,7 @@ test('app_managed 契约：豆包零写盘、只给可复制的 stdio 配置，�
 
     // 诊断：未连线时不是 blocker，给「去应用内配一次」的 hint
     const waiting = buildDesktopDiagnostics({
-      discovery: { agents: [{ id: 'doubao', installed: true, running: true, pids: [7], mcpStatus: 'app_managed' }], platform: 'win32' },
+      discovery: { agents: [{ id: 'doubao', installed: true, launchable: true, running: true, pids: [7], mcpStatus: 'app_managed' }], platform: 'win32' },
       catalog: [doubao],
       junctionStatus: [],
       bridgeCapabilities: { supported: true, platform: 'win32' },

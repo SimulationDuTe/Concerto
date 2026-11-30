@@ -7,7 +7,21 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   const message = JSON.parse(line)
   if (message.method === 'initialize') send({ id: message.id, result: { userAgent: 'fixture' } })
   if (message.method === 'thread/start') send({ id: message.id, result: { thread: { id: 'thread-fixture' } } })
+  if (message.method === 'thread/resume') {
+    if (method === 'resume_fail') {
+      return send({ id: message.id, error: { code: -32600, message: 'no rollout found for thread id' } })
+    }
+    return send({ id: message.id, result: { thread: { id: message.params.threadId || 'thread-fixture', turns: [] } } })
+  }
   if (message.method === 'turn/start') {
+    if (method === 'stream_and_resume') {
+      send({ id: message.id, result: { turn: { id: 'turn-stream' } } })
+      send({ method: 'item/started', params: { item: { id: 'cmd-1', type: 'commandExecution', command: 'echo hi' } } })
+      send({ method: 'item/agentMessage/delta', params: { delta: 'Hello ' } })
+      send({ method: 'item/agentMessage/delta', params: { delta: `from ${message.params.threadId}` } })
+      send({ method: 'item/completed', params: { item: { type: 'agentMessage', text: `Hello from ${message.params.threadId}` } } })
+      return setTimeout(() => send({ method: 'turn/completed', params: { threadId: message.params.threadId, turn: { id: 'turn-stream', status: 'completed' } } }), 10)
+    }
     if (method.startsWith('next_turn_')) {
       if (!questionTurn) {
         questionTurn = 'first-turn'

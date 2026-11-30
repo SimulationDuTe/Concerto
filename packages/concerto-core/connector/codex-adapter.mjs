@@ -17,6 +17,124 @@ import { CONNECTOR_EVENT } from './contract.mjs'
 
 const CLIENT_INFO = { name: 'concerto-connector', title: 'Concerto Connector', version: '0.0.3' }
 
+function normalizeEpochIso(value) {
+  if (typeof value === 'string' && value.trim()) return value.trim()
+  const num = Number(value)
+  if (!Number.isFinite(num) || num <= 0) return new Date().toISOString()
+  return new Date(num < 1e12 ? num * 1000 : num).toISOString()
+}
+
+function extractCodexContentText(content) {
+  if (typeof content === 'string') return content
+  if (!Array.isArray(content)) return ''
+  return content
+    .map((part) => {
+      if (typeof part === 'string') return part
+      if (typeof part?.text === 'string') return part.text
+      if (typeof part?.input_text === 'string') return part.input_text
+      return ''
+    })
+    .filter(Boolean)
+    .join('\n')
+}
+
+export function normalizeCodexThreadSummary(raw) {
+  if (!raw || typeof raw !== 'object' || !raw.id) return null
+  const preview = String(raw.preview ?? '').replace(/\s+/g, ' ').trim()
+  const title = (typeof raw.name === 'string' && raw.name.trim())
+    ? raw.name.trim()
+    : (preview ? preview.slice(0, 72) : `Codex 会话 ${String(raw.id).slice(0, 8)}`)
+  return {
+    nativeSessionId: String(raw.id),
+    title,
+    preview: preview.slice(0, 160),
+    cwd: typeof raw.cwd === 'string' ? raw.cwd : '',
+    model: typeof raw.model === 'string' ? raw.model : '',
+    createdAt: normalizeEpochIso(raw.createdAt),
+    updatedAt: normalizeEpochIso(raw.updatedAt ?? raw.recencyAt ?? raw.createdAt),
+    source: 'codex',
+  }
+}
+
+export function normalizeCodexTurnsToMessages(turns = [], fallbackIso = new Date().toISOString()) {
+  const out = []
+  for (const turn of Array.isArray(turns) ? turns : []) {
+    const turnId = String(turn?.id ?? `turn-${out.length + 1}`)
+    const turnAt = normalizeEpochIso(turn?.completedAt ?? turn?.createdAt ?? fallbackIso)
+    let assistantMsg = null
+    const ensureAssistant = () => {
+      if (!assistantMsg) {
+        assistantMsg = {
+          id: `native-a-${turnId}`,
+          role: 'assistant',
+          text: '',
+          turnId,
+          status: turn?.status === 'failed' ? 'error' : (turn?.status === 'interrupted' ? 'interrupted' : 'completed'),
+          error: turn?.error?.message ? String(turn.error.message) : '',
+          toolEvents: [],
+          createdAt: turnAt,
+          updatedAt: turnAt,
+        }
+        out.push(assistantMsg)
+      }
+      return assistantMsg
+    }
+    for (const item of Array.isArray(turn?.items) ? turn.items : []) {
+      if (!item || typeof item !== 'object') continue
+      if (item.type === 'userMessage') {
+        const text = extractCodexContentText(item.content).trim()
+        if (text) {
+          out.push({
+            id: `native-u-${item.id || turnId}`,
+            role: 'user',
+            text,
+            turnId,
+            status: 'completed',
+            error: '',
+            toolEvents: [],
+            createdAt: turnAt,
+            updatedAt: turnAt,
+          })
+        }
+      } else if (item.type === 'agentMessage') {
+        const text = typeof item.text === 'string' ? item.text : extractCodexContentText(item.content)
+        if (text) {
+          const msg = ensureAssistant()
+          msg.text = msg.text ? `${msg.text}\n\n${text}` : text
+        }
+      } else if (item.type === 'commandExecution') {
+        const msg = ensureAssistant()
+        const rawOut = typeof item.aggregatedOutput === 'string'
+          ? item.aggregatedOutput
+          : (typeof item.stdout === 'string' ? item.stdout : (typeof item.output === 'string' ? item.output : ''))
+        msg.toolEvents.push({
+          id: `te-${item.id || msg.toolEvents.length + 1}`,
+          at: turnAt,
+          kind: 'command',
+          title: String(item.command ?? '命令执行'),
+          status: item.exitCode === 0 ? 'completed' : 'failed',
+          exitCode: Number.isInteger(item.exitCode) ? item.exitCode : null,
+          output: rawOut.slice(0, 1200),
+        })
+      } else if (item.type === 'fileChange') {
+        const msg = ensureAssistant()
+        const paths = Array.isArray(item.changes)
+          ? item.changes.map((c) => c?.path ?? c?.file).filter(Boolean)
+          : (item.path ? [String(item.path)] : [])
+        msg.toolEvents.push({
+          id: `te-${item.id || msg.toolEvents.length + 1}`,
+          at: turnAt,
+          kind: 'file',
+          title: paths.length > 0 ? `文件变更：${paths.join(', ')}` : '文件变更',
+          status: 'completed',
+          paths,
+        })
+      }
+    }
+  }
+  return out
+}
+
 /**
  * 定位 codex 可执行文件：显式配置优先，其次扫描 Codex 安装目录，最后回落到 PATH。
  * 不写死某台机器的绝对路径。
@@ -45,7 +163,7 @@ export function resolveCodexBin(configured = '') {
 function startAppServer({ bin, cwd, timeoutMs, onEvent, onRequest, spawnProcess }) {
   const child = spawnProcess(bin, ['app-server'], { cwd, stdio: ['pipe', 'pipe', 'pipe'] })
   const pending = new Map(), requests = new Map(), waiters = [], events = []
-  let nextId = 0, failure = null, cancelling = false
+  let nextId = 0, failure = null, cancelling = false, stderrTail = ''
   const closed = Promise.withResolvers()
   function fail(error) {
     if (failure) return
@@ -127,8 +245,11 @@ function startAppServer({ bin, cwd, timeoutMs, onEvent, onRequest, spawnProcess 
   })
   child.on('error', fail)
   child.stdin.on('error', fail)
-  child.stderr.resume()
-  child.on('exit', (code, signal) => fail(new Error(`app-server exited: code=${code}, signal=${signal}`)))
+  child.stderr.on('data', (chunk) => { stderrTail = (stderrTail + chunk.toString()).slice(-4000) })
+  child.on('exit', (code, signal) => {
+    const tail = stderrTail.trim()
+    fail(new Error(`app-server exited: code=${code}, signal=${signal}${tail ? `\n${tail}` : ''}`))
+  })
   return { call, waitFor, respond, closed: closed.promise, notify: (method, params) => write({ jsonrpc: '2.0', method, params }),
     pid: Number.isInteger(child.pid) ? child.pid : null,
     expectStop() { cancelling = true; resumeCompletionTimers() },
@@ -142,8 +263,8 @@ export function createCodexAdapter({ bin = '', defaultCwd = '', planModel = '', 
   })
   return {
     id: 'codex', displayName: 'Codex (app-server)',
-    // Advertise the adapter, not every feature measured in a separate backend spike.
-    capabilities: { approval: true, cancel: true, resume: false, dynamicTools: true, nextTurnQuestion: true, midTurnQuestion: Boolean(planModel), streaming: false },
+    // Real local app-server verified: streaming (item/agentMessage/delta) & thread/resume both supported.
+    capabilities: { approval: true, cancel: true, resume: true, dynamicTools: true, nextTurnQuestion: true, midTurnQuestion: Boolean(planModel), streaming: true },
     async probe({ cwd } = {}) {
       let server
       try {
@@ -156,6 +277,54 @@ export function createCodexAdapter({ bin = '', defaultCwd = '', planModel = '', 
       } catch (error) {
         const code = [-32601, -32602].includes(error.rpcCode) ? 'version_mismatch' : 'connector_unavailable'
         return { ok: false, code, detail: error.message }
+      } finally {
+        server?.close()
+      }
+    },
+    async listThreads({ limit = 80, cwd = '' } = {}) {
+      let server
+      try {
+        server = open(cwd, () => {}, async (request, _respond, write) => {
+          await write({ id: request.id, error: { code: -32601, message: 'No tools exposed during listThreads' } })
+        }, Math.min(timeoutMs, 10000))
+        await server.call('initialize', { clientInfo: CLIENT_INFO, capabilities: { experimentalApi: true } })
+        await server.notify('initialized', {})
+        const res = await server.call('thread/list', { limit })
+        const rawList = Array.isArray(res?.data) ? res.data : (Array.isArray(res?.threads) ? res.threads : [])
+        const sessions = rawList.map(normalizeCodexThreadSummary).filter(Boolean)
+        return { ok: true, supported: true, sessions }
+      } catch (error) {
+        return { ok: false, supported: true, code: 'list_failed', detail: String(error?.message || error), sessions: [] }
+      } finally {
+        server?.close()
+      }
+    },
+    async readThread(threadId, { cwd = '' } = {}) {
+      const id = typeof threadId === 'string' ? threadId.trim() : ''
+      if (!id) return { ok: false, code: 'invalid', detail: 'threadId required' }
+      let server
+      try {
+        server = open(cwd, () => {}, async (request, _respond, write) => {
+          await write({ id: request.id, error: { code: -32601, message: 'No tools exposed during readThread' } })
+        }, Math.min(timeoutMs, 12000))
+        await server.call('initialize', { clientInfo: CLIENT_INFO, capabilities: { experimentalApi: true } })
+        await server.notify('initialized', {})
+        const res = await server.call('thread/read', { threadId: id, includeTurns: true })
+        const thread = res?.thread ?? res
+        const summary = normalizeCodexThreadSummary(thread) ?? {
+          nativeSessionId: id,
+          title: `Codex 会话 ${id.slice(0, 8)}`,
+          preview: '',
+          cwd: cwd || '',
+          model: '',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          source: 'codex',
+        }
+        const messages = normalizeCodexTurnsToMessages(thread?.turns ?? [], summary.updatedAt)
+        return { ok: true, session: summary, messages }
+      } catch (error) {
+        return { ok: false, code: 'read_failed', detail: String(error?.message || error) }
       } finally {
         server?.close()
       }
@@ -230,9 +399,9 @@ export function createCodexAdapter({ bin = '', defaultCwd = '', planModel = '', 
         try { server?.close?.() } catch { /* ignore */ }
       }
     },
-    start({ cwd, prompt, sandbox = 'read-only', approvals = 'ask', dynamicTools = [], onToolCall = null, onEvent = () => {}, afterTurn = null }) {
+    start({ cwd, prompt, sandbox = 'read-only', approvals = 'ask', dynamicTools = [], onToolCall = null, onEvent = () => {}, afterTurn = null, resumeSessionId = null, strictResume = false, persistThread = true, effort = 'low' }) {
       if (!['ask', 'accept', 'decline'].includes(approvals)) throw new Error('approvals must be ask, accept or decline')
-      let threadId, turnId, activeTurn = false, cancelRequested = false, text = ''
+      let threadId, turnId, activeTurn = false, cancelRequested = false, text = '', resumed = false
       let planning = Boolean(planModel)
       const plannedQuestions = new Map()
       const began = performance.now()
@@ -240,7 +409,27 @@ export function createCodexAdapter({ bin = '', defaultCwd = '', planModel = '', 
       const server = open(cwd, (message) => {
         const params = message.params ?? {}
         if (message.method === 'item/agentMessage/delta') {
-          text += params.delta ?? ''
+          const delta = typeof params.delta === 'string' ? params.delta : ''
+          if (delta) {
+            text += delta
+            emit({ type: CONNECTOR_EVENT.outputDelta, delta })
+          }
+        } else if (message.method === 'item/started' && params.item && typeof params.item === 'object') {
+          const item = params.item
+          if (item.type === 'commandExecution' || item.type === 'fileChange' || item.type === 'mcpToolCall' || item.type === 'dynamicToolCall') {
+            emit({
+              type: 'execution.progress',
+              itemId: item.id ?? null,
+              kind: item.type,
+              title: String(item.command ?? item.name ?? item.tool ?? item.path ?? item.type),
+              status: 'in_progress',
+            })
+          }
+        } else if (message.method === 'item/commandExecution/outputDelta') {
+          const delta = typeof params.delta === 'string' ? params.delta : ''
+          if (delta) {
+            emit({ type: 'command.delta', itemId: params.itemId ?? null, delta })
+          }
         } else if (message.method === 'item/completed' && params.item?.type === 'agentMessage') {
           text = params.item.text
           emit({ type: CONNECTOR_EVENT.outputMessage, text })
@@ -318,22 +507,62 @@ export function createCodexAdapter({ bin = '', defaultCwd = '', planModel = '', 
           await server.call('initialize', { clientInfo: CLIENT_INFO, capabilities: { experimentalApi: true } })
           emit({ type: 'execution.phase', phase: 'initialize.ack' })
           await server.notify('initialized', {})
-          const thread = await server.call('thread/start', {
-            cwd: cwd || defaultCwd,
-            sandbox,
-            approvalPolicy: approvals === 'decline' ? 'never' : 'on-request',
-            ephemeral: true,
-            ...(Array.isArray(dynamicTools) && dynamicTools.length > 0 ? { dynamicTools } : {}),
+          const wantedResume = typeof resumeSessionId === 'string' && resumeSessionId.trim() ? resumeSessionId.trim() : ''
+          const approvalPolicy = approvals === 'decline' ? 'never' : 'on-request'
+          if (wantedResume) {
+            emit({ type: 'execution.phase', phase: 'thread.resume.sent' })
+            try {
+              let resumedThread
+              try {
+                resumedThread = await server.call('thread/resume', {
+                  threadId: wantedResume,
+                  ...(cwd || defaultCwd ? { cwd: cwd || defaultCwd } : {}),
+                  sandbox,
+                  approvalPolicy,
+                  ...(Array.isArray(dynamicTools) && dynamicTools.length > 0 ? { dynamicTools } : {}),
+                })
+              } catch (firstErr) {
+                if (firstErr?.rpcCode === -32602) {
+                  resumedThread = await server.call('thread/resume', { threadId: wantedResume })
+                } else {
+                  throw firstErr
+                }
+              }
+              threadId = resumedThread?.thread?.id || wantedResume
+              resumed = true
+              emit({ type: 'execution.phase', phase: 'thread.resumed' })
+              emit({ type: 'session.resumed', threadId, nativeSessionRef: { backend: 'codex', sessionId: threadId, pid: server.pid } })
+            } catch (resumeErr) {
+              emit({ type: 'session.resume_failed', previousSessionId: wantedResume, detail: String(resumeErr?.message || resumeErr) })
+              if (strictResume) {
+                return { ok: false, status: 'failed', code: 'resume_failed', detail: String(resumeErr?.message || resumeErr), threadId: wantedResume, text: '' }
+              }
+            }
+          }
+          if (!threadId) {
+            const thread = await server.call('thread/start', {
+              cwd: cwd || defaultCwd,
+              sandbox,
+              approvalPolicy,
+              ephemeral: persistThread === false,
+              ...(Array.isArray(dynamicTools) && dynamicTools.length > 0 ? { dynamicTools } : {}),
+            })
+            threadId = thread.thread.id
+            emit({ type: 'execution.phase', phase: 'thread.ack' })
+          }
+          emit({
+            type: CONNECTOR_EVENT.started,
+            threadId,
+            resumed,
+            ...(server.pid !== null ? { pid: server.pid } : {}),
+            nativeSessionRef: { backend: 'codex', sessionId: threadId, pid: server.pid },
           })
-          threadId = thread.thread.id
-          emit({ type: 'execution.phase', phase: 'thread.ack' })
-          emit({ type: CONNECTOR_EVENT.started, threadId, ...(server.pid !== null ? { pid: server.pid } : {}) })
           let next = { prompt: planning ? `Clarify any missing requirements for this task in Plan mode. Use native user input only if needed, then finish the planning turn. Concerto will start the task turn separately.\n\n${prompt}` : prompt }
           while (next && !cancelRequested) {
             text = ''
             emit({ type: 'execution.phase', phase: 'turn.sent' })
             const turn = await server.call('turn/start', {
-              threadId, input: [{ type: 'text', text: next.prompt }], effort: 'low',
+              threadId, input: [{ type: 'text', text: next.prompt }], effort,
               ...(planModel ? { collaborationMode: { mode: planning ? 'plan' : 'default',
                 settings: { model: planModel, reasoning_effort: null, developer_instructions: null } } } : {}),
             })
@@ -355,17 +584,19 @@ export function createCodexAdapter({ bin = '', defaultCwd = '', planModel = '', 
               next = { prompt: `The planning turn has finished. Execute the original assignment now, using any confirmed answers in the conversation.\n\n${prompt}` }
             } else {
               next = afterTurn ? await Promise.race([
-                afterTurn({ threadId, turnId }), server.closed.then((error) => { throw error }),
+                afterTurn({ threadId, turnId, text: text.trim(), status }), server.closed.then((error) => { throw error }),
               ]) : null
               if (!next && !cancelRequested) return { ok: true, status, text: text.trim(), threadId, turnId }
             }
           }
           return { ok: false, status: 'interrupted', text: text.trim(), threadId, turnId }
         } catch (error) {
-          return { ok: false, status: 'unknown', code: 'execution_unknown', detail: error.message, text }
+          if (cancelRequested) return { ok: false, status: 'interrupted', text: text.trim(), threadId, turnId, detail: 'cancelled' }
+          return { ok: false, status: 'unknown', code: 'execution_unknown', detail: error.message, text, threadId, turnId }
         } finally { server.close() }
       })()
       return { completion,
+        pid: server.pid,
         async respond(requestId, answer) {
           const key = String(requestId)
           if (!plannedQuestions.has(key)) return server.respond(requestId, answer)
@@ -375,7 +606,15 @@ export function createCodexAdapter({ bin = '', defaultCwd = '', planModel = '', 
           await reply
           plannedQuestions.delete(key)
         },
-        async cancel() { cancelRequested = true; server.expectStop(); if (activeTurn) await server.call('turn/interrupt', { threadId, turnId }) },
+        async cancel() {
+          cancelRequested = true
+          server.expectStop()
+          if (activeTurn) {
+            await server.call('turn/interrupt', { threadId, turnId })
+          } else {
+            server.close()
+          }
+        },
         dispose() { server.close() },
       }
     },

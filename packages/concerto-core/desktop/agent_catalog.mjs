@@ -2,7 +2,7 @@
  * 桌面端 Agent 目录（声明式，Phase 5 收口）。
  *
  * 只描述「这台机器上有哪些可以承载 Concerto 席位的桌面端」以及它们的能力边界：
- * - tier: primary（7 款主力）/ candidate（2 款候选）
+ * - tier: primary（主力）/ candidate（候选）
  * - category: ide（编码工作区）/ chat_mcp（对话式 + MCP）/ work_mcp（本地工作端，应用内配 MCP）
  *   / work_lite（本地工作端，无本地 MCP 配置）/ chat_lite（轻量对话，既无 MCP 也无工作区）
  * - capabilities: mcp / protocol / codeWorkspace / canLead / canWork / canReview
@@ -18,6 +18,7 @@
 
 const PRIMARY = 'primary'
 const CANDIDATE = 'candidate'
+export const DESKTOP_WINDOW_WAIT_MS = 30_000
 
 function entry(spec) {
   const mcpConfigPaths = [...(spec.mcpConfigPaths ?? [])]
@@ -45,6 +46,9 @@ function entry(spec) {
     mcpConfigPaths: Object.freeze(mcpConfigPaths),
     skillTargets: Object.freeze((spec.skillTargets ?? []).map((target) => Object.freeze({ kind: target.kind, dir: target.dir }))),
     connectorId: spec.connectorId ?? null,
+    unifiedSession: spec.unifiedSession !== false,
+    nativeEmbedding: true,
+    ...(spec.windowsAppId ? { windowsAppId: spec.windowsAppId } : {}),
     dispatchable: spec.dispatchable !== false,
     source: 'builtin',
     note: spec.note ?? '',
@@ -82,7 +86,8 @@ const CATALOG = Object.freeze([
       { kind: 'skills', dir: '~/.cursor/skills' },
       { kind: 'rules', dir: '~/.cursor/rules' },
     ],
-    note: '以 MCP 配置注入 + 工作区贴合承载；Skill 走标准目录 Junction，另影子投影 `.cursor/rules/concerto-*.mdc`。',
+    connectorId: 'cursor',
+    note: '默认使用 Concerto 统一协议会话（Cursor ACP 或自定义协议/API），保留原厂桌面与 MCP/Skill 能力。',
   }),
   entry({
     id: 'dsh',
@@ -90,27 +95,30 @@ const CATALOG = Object.freeze([
     shortBadge: 'DSH',
     tier: PRIMARY,
     category: 'chat_mcp',
-    capabilities: { mcp: true, protocol: false, codeWorkspace: false, canLead: true, canWork: true, canReview: true },
-    triggerOrder: ['uia', 'cdp'],
+    capabilities: { mcp: true, protocol: true, codeWorkspace: true, canLead: true, canWork: true, canReview: true },
+    triggerOrder: ['protocol', 'uia', 'cdp'],
     processNames: ['DeepSeek Harness.exe', 'dsh'],
     installHints: ['%LOCALAPPDATA%/Programs/DeepSeek Harness', '~/AppData/Local/Programs/DeepSeek Harness'],
     mcpConfigPaths: ['~/.dsh/mcp.json'],
     skillTargets: [{ kind: 'skills', dir: '~/.dsh/skills' }],
-    note: '原 DSH 插件宿主已退役；桌面端以独立应用形式接入。',
+    connectorId: 'dsh',
+    note: '默认使用 Concerto 统一协议会话（`dsh --profile headless --json` 或 OpenAI 兼容 API），保留原厂应用入口。',
   }),
   entry({
     id: 'codex',
-    name: 'Codex CLI',
+    name: 'Codex',
     shortBadge: 'CX',
     tier: PRIMARY,
     category: 'chat_mcp',
     capabilities: { mcp: true, protocol: true, codeWorkspace: true, canLead: true, canWork: true, canReview: true },
     triggerOrder: ['protocol'],
     processNames: ['codex.exe', 'codex'],
+    windowsAppId: 'OpenAI.Codex_2p2nqsd0c76g0!App',
     mcpConfigPaths: ['~/.codex/config.toml'],
     skillTargets: [{ kind: 'skills', dir: '~/.codex/skills' }],
     connectorId: 'codex',
-    note: '命令行协议直连（app-server），可直接派发任务并回传执行流。',
+    unifiedSession: true,
+    note: '默认使用 Concerto 统一协议会话（codex app-server），保留原厂桌面入口与历史数据。',
   }),
   entry({
     id: 'doubao',
@@ -123,6 +131,7 @@ const CATALOG = Object.freeze([
     triggerOrder: ['uia'],
     processNames: ['Doubao.exe', 'doubao'],
     installHints: [
+      '%LOCALAPPDATA%/Doubao/Application/app',
       '%LOCALAPPDATA%/Doubao/Application',
       '%LOCALAPPDATA%/Programs/Doubao',
       '~/AppData/Local/Doubao/Application',
@@ -146,7 +155,8 @@ const CATALOG = Object.freeze([
     mcpConfigPaths: ['~/AppData/Roaming/Claude/claude_desktop_config.json'],
     skillTargets: [{ kind: 'skills', dir: '~/.claude/skills' }],
     connectorId: 'claude',
-    note: 'Claude Code CLI 协议通道已接入；桌面窗口贴合与 MCP 注入均已打通。',
+    unifiedSession: true,
+    note: '默认使用 Concerto 统一协议会话（Claude Code stream-json），保留原厂桌面入口与 MCP 注入。',
   }),
   entry({
     id: 'trae',
@@ -161,6 +171,32 @@ const CATALOG = Object.freeze([
     mcpConfigPaths: ['~/.trae/mcp.json'],
     skillTargets: [{ kind: 'skills', dir: '~/.trae/skills' }],
     note: 'IDE 工作区端：适合工作者与审查者席位。',
+  }),
+  entry({
+    id: 'workbuddy',
+    name: 'WorkBuddy',
+    shortBadge: 'WB',
+    tier: PRIMARY,
+    category: 'work_lite',
+    capabilities: { codeWorkspace: true },
+    processNames: ['WorkBuddy.exe', 'WorkBuddyAI.exe', 'WorkBuddy AI.exe', 'workbuddy-ai.exe'],
+    installHints: ['%LOCALAPPDATA%/Programs/WorkBuddy', '%LOCALAPPDATA%/Programs/WorkBuddy AI', '%LOCALAPPDATA%/Programs/WorkBuddyAI'],
+    dispatchable: false,
+    note: '腾讯 WorkBuddy 桌面界面可在工作台内打开。',
+  }),
+  entry({
+    id: 'opencode',
+    name: 'OpenCode',
+    shortBadge: 'OC',
+    tier: PRIMARY,
+    category: 'ide',
+    capabilities: { protocol: true, codeWorkspace: true, canLead: true, canWork: true, canReview: true },
+    triggerOrder: ['protocol'],
+    processNames: ['OpenCode.exe', 'opencode-desktop.exe'],
+    installHints: ['%LOCALAPPDATA%/Programs/ai.opencode.desktop'],
+    connectorId: 'opencode',
+    unifiedSession: true,
+    note: '默认使用 Concerto 统一协议会话（OpenCode ACP），保留原厂桌面入口与历史数据。',
   }),
   entry({
     id: 'huawei-madao',
@@ -186,7 +222,7 @@ const CATALOG = Object.freeze([
       { kind: 'skills', dir: '~/.madao/skills' },
       { kind: 'skills', dir: '~/.codearts/skills' },
     ],
-    note: '候选端（Phase 5 正式派发）：IDE 工作区 + 标准 MCP 配置；保留候选徽章以便与 7 款主力区分。',
+    note: '候选端（Phase 5 正式派发）：IDE 工作区 + 标准 MCP 配置。',
   }),
   entry({
     id: 'kiro',
@@ -203,7 +239,8 @@ const CATALOG = Object.freeze([
       { kind: 'skills', dir: '~/.kiro/skills' },
       { kind: 'rules', dir: '~/.kiro/steering' },
     ],
-    note: '候选端（Phase 5 正式派发）：规格驱动开发，Skill 走 Junction，`.kiro/steering` 走受管投影。',
+    connectorId: 'kiro',
+    note: '默认使用 Concerto 统一协议会话（Kiro CLI ACP 或自定义协议/API），保留 `.kiro/steering` 投影。',
   }),
 ])
 

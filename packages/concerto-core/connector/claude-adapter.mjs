@@ -23,10 +23,40 @@ function safeKill(child) {
   } catch { /* ignore */ }
 }
 
+const READONLY_DISALLOWED_TOOLS = ['Write', 'Edit', 'MultiEdit', 'NotebookEdit']
+const READONLY_BASE_ALLOWED_TOOLS = ['Read', 'Glob', 'Grep', 'Bash']
+
 function mapPermissionMode(sandbox, approvals) {
-  if (sandbox === 'read-only') return 'plan'
+  if (sandbox === 'read-only') return 'dontAsk'
   if (sandbox === 'danger-full-access') return 'bypassPermissions'
   return approvals === 'accept' ? 'bypassPermissions' : 'acceptEdits'
+}
+
+export function buildClaudeCliArgs({
+  sandbox = 'read-only',
+  approvals = 'ask',
+  lastSessionId = null,
+  mcpConfigPath = null,
+  dynamicTools = [],
+} = {}) {
+  const mcpToolNames = Array.isArray(dynamicTools)
+    ? dynamicTools.map((t) => (typeof t?.name === 'string' && t.name.trim() ? `mcp__concerto__${t.name.trim()}` : '')).filter(Boolean)
+    : []
+  const args = [
+    '-p',
+    '--verbose',
+    '--output-format', 'stream-json',
+    '--permission-mode', mapPermissionMode(sandbox, approvals),
+    ...(lastSessionId ? ['--resume', lastSessionId] : []),
+    ...(mcpConfigPath ? ['--mcp-config', mcpConfigPath, '--strict-mcp-config'] : []),
+  ]
+  if (sandbox === 'read-only') {
+    args.push('--disallowedTools', READONLY_DISALLOWED_TOOLS.join(','))
+    args.push('--allowedTools', [...READONLY_BASE_ALLOWED_TOOLS, ...mcpToolNames].join(','))
+  } else if (mcpConfigPath && mcpToolNames.length > 0) {
+    args.push('--allowedTools', mcpToolNames.join(','))
+  }
+  return args
 }
 
 export function createClaudeAdapter({ bin = '', defaultCwd = '', probeTimeoutMs = 6000 } = {}) {
@@ -128,7 +158,7 @@ export function createClaudeAdapter({ bin = '', defaultCwd = '', probeTimeoutMs 
       }
     },
 
-    start({ cwd, prompt, sandbox = 'read-only', approvals = 'ask', dynamicTools, onToolCall, onEvent, afterTurn, resumeSessionId = null } = {}) {
+    start({ cwd, prompt, sandbox = 'read-only', approvals = 'ask', dynamicTools, onToolCall, onEvent, afterTurn, resumeSessionId = null, strictResume = false } = {}) {
       const resolved = resolveBin()
       if (!resolved) {
         throw new Error('未找到 claude 可执行文件，请先安装 Claude Code CLI 或在插件配置中指定路径')
@@ -161,14 +191,13 @@ export function createClaudeAdapter({ bin = '', defaultCwd = '', probeTimeoutMs 
             accumulatedText = ''
             let resultEvent = null
             const toolCalls = new Map()
-            const cliArgs = [
-              '-p',
-              '--verbose',
-              '--output-format', 'stream-json',
-              '--permission-mode', mapPermissionMode(sandbox, approvals),
-              ...(lastSessionId ? ['--resume', lastSessionId] : []),
-              ...(mcpConfigPath ? ['--mcp-config', mcpConfigPath] : []),
-            ]
+            const cliArgs = buildClaudeCliArgs({
+              sandbox,
+              approvals,
+              lastSessionId,
+              mcpConfigPath,
+              dynamicTools,
+            })
 
             emit({ type: 'execution.phase', phase: lastSessionId ? 'spawn.resume' : 'spawn' })
             child = spawnCrossPlatform(resolved, cliArgs, {
@@ -197,8 +226,11 @@ export function createClaudeAdapter({ bin = '', defaultCwd = '', probeTimeoutMs 
               if (msg.type === 'system' && msg.subtype === 'init') {
                 if (!startedEmitted) {
                   startedEmitted = true
+                  const resumed = Boolean(resumeSessionId && lastSessionId)
+                  if (resumed) emit({ type: 'session.resumed', sessionId: lastSessionId })
                   emit({
                     type: CONNECTOR_EVENT.started,
+                    resumed,
                     nativeSessionRef: {
                       backend: 'claude',
                       sessionId: lastSessionId,
@@ -284,6 +316,10 @@ export function createClaudeAdapter({ bin = '', defaultCwd = '', probeTimeoutMs 
 
             if (resultEvent?.is_error || (code !== 0 && !resultEvent)) {
               const detail = resultEvent?.result || stderrBuf.trim() || `Claude Code exited with code=${code} signal=${signal}`
+              if (strictResume && resumeSessionId && !startedEmitted) {
+                emit({ type: 'session.resume_failed', previousSessionId: resumeSessionId, detail })
+                return { ok: false, status: 'failed', code: 'resume_failed', detail, text: finalText }
+              }
               emit({ type: CONNECTOR_EVENT.failed, detail })
               return { ok: false, status: 'failed', detail, text: finalText }
             }
@@ -315,6 +351,7 @@ export function createClaudeAdapter({ bin = '', defaultCwd = '', probeTimeoutMs 
 
       return {
         completion,
+        get pid() { return child?.pid ?? null },
         async cancel() {
           cancelRequested = true
           safeKill(child)

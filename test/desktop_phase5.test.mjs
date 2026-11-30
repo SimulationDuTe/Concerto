@@ -35,6 +35,8 @@ function tmpDir(prefix) {
 
 /** 完全离线的本机探测替身：只有 kiro 被 where 找到，进程快照里有一个 Cursor。 */
 function offlineProbe({ running = ['Cursor.exe'], installedBins = ['kiro'] } = {}) {
+  const windows = running.map((name, index) => ({ pid: 4200 + index, path: 'C:\\fake\\' + name }))
+  const candidates = [...windows.map((window) => window.path), ...installedBins.map((name) => 'C:\\fake\\' + name + '.exe')]
   const execCommand = (command, args = []) => {
     if (command === 'tasklist') {
       const rows = running.map((name, index) => `"${name}","${4200 + index}","Console","1","1,024 K"`)
@@ -47,9 +49,12 @@ function offlineProbe({ running = ['Cursor.exe'], installedBins = ['kiro'] } = {
       }
       return { ok: false, stdout: '', stderr: 'INFO: not found' }
     }
+    if (command === 'powershell.exe' && args.at(-1).includes('$uninstallRoots')) {
+      return { ok: true, stdout: JSON.stringify({ candidates, windows }) }
+    }
     return { ok: false, stdout: '', stderr: `unexpected command ${command}` }
   }
-  const fileExists = () => false
+  const fileExists = (path) => candidates.includes(path)
   const readText = () => { throw new Error('no config in offline fixture') }
   return { execCommand, fileExists, readText }
 }
@@ -81,7 +86,7 @@ const ACME_MANIFEST = Object.freeze({
 
 test('huawei-madao and kiro are fully declared, dispatchable candidates with mcp + skill targets', () => {
   const catalog = buildAgentCatalog()
-  assert.equal(catalog.length, 9)
+  assert.equal(catalog.length, 11)
   assert.equal(candidateAgents(catalog).length, 2)
 
   for (const id of ['huawei-madao', 'kiro']) {
@@ -181,7 +186,7 @@ test('loading <stateDir>/agents tolerates corrupt files, duplicate ids and built
     assert.deepEqual(readdirSync(join(stateDir, 'agents')).sort(), before)
 
     const merged = mergeAgentCatalog(buildAgentCatalog(), loaded.agents)
-    assert.equal(merged.length, 10)
+    assert.equal(merged.length, 12)
     assert.equal(merged.filter((agent) => agent.id === 'acme-ide').length, 1)
 
     // 不存在的目录：不是错误，返回空集。
@@ -226,7 +231,7 @@ test('diagnostics composer reports install/process/mcp/skill/trigger readiness p
     assert.equal(report.ok, true)
     assert.equal(report.readOnly, true)
     assert.equal(report.phase, 5)
-    assert.equal(report.agents.length, 9)
+    assert.equal(report.agents.length, 11)
 
     const kiro = report.agents.find((agent) => agent.id === 'kiro')
     assert.equal(kiro.installed, true)
@@ -235,18 +240,26 @@ test('diagnostics composer reports install/process/mcp/skill/trigger readiness p
     assert.deepEqual(kiro.trigger.available, ['cdp', 'uia'])
     assert.equal(kiro.readiness.level, 'partial')
 
-    // Cursor 未命中安装路径但进程在跑：按进程判定已安装，只降级为 partial 并在 hints 里说明。
+    // Cursor 通过 Windows 应用注册记录匹配实际运行中的桌面窗口。
     const cursor = report.agents.find((agent) => agent.id === 'cursor')
     assert.equal(cursor.installed, true)
     assert.equal(cursor.running, true)
     assert.equal(cursor.readiness.level, 'partial')
-    assert.ok(cursor.readiness.hints.some((line) => line.includes('按运行中的进程判定')))
+    assert.ok(cursor.readiness.hints.some((line) => line.includes('Skill 分类映射')))
 
     // 既没装也没跑（dsh）才是真正的未接入。
     const dsh = report.agents.find((agent) => agent.id === 'dsh')
     assert.equal(dsh.installed, false)
     assert.equal(dsh.readiness.level, 'blocked')
     assert.ok(dsh.readiness.blockers.some((line) => line.includes('安装')))
+    const workbuddy = getCatalogAgent('workbuddy', catalog)
+    const falseInstall = buildDesktopDiagnostics({
+      catalog: [workbuddy],
+      discovery: { platform: 'win32', agents: [{ id: 'workbuddy', installed: true, launchable: false, executablePath: 'C:\\Data\\WorkBuddy' }] },
+    }).agents[0]
+    assert.equal(falseInstall.installed, false)
+    assert.equal(falseInstall.executablePath, null)
+    assert.equal(falseInstall.readiness.level, 'blocked')
 
     const doubao = report.agents.find((agent) => agent.id === 'doubao')
     assert.equal(doubao.mcp.status, 'app_managed')
@@ -260,7 +273,7 @@ test('diagnostics composer reports install/process/mcp/skill/trigger readiness p
     assert.equal(doubao.skill.targets.length, 1, '豆包工作端应曝光 Skill 投放目标')
     assert.equal(doubao.readiness.hints.some((line) => line.includes('Skill 分类映射')), true, '有 Skill 目标但未映射时应提示补齐')
 
-    assert.equal(report.summary.total, 9)
+    assert.equal(report.summary.total, 11)
     assert.equal(report.summary.running, 1)
     assert.equal(report.bridge.probe.pid, 991)
     assert.equal(report.bridge.userIdleMs, 1234)
@@ -329,9 +342,9 @@ test('desktop phase-5 routes register custom manifests and expose read-only diag
 
     const boot = await (await call('/desktop/bootstrap')).json()
     assert.equal(boot.desktop.phase, 5)
-    assert.equal(boot.desktop.agentsManifest.builtin, 9)
+    assert.equal(boot.desktop.agentsManifest.builtin, 11)
     assert.equal(boot.desktop.agentsManifest.custom, 1)
-    assert.equal(boot.desktop.agentsManifest.total, 10)
+    assert.equal(boot.desktop.agentsManifest.total, 12)
     assert.equal(boot.desktop.agentsManifest.errors.some((error) => error.code === 'invalid_json'), true)
     assert.equal(boot.agents.some((agent) => agent.id === 'acme-ide' && agent.source === 'manifest'), true)
     assert.equal(boot.desktop.diagnostics.readOnly, true)
@@ -359,8 +372,8 @@ test('desktop phase-5 routes register custom manifests and expose read-only diag
     const diag = await diagRes.json()
     assert.equal(diag.ok, true)
     assert.equal(diag.diagnostics.readOnly, true)
-    assert.equal(diag.diagnostics.agents.length, 10)
-    assert.equal(diag.diagnostics.summary.total, 10)
+    assert.equal(diag.diagnostics.agents.length, 12)
+    assert.equal(diag.diagnostics.summary.total, 12)
     assert.equal(diag.diagnostics.global.secrets >= 1, true)
     const acme = diag.diagnostics.agents.find((agent) => agent.id === 'acme-ide')
     assert.equal(acme.installed, true)
@@ -446,9 +459,9 @@ test('diagnose-desktop --json runs offline against an isolated home and writes n
     assert.equal(report.readOnly, true)
     assert.equal(report.phase, 5)
     assert.equal(report.platform, 'linux')
-    assert.equal(report.agents.length, 9)
+    assert.equal(report.agents.length, 11)
     assert.equal(report.agents.every((agent) => agent.installed === false), true)
-    assert.equal(report.summary.total, 9)
+    assert.equal(report.summary.total, 11)
     // 零写盘：即使 stateDir 中有损坏 JSON，readOnly 诊断也不得重命名或创建任何文件。
     mkdirSync(stateDir, { recursive: true })
     writeFileSync(join(stateDir, 'skills-index.json'), '{ corrupt', 'utf8')

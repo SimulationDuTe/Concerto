@@ -9,6 +9,10 @@
  * 1. 旧模式（完全兼容）：环境变量 CONCERTO_MCP_URL + CONCERTO_MCP_TOKEN 齐备时，启动即固定端点。
  * 2. 自动发现（--auto / CONCERTO_HUB_FILE / --hub=…）：每次请求现读 hub.json，Concerto 重启换端口、换令牌
  *    后无需重启本代理；端点文件缺失或 Concerto 未启动时返回 -32000 的 JSON-RPC error，绝不退出。
+ *
+ * 对外指挥模式（--external）：
+ * - 地址只从 external-hub.json 读取，项目凭证只从本授权专属 credential 文件读取；
+ * - 两者分开保存，代理不读取成员 hub.json，也不把项目 token 写进端点文件或日志。
  */
 import { readFile } from 'node:fs/promises'
 import os from 'node:os'
@@ -22,12 +26,16 @@ const argValue = (name) => {
   return hit ? hit.slice(prefix.length) : ''
 }
 
+const externalMode = argv.includes('--external')
 const autoMode = argv.includes('--auto') || Boolean(process.env.CONCERTO_HUB_FILE) || Boolean(argValue('hub'))
 const agentId = argValue('agent') || process.env.CONCERTO_AGENT_ID || ''
-const hubFile = argValue('hub') || process.env.CONCERTO_HUB_FILE || join(os.homedir(), '.concerto', 'hub.json')
+const credentialFile = argValue('credential-file') || process.env.CONCERTO_EXTERNAL_CREDENTIAL_FILE || ''
+const hubFile = externalMode
+  ? (argValue('external-hub') || process.env.CONCERTO_EXTERNAL_HUB_FILE || join(os.homedir(), '.concerto', 'external-hub.json'))
+  : (argValue('hub') || process.env.CONCERTO_HUB_FILE || join(os.homedir(), '.concerto', 'hub.json'))
 
 let fixedEndpoint = null
-if (!autoMode) {
+if (!autoMode && !externalMode) {
   const url = process.env.CONCERTO_MCP_URL
   const token = process.env.CONCERTO_MCP_TOKEN
   if (!url || !token) {
@@ -35,6 +43,10 @@ if (!autoMode) {
     process.exit(1)
   }
   fixedEndpoint = { url, token }
+}
+if (externalMode && !credentialFile) {
+  process.stderr.write('[concerto-mcp-proxy] --credential-file is required with --external\n')
+  process.exit(1)
 }
 
 function errorFor(id, code, message) {
@@ -66,12 +78,41 @@ async function currentEndpoint() {
     hint.concertoOffline = true
     throw hint
   }
-  if (!hub || typeof hub.url !== 'string' || !hub.url || typeof hub.token !== 'string' || !hub.token) {
-    const hint = new Error(`端点文件缺少 url/token：${hubFile}（请重启 Concerto 桌面端重写该文件）`)
+  if (!hub || typeof hub.url !== 'string' || !hub.url) {
+    const hint = new Error(`端点文件缺少 url：${hubFile}（请重启 Concerto 桌面端重写该文件）`)
     hint.concertoOffline = true
     throw hint
   }
-  return { url: hub.url, token: hub.token }
+  if (!externalMode) {
+    if (typeof hub.token !== 'string' || !hub.token) {
+      const hint = new Error(`端点文件缺少 token：${hubFile}（请重启 Concerto 桌面端重写该文件）`)
+      hint.concertoOffline = true
+      throw hint
+    }
+    return { url: hub.url, token: hub.token }
+  }
+  let credentialText
+  try {
+    credentialText = await readFile(credentialFile, 'utf8')
+  } catch {
+    const hint = new Error(`找不到项目授权凭证：${credentialFile}（请确认该授权仍有效）`)
+    hint.concertoOffline = true
+    throw hint
+  }
+  let credential
+  try {
+    credential = JSON.parse(credentialText)
+  } catch {
+    const hint = new Error(`项目授权凭证损坏：${credentialFile}`)
+    hint.concertoOffline = true
+    throw hint
+  }
+  if (!credential || typeof credential.token !== 'string' || !credential.token) {
+    const hint = new Error(`项目授权凭证缺少 token：${credentialFile}`)
+    hint.concertoOffline = true
+    throw hint
+  }
+  return { url: hub.url, token: credential.token }
 }
 
 async function forward(line) {

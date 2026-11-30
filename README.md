@@ -30,20 +30,21 @@
 - **拖拽选角舞台**：顶栏项目切换、成员光珠轨与三角色舞台（指挥者 / 工作者 / 审查者），从 Agent 目录拖拽上座即可组队；同一 Agent 不会被重复占位。
 - **席位租约**：一个 Agent 在同一时刻只服务一个项目，冲突时按 FIFO 排队并展示阻塞者，释放后自动交接。
 - **多引擎连接器**：Codex App-Server、Claude Code、ACP（Antigravity / Gemini CLI / OpenCode）、无头 CLI 及自定义 OpenAI 兼容 API，并自动为外部 Agent 注入作用域隔离的本地 MCP Bridge。
-- **本机 7+2 端只读扫描**：一次扫描拿到 9 款桌面端的安装路径、运行 PID 与 MCP 配置状态；15 秒缓存、依赖可注入、单端异常只落错误不影响其他端。
+- **本机桌面端只读扫描**：检测安装路径、运行 PID 与 MCP 配置状态。Windows 支持从安装目录、开始菜单和应用注册记录查找桌面程序。
 - **一键 MCP 接线**：把 `concerto` 条目幂等注入 JSON / TOML 配置（只动这一条，其余原样保留），写前双备份、同目录原子写，支持预览 / 移除 / 回滚。
 - **常驻 MCP Hub**：本机 `POST /concerto/mcp` 暴露 `initialize` / `tools/list` / `tools/call`，外部客户端用同一个 27 件工具集取任务、报进度；未送达的插话随任意工具结果顺路带回并标记已送达。
 - **Git 隔离与堆叠 Worktree**：并行写任务自动创建隔离分支与 worktree，下游依赖任务可基于上游分支堆叠开发，支持一键拓扑合并与清理。
 - **可审计运行时状态机**：由 SQLite 持久化驱动计划审批门禁（`planGate`）、任务状态、执行归属、独立审查与 `unknown` 异常裁决。
 - **实时可控体验**：执行地图（Dagre 自动布局、依赖/堆叠边区分、链路高亮）、双通道插话（QuickAsk）、界面动作轻回执。
-- **Win32 窗口贴合（零 SetParent）**：外部端窗口按 DPI 精确贴合中央占位区，主窗口移动/缩放 16ms 节流跟随，切 Tab 隐藏、退出还原，中文输入法与 GPU 渲染不受影响。
+- **Win32 窗口管理**：桌面端随画布切换、最小化和恢复。主动脱离会还原窗口位置。关闭工作台时，先请求关闭托管窗口，再确认对应的应用进程已退出。仍有应用等待保存或拒绝退出时，工作台会提示。
+- **原生桌面标签**：已安装的内置 Windows Agent 可以在右侧子窗格中打开，切换时保留同一个原生窗口。Codex 任务走 app-server，OpenCode 任务可走 ACP，WorkBuddy 支持桌面界面。
 - **分级安全触发**：协议直连 → CDP 无焦点 → UIA 三道门（进程名核验 + 系统空闲 ≥800ms + 剪贴板 150ms 还原），顶部常驻「暂停自动唤醒」熔断。
 - **豆包轻回流**：无 MCP 端下发 `concerto-result` 结构化围栏，回卷自动解析成清单 / 表格 / 思维导图 / 流程图，拿不到结构化结果时强制 `checksPassed=false`。
 - **全局 Skill 分类唯一真源**：`~/.concerto/skills/<id>/SKILL.md` + 6 大内置分类，按分类用**子目录级 NTFS Junction** 精准投放（磁盘永远一份），异构端（`.cursor/rules`、`.kiro/steering`）走受管只读投影。
 - **MCP 唯一真源 + 聚合网关**：`~/.concerto/mcp.json` + `0600` 密库；上游 stdio/http 懒启动、空闲回收、退出整树清理，默认懒发现元工具（`concerto_search_global_tools` / `concerto_call_global_tool` / `concerto_list_skills` / `concerto_read_skill`）防 Token 爆炸，各端可一键收敛为只连 `concerto` 并保留 `.orig.bak`。
 - **一键聚合 `/concerto-harvest`**：只读采矿 → 本地把密钥替换为 `{{SECRET_REF_N}}` → 任一模型归类去重 → 结构化预览确认 → 原子切换唯一真源（可一键回滚）。
-- **7+2 端 + 自定义 Manifest**：华为码道 / Kiro 已正式可选可派发；把 `<stateDir>/agents/<id>.json` 丢进目录即可零改码热注册新桌面端（id 冲突保护、坏文件容错）。
-- **本机联调只读体检**：`npm run diagnose:desktop`（`--json` 可选）与 `GET /desktop/diagnostics` 输出 9 端「安装 / 进程 / MCP / Skill 映射 / 触发通道 / 就绪度」矩阵，零写盘、零窗口操作。
+- **桌面目录与自定义 Manifest**：华为码道与 Kiro 可入座派发。把 `<stateDir>/agents/<id>.json` 放进目录即可注册自定义桌面端。
+- **本机联调只读体检**：`npm run diagnose:desktop`（`--json` 可选）与 `GET /desktop/diagnostics` 输出「安装 / 进程 / MCP / Skill 映射 / 触发通道 / 就绪度」矩阵，零写盘、零窗口操作。
 - **项目记忆与工作流 Skill**：支持可复用的项目级 Skill、经验记录与跨项目 JSON 导入导出。
 
 ---

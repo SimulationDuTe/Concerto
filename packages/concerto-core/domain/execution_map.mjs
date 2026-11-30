@@ -88,6 +88,7 @@ function normalizeTaskStatus(task, activeExec, pendingRequest) {
   if (state === 'review') return 'review'
   const viewState = collapse(task?.viewState)
   if (viewState === 'review') return 'review'
+  if (viewState === 'awaiting_claim') return 'awaiting_claim'
   if (pendingRequest?.kind === 'approval') return 'waiting_approval'
   if (activeExec) {
     if (activeExec.state === 'waiting_approval') return 'waiting_approval'

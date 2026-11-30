@@ -81,6 +81,22 @@ const fail = (code, detail) => ({ ok: false, code, ...(detail === undefined ? {}
 const dispatchPausedDetail = '团队已暂停新派发，请先恢复派发。'
 const planApprovalRequired = '请先在团队页确认当前计划版本，再创建或派发任务。'
 
+/**
+ * 核对 `statSync(path)` 与 `fstatSync(fd)` 是否指向同一文件。
+ * Windows + Electron 35（Node 22/ASAR 补丁）下 `statSync(path).dev` 常为 `0`，
+ * 而 `fstatSync(fd).dev` 返回真实卷序列号，两者 `ino` 一致；因此仅在两端 `dev` 均非 0 时比较 `dev`，
+ * 当任一侧 `dev === 0` 时改以 `ino + size + mtimeMs` 联合防御 TOCTOU 替换。
+ */
+export function isSameFileStat(located, opened) {
+  if (!located?.isFile?.() || !opened?.isFile?.()) return false
+  if (opened.ino !== located.ino) return false
+  if (located.dev !== 0 && opened.dev !== 0 && opened.dev !== located.dev) return false
+  if ((located.dev === 0 || opened.dev === 0) && (opened.size !== located.size || opened.mtimeMs !== located.mtimeMs)) {
+    return false
+  }
+  return true
+}
+
 function workspaceArtifact(ref, cwd) {
   if (!cwd) return null
   const path = ref.startsWith('file:') ? ref.slice(5) : ref
@@ -98,7 +114,7 @@ function workspaceArtifact(ref, cwd) {
     if (!located.isFile()) return null
     fd = openSync(file, 'r')
     const before = fstatSync(fd)
-    if (!before.isFile() || before.dev !== located.dev || before.ino !== located.ino) return null
+    if (!isSameFileStat(located, before)) return null
     const hash = createHash('sha256'), buffer = Buffer.allocUnsafe(64 * 1024)
     for (let offset = 0; offset < before.size;) {
       const read = readSync(fd, buffer, 0, Math.min(buffer.length, before.size - offset), offset)
@@ -646,15 +662,29 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     const writeScope = activeExec?.writeScope ?? task.writeScope ?? null
     const worktree = activeExec?.worktree ?? task.worktree ?? null
     const worktreeFallback = activeExec?.worktreeFallback ?? task.worktreeFallback ?? null
+    const workerChannel = activeExec?.workerChannel ?? task.workerChannel ?? null
+    const claimState = workerChannel === 'mcp'
+      ? (activeExec
+        ? (activeExec.claimedAt ? 'claimed' : (activeExec.state === 'running' ? 'awaiting_claim' : activeExec.state))
+        : (task.state === 'blocked' ? 'blocked' : 'not_dispatched'))
+      : null
     return {
       ...task,
       writeScope,
       worktree: worktree ? structuredClone(worktree) : null,
       worktreeFallback: worktreeFallback ? structuredClone(worktreeFallback) : null,
       worktreeWarning: task.worktreeWarning ? structuredClone(task.worktreeWarning) : null,
+      ...(workerChannel ? { workerChannel } : {}),
+      ...(workerChannel === 'mcp' ? {
+        claimState,
+        claimedAt: activeExec?.claimedAt ?? null,
+        claimedBy: activeExec?.claimedBy ?? null,
+      } : {}),
       requiresReview: task.reviewPolicy?.requiresReview ?? frozenReviewPolicy(state, task.commanderRequiresReview ?? task.requiresReview, task.reviewExemption).requiresReview,
       dispatchBudget: budget,
-      viewState: budget.blockedReason && viewState !== 'unknown' ? 'blocked' : viewState,
+      viewState: budget.blockedReason && viewState !== 'unknown'
+        ? 'blocked'
+        : (claimState === 'awaiting_claim' && viewState !== 'unknown' ? 'awaiting_claim' : viewState),
       blockedReason: budget.blockedReason ?? task.blockedReason ?? null,
     }
   }
@@ -715,6 +745,14 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
         reviewDispatch: t.reviewDispatch ?? null,
         executionId: t.executionId ?? null,
         memberId: t.memberId ?? null,
+        preferredMemberId: t.preferredMemberId ?? null,
+        ...(t.workerChannel ? { workerChannel: t.workerChannel } : {}),
+        ...(t.workerChannel === 'mcp' ? {
+          claimState: t.claimState ?? null,
+          claimedAt: t.claimedAt ?? null,
+          claimedBy: t.claimedBy ?? null,
+        } : {}),
+        delegationSource: t.delegationSource ?? null,
         viewState: t.viewState,
         progress: (t.progress ?? []).slice(-5),
         blockedReason: t.blockedReason,
@@ -737,7 +775,12 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
           }
         }),
         checklistChanges: checklistChangesForTask(state, t),
-        deliveryHistory: (t.events ?? []).filter((event) => ['result.submitted', 'review.submitted'].includes(event.type)),
+        deliveryHistory: (t.events ?? []).filter((event) => [
+          'result.submitted',
+          'review.submitted',
+          'verification.passed',
+          'verification.failed',
+        ].includes(event.type)),
         ...(t.viewObjectVersions ? { viewObjectVersions: structuredClone(t.viewObjectVersions) } : {}),
         needsAdjudication: t.needsAdjudication === true,
         retryCwd: t.retryCwd ?? null,
@@ -997,6 +1040,7 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
       acceptance: payload.acceptance,
       dependsOn: payload.dependsOn,
       assigneeRole: payload.assigneeRole,
+      ...(payload.preferredMemberId ? { preferredMemberId: String(payload.preferredMemberId) } : {}),
       requiredViews,
       commanderRequiresReview: payload.requiresReview === true,
       requiresReview: frozenReviewPolicy(state, payload.requiresReview).requiresReview,
@@ -1484,7 +1528,18 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     const evidence = new Map()
     const addView = (view) => {
       const ref = `${view.type}:${view.id}@v${view.version}`
-      evidence.set(ref, { kind: 'view', ref, id: view.id, version: view.version, authorId: view.authorId, updatedBy: view.updatedBy, executionId: view.executionId ?? null })
+      // 固定版本证据同时冻结展示元数据：聊天卡只读这份投影，不回到“当前最新版”猜标题。
+      evidence.set(ref, {
+        kind: 'view',
+        type: view.type,
+        ref,
+        id: view.id,
+        version: view.version,
+        title: view.title || view.id,
+        authorId: view.authorId,
+        updatedBy: view.updatedBy,
+        executionId: view.executionId ?? null,
+      })
     }
     const specs = evaluateRequiredViews({ teamRequiredViews: state.metadata?.requiredViews, tasks: [task] }).requiredViews
     for (const spec of specs.filter((entry) => entry.requiredForAcceptance)) {
@@ -1494,7 +1549,7 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
       }
       addView(view)
     }
-    const cwd = execution.writeScope || state.metadata?.cwd
+    const cwd = execution.worktree?.path || execution.writeScope || state.metadata?.cwd
     for (const raw of refs) {
       const ref = raw.trim()
       const match = FEEDBACK_VIEW_REF_RE.exec(ref)
@@ -1738,7 +1793,7 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
       return fail('precondition_failed', 'a verified structured delivery is required')
     }
     for (const entry of delivery.evidence) {
-      if (entry.kind === 'file' && workspaceArtifact(entry.ref, worker.writeScope || state.metadata?.cwd)?.sha256 !== entry.sha256) {
+      if (entry.kind === 'file' && workspaceArtifact(entry.ref, worker.worktree?.path || worker.writeScope || state.metadata?.cwd)?.sha256 !== entry.sha256) {
         return fail('precondition_failed', `delivery file changed or is no longer readable: ${entry.ref}`)
       }
       if (entry.kind === 'view' && !viewObjectVersion(state, entry.id, entry.version)) {
@@ -1787,6 +1842,7 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     if (verdict === 'fail') {
       const pinnedRes = collectPinnedReviewVersions(state, task, evidenceRefs)
       if (!pinnedRes.ok) return pinnedRes.error
+      const reviewId = `review-${++state.reviewCounter}`
       const moved = transitionTask(task, { type: 'review_failed', reason: input?.reason ?? null })
       if (moved.kind !== 'ok') return fail(moved.code, moved.detail)
       const at = new Date().toISOString()
@@ -1796,6 +1852,9 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
         state: moved.next,
         viewObjectVersions: versionMap,
         review: {
+          reviewId,
+          ...(binding?.executionId ? { reviewExecutionId: binding.executionId } : {}),
+          ...(task.result?.resultId ? { resultId: task.result.resultId } : {}),
           verdict: 'fail',
           reason: input?.reason ?? '',
           evidenceRefs,
@@ -1988,6 +2047,7 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
       writeScope: binding.writeScope ?? null,
       worktree,
       worktreeFallback,
+      ...(binding.workerChannel ? { workerChannel: binding.workerChannel } : {}),
       worktreeWarning: null,
       progress: [], blockedReason: null, reviewDispatch: null, updatedAt: at }
     const frozenDuties = freezeMemberDuties(state.metadata, next.memberId)
@@ -2001,11 +2061,13 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
       : []
     state.executions.set(executionId, { executionId, taskId, kind: 'worker', memberId: next.memberId, connectorId: binding.connectorId ?? null,
       attempt: next.attempt, writeScope: binding.writeScope ?? null, sandbox: binding.sandbox ?? null,
+      ...(binding.commandId ? { commandId: binding.commandId } : {}),
       ...(binding.requestedSandbox ? { requestedSandbox: binding.requestedSandbox } : {}),
       ...((binding.toolProfile || binding.identity?.toolProfile) ? { toolProfile: binding.toolProfile ?? binding.identity?.toolProfile } : {}),
       ...(worktree ? { worktree: structuredClone(worktree) } : {}),
       ...(worktreeFallback ? { worktreeFallback: structuredClone(worktreeFallback) } : {}),
       ...(gate ? { planRef: gate.planRef, planProposalId: gate.proposalId } : {}),
+      ...(binding.workerChannel ? { workerChannel: binding.workerChannel, claimedAt: null, claimedBy: null } : {}),
       ...(binding.dispatchedBy ? { dispatchedBy: structuredClone(binding.dispatchedBy) } : {}),
       ...(typeof binding.taskContext === 'string' && binding.taskContext.trim() !== '' ? { taskContext: binding.taskContext.trim() } : {}),
       ...(frozenDeliveries.length > 0 ? { skillDeliveries: frozenDeliveries } : {}),
@@ -2040,6 +2102,169 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     return { ok: true, taskId: next.taskId, executionId: next.executionId, state: next.state, attempt: next.attempt, persisted,
       ...(worktree ? { worktree: structuredClone(worktree) } : {}),
       ...(frozenDuties ? { memberDuties: structuredClone(frozenDuties) } : {}) }
+  }
+
+  function recordMcpClaim(sessionId, input = {}) {
+    const state = stateOf(sessionId)
+    const taskId = String(input.taskId || '').trim()
+    const task = state.tasks.get(taskId)
+    if (!task) return fail('not_found', `task ${taskId} not found`)
+    const execution = state.executions.get(input.executionId || task.executionId)
+    if (!execution || execution.taskId !== task.taskId) return fail('stale', 'execution is no longer current')
+    if (execution.workerChannel !== 'mcp') return fail('forbidden', 'execution is not an MCP worker execution')
+    const memberId = String(input.memberId || '').trim()
+    if (!memberId || memberId !== execution.memberId) return fail('unauthorized', 'claim member does not match the execution worker')
+    if (task.executionId !== execution.executionId) return fail('stale', 'task does not point at this execution')
+    if (task.state !== 'running' || execution.state !== 'running') {
+      return fail('precondition_failed', `task/execution is not claimable (${task.state}/${execution.state})`)
+    }
+    if (execution.claimedAt) {
+      return {
+        ok: true,
+        replayed: true,
+        taskId: task.taskId,
+        executionId: execution.executionId,
+        memberId,
+        claimedAt: execution.claimedAt,
+        worktree: execution.worktree ? structuredClone(execution.worktree) : null,
+      }
+    }
+    const at = new Date().toISOString()
+    execution.claimedAt = at
+    execution.claimedBy = memberId
+    execution.updatedAt = at
+    task.claimedAt = at
+    task.claimedBy = memberId
+    task.updatedAt = at
+    appendEvent(sessionId, 'execution.claimed', {
+      executionId: execution.executionId,
+      memberId,
+      worktreePath: execution.worktree?.path ?? null,
+      channel: 'mcp',
+    }, { kind: 'member', id: memberId }, task.taskId, execution.executionId)
+    recordActivity(sessionId, {
+      memberId,
+      kind: 'result',
+      taskId: task.taskId,
+      executionId: execution.executionId,
+      summary: `${memberId} 已通过成员 MCP 领取任务`,
+      detail: { worktreePath: execution.worktree?.path ?? null, writeScope: execution.writeScope ?? null },
+    })
+    return {
+      ok: true,
+      replayed: false,
+      taskId: task.taskId,
+      executionId: execution.executionId,
+      memberId,
+      claimedAt: at,
+      worktree: execution.worktree ? structuredClone(execution.worktree) : null,
+    }
+  }
+
+  function finishMcpExecution(sessionId, input = {}) {
+    const state = stateOf(sessionId)
+    const task = state.tasks.get(String(input.taskId || '').trim())
+    if (!task) return fail('not_found', 'task not found')
+    const execution = state.executions.get(input.executionId || task.executionId)
+    if (!execution || execution.taskId !== task.taskId) return fail('stale', 'execution is no longer current')
+    if (execution.workerChannel !== 'mcp') return fail('forbidden', 'execution is not an MCP worker execution')
+    const memberId = String(input.memberId || '').trim()
+    if (!memberId || memberId !== execution.memberId) return fail('unauthorized', 'delivery member does not match the execution worker')
+    if (task.executionId !== execution.executionId) return fail('stale', 'task does not point at this execution')
+    if (execution.state === 'finished') {
+      return { ok: true, replayed: true, taskId: task.taskId, executionId: execution.executionId, memberId, state: 'finished' }
+    }
+    if (!['running', 'waiting_input', 'waiting_approval'].includes(execution.state)) {
+      return fail('precondition_failed', `execution cannot finish from ${execution.state}`)
+    }
+    const moved = transitionExecution(execution, { type: 'turn_settled' })
+    if (moved.kind !== 'ok') return fail(moved.code || 'precondition_failed', moved.detail || 'execution cannot finish')
+    const at = new Date().toISOString()
+    execution.state = moved.next
+    execution.updatedAt = at
+    execution.deliveredAt = at
+    appendEvent(sessionId, 'execution.settled', {
+      executionId: execution.executionId,
+      memberId,
+      channel: 'mcp',
+      taskState: task.state,
+      resultId: task.result?.resultId ?? null,
+    }, { kind: 'member', id: memberId }, task.taskId, execution.executionId)
+    recordActivity(sessionId, {
+      memberId,
+      kind: 'result',
+      taskId: task.taskId,
+      executionId: execution.executionId,
+      summary: `${memberId} 已通过成员 MCP 交卷，执行结束`,
+      detail: { taskState: task.state, resultId: task.result?.resultId ?? null },
+    })
+    return { ok: true, replayed: false, taskId: task.taskId, executionId: execution.executionId, memberId, state: execution.state }
+  }
+
+  /**
+   * MCP 成员确认「取消请求已执行、工作已停止」。
+   * 只接受同一次已领取执行的成员本人，且必须已有取消记录；这是 Runtime 在
+   * 无宿主子进程可用时认可的 MCP 通道停止证据，不把取消请求本身当停止。
+   */
+  function confirmMcpStop(sessionId, input = {}) {
+    const state = stateOf(sessionId)
+    const taskId = String(input.taskId || '').trim()
+    const task = state.tasks.get(taskId)
+    if (!task) return fail('not_found', 'task not found')
+    const execution = state.executions.get(input.executionId || task.executionId)
+    if (!execution || execution.taskId !== task.taskId) return fail('stale', 'execution is no longer current')
+    if (execution.workerChannel !== 'mcp') return fail('forbidden', 'execution is not an MCP worker execution')
+    const memberId = String(input.memberId || '').trim()
+    if (!memberId || memberId !== execution.memberId) return fail('unauthorized', 'stop confirmation member does not match the execution worker')
+    if (!execution.claimedAt) return fail('precondition_failed', 'execution was never claimed; unclaimed cancellation is already final')
+    if (execution.state === 'stopped' || task.state === 'cancelled') {
+      return {
+        ok: true, replayed: true, taskId: task.taskId, executionId: execution.executionId,
+        taskState: task.state, executionState: execution.state,
+        cancellation: execution.cancelRequest ? structuredClone(execution.cancelRequest) : null,
+      }
+    }
+    if (execution.state !== 'interrupting' && execution.state !== 'unknown') {
+      return fail('precondition_failed', 'no pending cancellation to confirm')
+    }
+    if (execution.cancelRequest?.state !== 'requested') return fail('precondition_failed', 'no pending cancellation to confirm')
+    const at = new Date().toISOString()
+    const reconciled = execution.state === 'unknown'
+    execution.cancelRequest = {
+      ...execution.cancelRequest,
+      state: 'confirmed',
+      confirmedAt: at,
+      confirmedBy: { kind: 'member', id: memberId },
+      ...(typeof input.note === 'string' && input.note.trim() ? { note: input.note.trim().slice(0, 600) } : {}),
+      evidence: { kind: 'member_mcp_stop_ack', verified: true, at, memberId, reconciled },
+    }
+    if (reconciled) moveExecution(execution, 'reconcile_stopped', { backendStopped: true })
+    else moveExecution(execution, 'stop_confirmed', { backendStopped: true })
+    const moved = transitionTask(task, { type: 'cancel_confirmed', backendStopped: true })
+    if (moved.kind !== 'ok') return fail(moved.code, moved.detail)
+    task.state = moved.next
+    task.updatedAt = at
+    task.needsAdjudication = false
+    task.blockedReason = null
+    appendEvent(sessionId, 'execution.stop_confirmed', {
+      executionId: execution.executionId, memberId, channel: 'mcp', evidence: 'member_mcp_stop_ack', reconciled,
+    }, { kind: 'member', id: memberId }, task.taskId, execution.executionId)
+    appendEvent(sessionId, 'task.cancelled', {
+      reason: execution.cancelRequest.reason, executionId: execution.executionId, stopConfirmed: true,
+    }, { kind: 'member', id: memberId }, task.taskId, execution.executionId)
+    recordActivity(sessionId, {
+      memberId,
+      kind: 'result',
+      taskId: task.taskId,
+      executionId: execution.executionId,
+      summary: `${memberId} 已确认停止被取消的 MCP 执行`,
+      detail: { taskState: task.state, executionState: execution.state, evidence: 'member_mcp_stop_ack' },
+    })
+    return {
+      ok: true, replayed: false, taskId: task.taskId, executionId: execution.executionId,
+      memberId, taskState: task.state, executionState: execution.state,
+      cancellation: structuredClone(execution.cancelRequest),
+    }
   }
 
   function startReviewExecution(sessionId, taskId, binding = {}) {
@@ -2680,7 +2905,7 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
         taskId: task.taskId,
         title: task.title,
         dependsOn: [...task.dependsOn],
-        preferredMemberId: task.memberId || null,
+        preferredMemberId: task.memberId || task.preferredMemberId || null,
       })
     }
     return ready
@@ -2697,6 +2922,44 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
       detail: { taskId, memberId, executionId, dependsOn },
     })
     return { ok: true }
+  }
+
+  /**
+   * 记录一次委派请求的来源轮次。以服务端真实轮次为准，而不是模型自报身份。
+   * taskId 已存在时重复记录同一条来源视为幂等，不产生第二条事件。
+   */
+  function recordDelegationSource(scope, { taskId, memberId, source } = {}, actor = { kind: 'member', id: '' }) {
+    const state = stateOf(scope)
+    const task = state.tasks.get(taskId)
+    if (!task) return fail('not_found', 'task not found')
+    const clean = {
+      projectId: String(source?.projectId ?? ''),
+      sessionId: String(source?.sessionId ?? ''),
+      // 桌面聊天会话身份与 Runtime 绑定会话不同：卡片按 desktopSessionId + turnId 定位原消息。
+      ...(source?.desktopSessionId ? { desktopSessionId: String(source.desktopSessionId) } : {}),
+      turnId: String(source?.turnId ?? ''),
+      decisionId: String(source?.decisionId ?? ''),
+      commandId: String(source?.commandId ?? ''),
+      ...(source?.callId ? { callId: String(source.callId) } : {}),
+      ...(source?.externalClient && typeof source.externalClient === 'object'
+        ? {
+          externalClient: {
+            id: String(source.externalClient.id || '').slice(0, 128),
+            name: String(source.externalClient.name || '').slice(0, 128),
+          },
+        }
+        : {}),
+      ...(source?.externalRequestId ? { externalRequestId: String(source.externalRequestId).slice(0, 128) } : {}),
+    }
+    if (!clean.sessionId || !clean.turnId) return fail('invalid', 'sessionId and turnId required')
+    const current = task.delegationSource
+    if (current && JSON.stringify(current) === JSON.stringify(clean)) {
+      return { ok: true, replayed: true, taskId, source: current }
+    }
+    task.delegationSource = clean
+    task.updatedAt = new Date().toISOString()
+    appendEvent(scope, 'task.delegated', { taskId, memberId: memberId ?? task.preferredMemberId ?? null, source: clean }, actor, taskId)
+    return { ok: true, replayed: false, taskId, source: clean }
   }
 
   function setDispatchLimits(scope, { dispatchLimits, commandId }, actor) {
@@ -2844,13 +3107,69 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     }
     if (actor?.kind === 'user' && !input.executionId) return fail('stale', 'select the current execution to request interruption')
     const execution = state.executions.get(task.executionId)
-    const moved = transitionTask(task, { type: 'cancel_requested', hasActiveExecution: Boolean(execution) })
+    if (!execution) return fail('stale', 'no current execution to cancel')
+    const isMcp = execution.workerChannel === 'mcp'
+    // 重复取消：同一取消记录原样返回，不再写第二次审计或改状态。
+    if (task.state === 'cancelled' || execution.state === 'stopped') {
+      return {
+        ok: true, replayed: true, taskId, executionId: execution.executionId, state: task.state,
+        ...(isMcp ? { cancellation: execution.cancelRequest ? structuredClone(execution.cancelRequest) : null } : {}),
+      }
+    }
+    if (execution.cancelRequest?.state === 'requested') {
+      return {
+        ok: true, replayed: true, taskId, executionId: execution.executionId, state: task.state,
+        ...(isMcp ? { cancellation: structuredClone(execution.cancelRequest) } : {}),
+      }
+    }
+    const hasActiveExecution = Boolean(execution)
+    const moved = transitionTask(task, { type: 'cancel_requested', hasActiveExecution })
     if (moved.kind !== 'ok') return fail(moved.code, moved.detail)
     if (!['running', 'waiting_input', 'waiting_approval'].includes(execution.state)) return fail('precondition_failed', 'execution cannot be cancelled')
-    if (canCancel && !canCancel(execution.executionId)) return fail('precondition_failed', 'this execution has no supported cancellation channel')
+
+    const at = new Date().toISOString()
+    // MCP 工作端不是宿主子进程：未领取时取消是纯 Runtime 决策，领取在另一事务里
+    // 会看到 task/execution 已终止而拿不到；已领取时必须留下取消记录并由成员
+    // 通过 MCP 通道确认停止，不能把「已发请求」当成「已停止」。
+    if (isMcp && !execution.claimedAt) {
+      execution.cancelRequest = {
+        channel: 'mcp', state: 'cancelled', requestedAt: at,
+        requestedBy: actor ? { kind: actor.kind ?? null, id: actor.id ?? null } : null,
+        reason: input.reason ?? 'execution cancelled before claim',
+        evidence: { kind: 'never_claimed', verified: true, at },
+      }
+      moveExecution(execution, 'stop_confirmed', { backendStopped: true })
+      const confirmed = transitionTask(task, { type: 'cancel_confirmed', backendStopped: true })
+      if (confirmed.kind !== 'ok') return fail(confirmed.code, confirmed.detail)
+      task.state = confirmed.next
+      task.updatedAt = at
+      appendEvent(scope, 'execution.cancel_unclaimed', {
+        executionId: execution.executionId, memberId: execution.memberId, reason: execution.cancelRequest.reason,
+      }, actor, taskId, execution.executionId)
+      appendEvent(scope, 'task.cancelled', { reason: execution.cancelRequest.reason, executionId: execution.executionId }, actor, taskId, execution.executionId)
+      return {
+        ok: true, taskId, executionId: execution.executionId, state: task.state,
+        cancellation: structuredClone(execution.cancelRequest),
+      }
+    }
+
+    if (!isMcp && canCancel && !canCancel(execution.executionId)) return fail('precondition_failed', 'this execution has no supported cancellation channel')
     moveExecution(execution, 'cancel_requested')
-    appendEvent(scope, 'execution.cancel_requested', input.reason ? { reason: input.reason } : {}, actor, taskId, execution.executionId)
-    return { ok: true, taskId, executionId: execution.executionId, state: 'interrupting' }
+    execution.cancelRequest = {
+      channel: isMcp ? 'mcp' : 'backend', state: 'requested', requestedAt: at,
+      requestedBy: actor ? { kind: actor.kind ?? null, id: actor.id ?? null } : null,
+      reason: input.reason ?? 'user requested cancellation',
+      claimedAt: execution.claimedAt ?? null,
+      ...(isMcp ? { confirmTool: 'concerto_confirm_stop' } : {}),
+    }
+    appendEvent(scope, 'execution.cancel_requested', {
+      reason: input.reason ?? null,
+      ...(isMcp ? { channel: 'mcp', claimedAt: execution.claimedAt ?? null } : {}),
+    }, actor, taskId, execution.executionId)
+    return {
+      ok: true, taskId, executionId: execution.executionId, state: 'interrupting',
+      ...(isMcp ? { cancellation: structuredClone(execution.cancelRequest) } : {}),
+    }
   }
 
   function hasUnsettledTaskExecution(state, taskId) {
@@ -3222,8 +3541,31 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     recovered = true
   }
   // Previously live processes cannot be inferred to have stopped after a restart.
+  // MCP worker executions are not host child processes: the desktop host restarting
+  // does not stop the external Agent Mode worker. Keep their claim/run state and let
+  // the member report progress or re-pull the same execution after reconnecting.
+  // Exception: an outstanding cancellation request has no stop confirmation yet.
+  // After a host restart the Hub channel that delivered it is gone, so keeping the
+  // execution "interrupting" would imply progress we cannot prove; mark it unknown
+  // and preserve the cancellation record for the existing adjudication path.
   for (const [scope, state] of sessions) for (const execution of state.executions.values()) {
     if (!['running', 'waiting_input', 'waiting_approval', 'interrupting'].includes(execution.state)) continue
+    if (execution.workerChannel === 'mcp') {
+      if (execution.cancelRequest?.state !== 'requested') continue
+      const task = state.tasks.get(execution.taskId)
+      moveExecution(execution, 'disconnected')
+      if (task) {
+        task.needsAdjudication = true
+        task.blockedReason = '宿主重启前已请求取消，但未取得成员停止确认'
+      }
+      execution.unknownReason = 'host restarted before the MCP member confirmed the cancellation stop'
+      appendEvent(scope, 'execution.unknown', {
+        reason: 'host restarted before MCP stop confirmation',
+        cancellation: structuredClone(execution.cancelRequest),
+      }, undefined, execution.taskId, execution.executionId)
+      recovered = true
+      continue
+    }
     recovered = true
     moveExecution(execution, 'disconnected')
     state.tasks.get(execution.taskId).needsAdjudication = true
@@ -3803,8 +4145,11 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     return sb === 'read-only' || reqSb === 'read-only' || profile === 'readonly'
   }
 
-  function checkDispatchExecutionPreconditions(state, task, binding, { checkWriteScope = true, scope = null } = {}) {
+  function checkDispatchExecutionPreconditions(state, task, binding, { checkWriteScope = true, scope = null, isolatedWorktree = false } = {}) {
     if (state.paused) return fail('precondition_failed', dispatchPausedDetail)
+    const pendingDeps = (Array.isArray(task?.dependsOn) ? task.dependsOn : [])
+      .filter((id) => state.tasks.get(id)?.state !== 'completed')
+    if (pendingDeps.length > 0) return fail('precondition_failed', `waiting for dependencies: ${pendingDeps.join(', ')}`)
     const reserved = [...state.executions.values()].some((e) => e.state === 'unknown' && e.quarantined)
     if (reserved) {
       const isHostedRetry = String(binding?.connectorId || '').startsWith('hosted:') && ['read-only', 'workspace-write', 'host-controlled'].includes(binding?.sandbox)
@@ -3854,6 +4199,10 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
       if (!['running', 'waiting_input', 'waiting_approval', 'interrupting', 'unknown'].includes(e.state)) return false
       if (e.state === 'unknown') return true
       if (binding?.memberId && e.memberId && binding.memberId === e.memberId) return true
+      // 派发前预检时独立 Worktree 尚未创建，binding 里的 scope 还指向仓库根；
+      // 只要执行者不同且没有未知执行，就交给后续实际 Worktree 路径再判定。
+      // 若 Worktree 创建失败退化为共享目录，startExecution 会用真实 cwd 重新预检并在此拦截。
+      if (isolatedWorktree) return false
       if (isReadOnlyExecution(e) && bindingReadOnly) return false
       if (e.writeScope && binding?.writeScope && !scopesOverlap(e.writeScope, binding.writeScope)) return false
       return true
@@ -3880,7 +4229,13 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     return { ok: true }
   }
 
-  function checkDispatchReady(scope, taskId, binding = {}, { checkWriteScope = true } = {}) {
+  function effectiveExecutionBinding(binding) {
+    if (!binding || binding.writeScope) return binding
+    const writeScope = binding.cwd ?? binding.requestedWriteScope ?? null
+    return writeScope ? { ...binding, writeScope } : binding
+  }
+
+  function checkDispatchReady(scope, taskId, binding = {}, { checkWriteScope = true, isolatedWorktree = false } = {}) {
     const state = sessions.get(scope)
     if (!state) return fail('not_found', `unknown session ${scope}`)
     const task = state.tasks.get(taskId)
@@ -3891,7 +4246,7 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     if (moved.kind !== 'ok') return fail(moved.code, moved.detail)
     const budget = dispatchBudget(task, dispatchLimitsOf(state))
     if (budget.blockedReason) return fail('precondition_failed', budget.blockedReason)
-    const pre = checkDispatchExecutionPreconditions(state, task, binding, { checkWriteScope, scope })
+    const pre = checkDispatchExecutionPreconditions(state, task, binding, { checkWriteScope, isolatedWorktree, scope })
     if (!pre.ok) return pre
     return { ok: true }
   }
@@ -3933,8 +4288,7 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
       appendEvent(scope, 'review.assignment_needed', task.reviewDispatch, undefined, task.taskId, task.executionId)
       return { ok: true }
     }),
-    recordVerificationGate: transaction((scope, { taskId, executionId, result }) => {
-      const state = stateOf(scope)
+    recordVerificationGate: transaction((scope, { taskId, executionId, result }) => {      const state = stateOf(scope)
       const task = state.tasks.get(taskId)
       if (!task) return fail('not_found', `task ${taskId} not found`)
       const exec = executionId ? state.executions.get(executionId) : null
@@ -3965,6 +4319,9 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
       })
       return { ok: true, verification: summary }
     }),
+    recordMcpClaim: transaction(recordMcpClaim),
+    finishMcpExecution: transaction(finishMcpExecution),
+    confirmMcpStop: transaction(confirmMcpStop),
     haltTeam: transaction(haltTeam),
     recordUserSuggestion: transaction(recordUserSuggestion),
     recordTaskSteer: transaction(recordTaskSteer),
@@ -3999,19 +4356,23 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     }, () => {
       const state = stateOf(scope)
       const task = state.tasks.get(taskId)
-      const pre = checkDispatchExecutionPreconditions(state, task, binding, { scope })
+      // Desktop 的 dispatchBinding 在 Worktree 创建后把实际 cwd 放在 cwd，
+      // 而 requestedWriteScope 仍是仓库根。Runtime 的执行冲突必须看实际 cwd，
+      // 否则独立 Worktree 会被误判成仍在写仓库根。
+      const actualBinding = effectiveExecutionBinding(binding)
+      const pre = checkDispatchExecutionPreconditions(state, task, actualBinding, { scope, isolatedWorktree: Boolean(binding?.worktree?.path) })
       if (!pre.ok) return pre
-      const out = startExecution(scope, taskId, binding)
+      const out = startExecution(scope, taskId, actualBinding)
       if (out.ok && out.executionId) {
-        appendEvent(scope, 'execution.dispatched', binding ?? {}, binding?.dispatchedBy ? { kind: binding.dispatchedBy.kind, id: binding.dispatchedBy.actorId } : undefined, taskId, out.executionId)
-        if (binding?.dispatchedBy) {
+        appendEvent(scope, 'execution.dispatched', actualBinding ?? {}, actualBinding?.dispatchedBy ? { kind: actualBinding.dispatchedBy.kind, id: actualBinding.dispatchedBy.actorId } : undefined, taskId, out.executionId)
+        if (actualBinding?.dispatchedBy) {
           recordActivity(scope, {
-            memberId: binding.memberId || state.metadata?.commanderId || 'concerto',
+            memberId: actualBinding.memberId || state.metadata?.commanderId || 'concerto',
             kind: 'result',
             taskId,
             executionId: out.executionId,
-            summary: `任务已派发给 ${binding.memberId || ''}（来源：${binding.dispatchedBy.kind} / ${binding.dispatchedBy.actorId}）`,
-            detail: { dispatchedBy: binding.dispatchedBy, writeScope: binding.writeScope ?? null },
+            summary: `任务已派发给 ${actualBinding.memberId || ''}（来源：${actualBinding.dispatchedBy.kind} / ${actualBinding.dispatchedBy.actorId}）`,
+            detail: { dispatchedBy: actualBinding.dispatchedBy, writeScope: actualBinding.writeScope ?? null },
           })
         }
       }
@@ -4028,7 +4389,7 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     }, () => {
       const state = stateOf(scope)
       const task = state.tasks.get(taskId)
-      const normalizedBinding = { ...binding, sandbox: binding?.sandbox ?? 'read-only' }
+      const normalizedBinding = effectiveExecutionBinding({ ...binding, sandbox: binding?.sandbox ?? 'read-only' })
       const pre = checkDispatchExecutionPreconditions(state, task, normalizedBinding, { scope })
       if (!pre.ok) return pre
       const out = startReviewExecution(scope, taskId, normalizedBinding)
@@ -4488,6 +4849,7 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     )),
     recordStructured, getStructured, listStructured,
     recordActivity, getMemberActivity,
+    recordDelegationSource: transaction(recordDelegationSource),
     importExcalidrawBoard(scope, filename, scene) {
       const imported = normalizeExcalidrawImport(scene)
       if (!imported.ok) return imported

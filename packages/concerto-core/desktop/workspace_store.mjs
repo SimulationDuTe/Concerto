@@ -18,7 +18,10 @@ const nowIso = () => new Date().toISOString()
 
 const SEAT_KEYS = ['commander', 'worker', 'reviewer']
 
-/** Phase 4：按项目/席位保存挂载的 Skill 分类与 MCP 聚合模式（`lazy` 默认懒发现 / `direct` 勾选直出）。 */
+/**
+ * Phase 4/6：按项目/席位保存挂载的 Skill 分类、MCP 聚合模式、允许的上游与直出上游。
+ * `allowedServers` 的 null / [] 语义必须与 global_registry.normalizeMounts 一致。
+ */
 function normalizeMounts(raw) {
   const toIds = (value) => [...new Set((Array.isArray(value) ? value : [])
     .map((item) => (typeof item === 'string' ? item.trim() : ''))
@@ -26,9 +29,13 @@ function normalizeMounts(raw) {
   const cats = raw?.skillCategories ?? {}
   const skillCategories = {}
   for (const seat of SEAT_KEYS) skillCategories[seat] = toIds(cats[seat])
+  const allowedServers = raw?.allowedServers === undefined || raw?.allowedServers === null
+    ? null
+    : toIds(raw.allowedServers)
   return {
     skillCategories,
     mcpMode: raw?.mcpMode === 'direct' ? 'direct' : 'lazy',
+    allowedServers,
     directServers: toIds(raw?.directServers),
   }
 }
@@ -75,6 +82,8 @@ export function createWorkspaceStore({ stateDir = '', filePath = '' } = {}) {
     activeTab: HUB_TAB,
     automationPaused: false,
     projects: new Map(),
+    // 仅表示「当前工作区是否打开该项目的标签」；关闭标签不会删除项目记录、任务或席位租约。
+    closedTabs: new Set(),
   }
 
   const load = () => {
@@ -96,6 +105,11 @@ export function createWorkspaceStore({ stateDir = '', filePath = '' } = {}) {
     }
     const tab = typeof parsed.activeTab === 'string' ? parsed.activeTab : HUB_TAB
     state.activeTab = tab === HUB_TAB || state.projects.has(tab) ? tab : HUB_TAB
+    const closed = Array.isArray(parsed.closedTabs) ? parsed.closedTabs : []
+    for (const raw of closed) {
+      const id = typeof raw === 'string' ? raw.trim() : ''
+      if (id && state.projects.has(id)) state.closedTabs.add(id)
+    }
   }
 
   const persist = () => {
@@ -105,6 +119,7 @@ export function createWorkspaceStore({ stateDir = '', filePath = '' } = {}) {
       activeTab: state.activeTab,
       automationPaused: state.automationPaused,
       projects: [...state.projects.values()],
+      closedTabs: [...state.closedTabs],
     }
     mkdirSync(dirname(targetPath), { recursive: true })
     const tmp = `${targetPath}.${process.pid}.${randomUUID().slice(0, 6)}.tmp`
@@ -120,6 +135,7 @@ export function createWorkspaceStore({ stateDir = '', filePath = '' } = {}) {
     listProjects() {
       return [...state.projects.values()].map((project) => ({
         ...project,
+        open: !state.closedTabs.has(project.projectId),
         roster: {
           commander: project.roster.commander,
           workers: [...project.roster.workers],
@@ -163,6 +179,7 @@ export function createWorkspaceStore({ stateDir = '', filePath = '' } = {}) {
         updatedAt: at,
       })
       state.projects.set(projectId, project)
+      state.closedTabs.delete(projectId)
       state.activeTab = projectId
       persist()
       return {
@@ -209,10 +226,38 @@ export function createWorkspaceStore({ stateDir = '', filePath = '' } = {}) {
       return { ok: true, project: { ...project, roster: { ...project.roster }, mounts: normalizeMounts(project.mounts) } }
     },
 
+    /** 只关闭工作区标签：项目记录、Run、任务、成果与席位租约全部保留。 */
+    closeTab(projectId) {
+      const id = typeof projectId === 'string' ? projectId.trim() : ''
+      if (!id || !state.projects.has(id)) return { ok: false, code: 'not_found', detail: `project "${id}" not found` }
+      state.closedTabs.add(id)
+      let activeTab = state.activeTab
+      if (activeTab === id) {
+        const open = [...state.projects.keys()].filter((pid) => !state.closedTabs.has(pid))
+        const index = [...state.projects.keys()].indexOf(id)
+        const next = open.find((pid) => [...state.projects.keys()].indexOf(pid) > index) ?? open[open.length - 1] ?? HUB_TAB
+        activeTab = next
+      }
+      state.activeTab = activeTab
+      persist()
+      return { ok: true, closed: id, activeTab: state.activeTab }
+    },
+
+    /** 从已有项目重新打开标签；不改变项目自身状态。 */
+    openTab(projectId) {
+      const id = typeof projectId === 'string' ? projectId.trim() : ''
+      if (!id || !state.projects.has(id)) return { ok: false, code: 'not_found', detail: `project "${id}" not found` }
+      state.closedTabs.delete(id)
+      state.activeTab = id
+      persist()
+      return { ok: true, opened: id, activeTab: state.activeTab }
+    },
+
     removeProject(projectId) {
       const id = typeof projectId === 'string' ? projectId.trim() : ''
       if (!state.projects.has(id)) return { ok: false, code: 'not_found', detail: `project "${id}" not found` }
       state.projects.delete(id)
+      state.closedTabs.delete(id)
       if (state.activeTab === id) state.activeTab = HUB_TAB
       persist()
       return { ok: true, removed: id, activeTab: state.activeTab }
@@ -244,6 +289,7 @@ export function createWorkspaceStore({ stateDir = '', filePath = '' } = {}) {
 
     reload() {
       state.projects.clear()
+      state.closedTabs.clear()
       state.activeTab = HUB_TAB
       state.automationPaused = false
       load()

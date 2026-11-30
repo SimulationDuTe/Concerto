@@ -13,21 +13,30 @@
 import http from 'node:http'
 import os from 'node:os'
 import { AsyncLocalStorage } from 'node:async_hooks'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { dirname, extname, join, resolve } from 'node:path'
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createTeamStore } from '../runtime/team_store.mjs'
 import { createTeamRuntime } from '../runtime/team_runtime.mjs'
-import { registerConcertoTools } from '../runtime/tools.mjs'
+import {
+  COMMANDER_TOOL_SCHEMAS,
+  WORKER_TOOL_SCHEMAS,
+  REVIEWER_TOOL_SCHEMAS,
+  HUB_TOOL_SCHEMAS,
+  executeMemberToolCall,
+  registerConcertoTools,
+} from '../runtime/tools.mjs'
 import { buildCloseoutReport } from '../domain/closeout_report.mjs'
 import { checkApiEndpoint, listApiModels } from '../connector/commander-runner.mjs'
 import { DEFAULT_RUNTIME_PATH } from '../runtime/runtime_storage.mjs'
 import { registerConcertoRoutes } from '../runtime/routes.mjs'
 import { sameOrigin, sendJson, readJsonBody } from '../runtime/http.mjs'
 import { createConnectorRegistry } from '../connector/registry.mjs'
+import { createExternalCommanderMcp } from './external_commander.mjs'
 import { createCodexAdapter } from '../connector/codex-adapter.mjs'
 import { createAcpAdapter } from '../connector/acp-adapter.mjs'
 import { createClaudeAdapter } from '../connector/claude-adapter.mjs'
+import { createDshAdapter } from '../connector/dsh-adapter.mjs'
 import { createCustomConnectorStore, validateCustomConnectorInput, buildCustomConnectorAdapter } from '../connector/custom-store.mjs'
 import { createTaskRunner } from '../runtime/runner.mjs'
 import { createUiActionBridge, formatUiActionWakePrompt, resolveUiWakeTarget } from '../domain/ui_action_bridge.mjs'
@@ -49,6 +58,7 @@ import { buildAgentCatalog, isLiteReflowAgent } from './agent_catalog.mjs'
 import { loadCustomAgentManifests, mergeAgentCatalog, skillTargetsFromCatalog } from './agent_manifest.mjs'
 import { buildDesktopDiagnostics, renderDiagnosticsMarkdown } from './diagnostics.mjs'
 import { createAgentLeaseManager } from './agent_lease.mjs'
+import { createSeatLeaseGuard } from './seat_dispatch_lease.mjs'
 import { createWorkspaceStore } from './workspace_store.mjs'
 import { createWindowDocker } from './window_docker.mjs'
 import { createTriggerEngine, checkStaleSubmissions } from './trigger_engine.mjs'
@@ -68,7 +78,9 @@ import {
   PROXY_PATH,
 } from './mcp_config_injector.mjs'
 import { createDesktopMcpHub } from './mcp_hub.mjs'
+import { createDesktopSessionManager } from './session_manager.mjs'
 import { createGlobalRegistry, normalizeMounts } from './global_registry.mjs'
+import { resolveSeatResourceAccess, roleInProject } from './resource_access.mjs'
 import { createSkillJunctions } from './skill_junction.mjs'
 import { buildGatewayTools, createMcpGateway } from './mcp_gateway.mjs'
 import {
@@ -215,6 +227,20 @@ export function createDesktopApp(options = {}) {
   const customAgentRecords = Array.isArray(agentManifests?.agents) ? agentManifests.agents : []
   const catalog = mergeAgentCatalog(builtinCatalog, customAgentRecords)
   const agentLease = createAgentLeaseManager({ catalog })
+  // 席位租约是跨项目单实例约束，不能只活在内存里：重启后按项目持久化顺序
+  // 重新占用各自的席位，后创建的项目按同一规则排队。否则豆包会显示“待领取”
+  // 但 Hub 认为它没有归属项目，领取永远返回 project:null。
+  for (const project of workspaceStore.listProjects()) {
+    const roster = project.roster ?? {}
+    const seated = [...new Set([
+      roster.commander,
+      ...(Array.isArray(roster.workers) ? roster.workers : []),
+      ...(Array.isArray(roster.reviewers) ? roster.reviewers : []),
+    ].filter(Boolean))]
+    for (const agentId of seated) {
+      agentLease.acquire({ agentId, projectId: project.projectId, taskId: null })
+    }
+  }
   // Phase 3：常驻 Win32 桥梁懒启动；非 win32 平台或未启用时 capabilities 诚实返回 unsupported。
   const win32Bridge = options.windowBridge ?? createWin32Bridge({
     platform: options.win32Platform ?? process.platform,
@@ -299,6 +325,30 @@ export function createDesktopApp(options = {}) {
     defaultCwd,
     description: 'OpenCode（ACP 协议 + Concerto MCP 工具桥接）',
   }))
+  connectorRegistry.register(createDshAdapter({
+    bin: typeof config.dshBin === 'string' ? config.dshBin : '',
+    defaultCwd,
+  }))
+  connectorRegistry.register(createAcpAdapter({
+    id: 'cursor',
+    displayName: 'Cursor Agent',
+    bin: typeof config.cursorBin === 'string' ? config.cursorBin : '',
+    binNames: ['cursor-agent', 'agent'],
+    args: ['acp'],
+    defaultCwd,
+    extraCandidates: [],
+    description: 'Cursor Agent CLI（ACP 协议，支持统一会话）',
+  }))
+  connectorRegistry.register(createAcpAdapter({
+    id: 'kiro',
+    displayName: 'Kiro CLI',
+    bin: typeof config.kiroBin === 'string' ? config.kiroBin : '',
+    binNames: ['kiro-cli', 'kiro'],
+    args: ['acp'],
+    defaultCwd,
+    extraCandidates: [],
+    description: 'Kiro CLI（ACP 协议，支持统一会话）',
+  }))
 
   const builtinConnectorIds = new Set(connectorRegistry.list().map((c) => c.id))
   const statePathStr = typeof config.statePath === 'string' ? config.statePath.trim() : ''
@@ -308,21 +358,58 @@ export function createDesktopApp(options = {}) {
   for (const record of customConnectorStore.list()) {
     if (builtinConnectorIds.has(record.id)) continue
     try {
-      connectorRegistry.upsert(buildCustomConnectorAdapter(record, { defaultCwd }))
+      connectorRegistry.upsert(buildCustomConnectorAdapter(record, {
+        defaultCwd,
+        apiKey: customConnectorStore.resolveApiKey(record.id),
+      }))
     } catch (error) {
       host.logger?.warn?.(`Skip invalid custom connector "${record.id}": ${error?.message || error}`)
     }
+  }
+
+  // 每端协议绑定覆盖（允许为任意内置端绑定本地 ACP/CLI 或 OpenAI 兼容 API，统一走协议会话）
+  const agentProtocolStore = createCustomConnectorStore({
+    filePath: stateDir ? join(stateDir, 'desktop', 'agent_protocols.json') : '',
+  })
+  const agentProtoConnectorId = (agentId) => `agent-proto-${String(agentId ?? '').trim()}`
+  for (const record of agentProtocolStore.list()) {
+    try {
+      connectorRegistry.upsert(buildCustomConnectorAdapter(record, {
+        defaultCwd,
+        apiKey: agentProtocolStore.resolveApiKey(record.id),
+      }))
+    } catch (error) {
+      host.logger?.warn?.(`Skip invalid agent protocol binding "${record.id}": ${error?.message || error}`)
+    }
+  }
+
+  const resolveAgentConnectorId = (agentId) => {
+    const clean = String(agentId ?? '').trim()
+    if (!clean) return ''
+    const overrideId = agentProtoConnectorId(clean)
+    if (agentProtocolStore.get(overrideId) && connectorRegistry.get(overrideId)) {
+      return overrideId
+    }
+    const builtin = catalog.find((item) => item.id === clean)
+    return builtin?.connectorId || clean
   }
 
   const saveCustomConnector = (input) => {
     const checked = validateCustomConnectorInput(input, builtinConnectorIds)
     if (!checked.ok) return checked
     try {
-      const saved = customConnectorStore.upsert(checked.record)
-      connectorRegistry.upsert(buildCustomConnectorAdapter(saved, { defaultCwd }))
+      const saved = customConnectorStore.upsert(checked.record, {
+        secretApiKey: checked.secretApiKey,
+        clearApiKey: checked.clearApiKey,
+      })
+      connectorRegistry.upsert(buildCustomConnectorAdapter(saved, {
+        defaultCwd,
+        apiKey: customConnectorStore.resolveApiKey(saved.id),
+      }))
       return {
         ok: true,
         connector: connectorRegistry.list().find((c) => c.id === saved.id) ?? saved,
+        record: saved,
         connectors: connectorRegistry.list(),
       }
     } catch (error) {
@@ -378,11 +465,22 @@ export function createDesktopApp(options = {}) {
       displayName: input?.displayName || '测试连接器',
       mode: input?.mode || 'acp',
       command: input?.command || '',
+      baseUrl: input?.baseUrl || '',
+      model: input?.model || '',
+      apiKey: input?.apiKey || '',
+      apiKeyRef: input?.apiKeyRef || '',
       id: 'draft-probe',
     }, new Set())
     if (!checked.ok) return checked
     try {
-      const adapter = buildCustomConnectorAdapter(checked.record, { defaultCwd })
+      const targetAgentId = typeof input?.targetAgentId === 'string' ? input.targetAgentId.trim() : ''
+      const fallbackKey = !checked.secretApiKey && !checked.record.apiKeyRef && targetAgentId
+        ? agentProtocolStore.resolveApiKey(agentProtoConnectorId(targetAgentId))
+        : ''
+      const adapter = buildCustomConnectorAdapter(checked.record, {
+        defaultCwd,
+        apiKey: checked.secretApiKey || checked.record.apiKeyRef || fallbackKey,
+      })
       return await adapter.probe({ cwd: input?.cwd || defaultCwd })
     } catch (error) {
       return { ok: false, code: 'invalid', detail: String(error?.message || error) }
@@ -456,9 +554,14 @@ export function createDesktopApp(options = {}) {
         return !dispatchBlockReason(w, cap, fullTask, {})
       }
       const preferred = cand.preferredMemberId ? workers.find((w) => w.id === cand.preferredMemberId) : null
-      const target = (preferred && isCapableWorker(preferred))
-        ? preferred
-        : workers.find((w) => isCapableWorker(w))
+      // 点名的任务只交给本人：本人不可用时保持排队，绝不静默改派其他成员。
+      if (cand.preferredMemberId) {
+        if (!preferred || !isCapableWorker(preferred)) {
+          host.logger?.warn?.(`Auto-cascade kept ${cand.taskId} queued: named member ${cand.preferredMemberId} is unavailable`)
+          continue
+        }
+      }
+      const target = preferred || workers.find((w) => isCapableWorker(w))
       if (!target) {
         host.logger?.warn?.(`Auto-cascade skipped for ${cand.taskId}: no idle capable worker available`)
         continue
@@ -492,6 +595,25 @@ export function createDesktopApp(options = {}) {
     const sessionId = commanderHostSessionByRun.get(teamSessionId)
     let snapshot = runtime.getStatus(teamSessionId)
     if (!snapshot || snapshot.goalCompletion || snapshot.paused) return
+    const taskForNotice = snapshot.tasks.find((t) => t.taskId === settled.taskId)
+    const execForNotice = snapshot.executions.find((e) => e.executionId === settled.executionId)
+    if (taskForNotice && typeof sessionManager?.list === 'function') {
+      const proj = workspaceStore.listProjects().find((p) => p.runId === teamSessionId)
+      if (proj?.roster?.commander) {
+        // 优先回到实际发起委派的聊天会话，其次才用最近 Commander 会话兼容旧记录。
+        const sourceSessionId = taskForNotice.delegationSource?.desktopSessionId
+        const targetSessionId = sourceSessionId && sessionManager.get(sourceSessionId)?.ok
+          ? sourceSessionId
+          : sessionManager.list({ agentId: proj.roster.commander, projectId: proj.projectId, scope: 'project' })[0]?.id
+        if (targetSessionId) {
+          const roleLabel0 = settled.roleKind === 'reviewer' ? '独立审查者' : '工作者'
+          sessionManager.pushSystemNotice(
+            targetSessionId,
+            `[任务回执] ${taskForNotice.taskId}「${taskForNotice.title}」的${roleLabel0} ${settled.memberId || execForNotice?.memberId || ''} 执行结束（状态：${taskForNotice.state}，executionId=${settled.executionId}）`,
+          )
+        }
+      }
+    }
     const controller = safeGet('sessionController')
     if (!sessionId || !host.sessions?.get?.(sessionId) || typeof controller?.prompt !== 'function') return
     let task = snapshot.tasks.find((t) => t.taskId === settled.taskId)
@@ -824,6 +946,7 @@ export function createDesktopApp(options = {}) {
     }
     const adapter = connectorRegistry.get(m.connector)
     const cachedProbe = m.connector ? connectorProbeCache.get(m.connector)?.probe ?? null : null
+    const mcpWorker = m.workerChannel === 'mcp'
     return {
       memberId: m.id,
       roleKind: m.roleKind,
@@ -831,13 +954,15 @@ export function createDesktopApp(options = {}) {
       ...(persona ? { persona } : {}),
       connector: m.connector ?? null,
       ...expected,
-      verificationStatus: adapter ? 'connector_registered' : 'connector_missing',
+      verificationStatus: mcpWorker ? 'mcp_channel' : (adapter ? 'connector_registered' : 'connector_missing'),
       ...(cachedProbe ? { probeReady: Boolean(cachedProbe.ok), probeDetail: cachedProbe.userAgent || cachedProbe.detail || null } : {}),
       liveVerified: Boolean(cachedProbe?.ok),
       actualTools: [],
-      detail: adapter
-        ? (cachedProbe && !cachedProbe.ok ? `连接器 "${m.connector}" 本机探活未就绪：${cachedProbe.detail || cachedProbe.code}` : null)
-        : `外部连接器 "${m.connector ?? ''}" 未在本机注册`,
+      detail: mcpWorker
+        ? '通过成员 MCP Hub 领取、报告进度与交卷；执行和交付状态以 Runtime 事件为准'
+        : (adapter
+          ? (cachedProbe && !cachedProbe.ok ? `连接器 "${m.connector}" 本机探活未就绪：${cachedProbe.detail || cachedProbe.code}` : null)
+          : `外部连接器 "${m.connector ?? ''}" 未在本机注册`),
     }
   }
 
@@ -914,9 +1039,28 @@ export function createDesktopApp(options = {}) {
     }
     return bound
   }
+  const projectScopeOf = (session) => {
+    const bound = scopeOf(session)
+    if (bound) return bound
+    if (session?.scope !== 'project' || !session.projectId) return null
+    const project = workspaceStore.getProject(session.projectId)
+    if (!project) return null
+    return {
+      teamSessionId: project.runId,
+      projectId: project.projectId,
+      teamId: project.teamId,
+      sessionId: project.sessionId,
+      memberId: session.agentId || null,
+      roleKind: session.roleKind || null,
+    }
+  }
+
   const sessionInfo = (sessionId) => {
-    const liveSession = host.sessions.get(String(sessionId))
-    const scope = scopeOf(liveSession)
+    const liveSession = sessionManager.get(String(sessionId))?.session || host.sessions.get(String(sessionId))
+    // 桌面项目标签页使用 desk-* 作为项目入口会话；它只存在于 Runtime 绑定里，
+    // 重启后不会出现在 sessions.json。这里允许直接按绑定恢复，避免项目页误判为
+    // “非受管团队会话”并一直停在读取中。
+    const scope = projectScopeOf(liveSession) || runtime.getBinding(String(sessionId))
     if (!scope) return { ok: false, code: 'not_found', detail: 'session is not a managed team entry' }
     const snapshot = runtime.getStatus(scope.teamSessionId)
     const liveCwd = resolveSessionCwd(liveSession)
@@ -978,10 +1122,32 @@ export function createDesktopApp(options = {}) {
     }
   }
 
+  /**
+   * 固定版本读取也按“当前席位”复核：任务卡可以继续显示历史事实，
+   * 但失去项目席位后不得再取得成果正文。
+   */
+  const readAccessOf = (scope, session) => {
+    const snapshot = runtime.getStatus(scope.teamSessionId)
+    const projectId = snapshot?.metadata?.projectId
+    const project = projectId ? workspaceStore.getProject(projectId) : null
+    if (!project) return { ok: true }
+    const memberId = scope.memberId || session?.agentId || ''
+    if (!memberId) return { ok: true }
+    const actualRole = roleInProject(project, memberId)
+    if (!actualRole) return { ok: false, code: 'unauthorized', detail: '该成员已不在项目席位中，不能读取成果正文' }
+    if (scope.roleKind && scope.roleKind !== actualRole) {
+      return { ok: false, code: 'unauthorized', detail: `席位已变化：会话 ${scope.roleKind}，当前 ${actualRole}` }
+    }
+    return { ok: true }
+  }
+
   const readViewObject = (sessionId, query = {}) => {
-    const scope = scopeOf(host.sessions.get(String(sessionId)))
-    if (!scope) return { ok: false, code: 'not_found', detail: 'session is not a managed team entry' }
-    return runtime.readViewObject(scope.teamSessionId, query)
+    const liveSession = sessionManager.get(String(sessionId))?.session || host.sessions.get(String(sessionId))
+    const resolvedScope = projectScopeOf(liveSession)
+    if (!resolvedScope) return { ok: false, code: 'not_found', detail: 'session is not a managed team entry' }
+    const access = readAccessOf(resolvedScope, liveSession)
+    if (!access.ok) return access
+    return runtime.readViewObject(resolvedScope.teamSessionId, query)
   }
 
   const getSkillsInfo = async (sessionId, query = {}) => {
@@ -1210,7 +1376,15 @@ export function createDesktopApp(options = {}) {
   }
 
   const ownedRun = (input) => {
-    const scope = scopeOf(host.sessions.get(String(input?.sessionId ?? '')))
+    // 项目成员会话在重启后可能还没有 Runtime 绑定（只有项目入口 desk-* 有）；
+    // 这里必须走 projectScopeOf 的项目回退，否则指挥者的 dispatch_review 会被
+    // 误判为“非受管指挥官会话”，而 delegate_task 在同进程内却是正常的。
+    const sessionId = String(input?.sessionId ?? '')
+    // 原消息卡使用的是统一会话 ID（sess-*），它由 sessionManager 持久化；
+    // host.sessions 只保存宿主直连会话。两者都要查，否则取消入口会被误判为
+    // “非受管指挥官会话”，明明有 Runtime 绑定却无法取消。
+    const liveSession = host.sessions.get(sessionId) || sessionManager.get(sessionId)?.session || null
+    const scope = projectScopeOf(liveSession) || runtime.getBinding(sessionId)
     if (!scope || scope.roleKind !== 'commander') return { ok: false, code: 'unauthorized', detail: 'a managed commander session is required' }
     if (typeof input.commandId !== 'string' || !input.commandId) return { ok: false, code: 'invalid', detail: 'commandId required' }
     return { ok: true, scope, metadata: runtime.getStatus(scope.teamSessionId).metadata }
@@ -1591,7 +1765,8 @@ export function createDesktopApp(options = {}) {
         ? null
         : `自定义 API 成员 "${target.id}" 缺少 baseUrl 或 model 配置`
     }
-    if (target.source !== 'hosted') {
+    const mcpWorker = target.workerChannel === 'mcp'
+    if (target.source !== 'hosted' && !mcpWorker) {
       return connectorRegistry.get(target.connector) ? null : `外部成员 "${target.id}" 所需连接器 "${target.connector}" 未注册`
     }
     if (cap.coordinatorOnly || cap.profile === 'none') {
@@ -1605,6 +1780,10 @@ export function createDesktopApp(options = {}) {
     }
     return null
   }
+
+  // 受单实例租约约束的成员：桌面端连接器席位（协议/MCP/本地工作区）。
+  // 平台托管、网页与自定义 API 成员不占用本机桌面实例，沿用各自已声明的并发规则。
+  const ensureSeatLease = createSeatLeaseGuard(agentLease)
 
   function dispatchResponse(result) {
     // Recording the blockage succeeded; the requested dispatch still failed.
@@ -1637,6 +1816,25 @@ export function createDesktopApp(options = {}) {
 
       const foundTask = runtime.getTask({ taskId: input.taskId }, scope.teamSessionId)
       if (!foundTask.ok) return foundTask
+
+      // 同一派发命令的重放必须在创建 Worktree 之前命中已有 Execution，
+      // 否则第二次会生成新的临时 Worktree/预绑定 executionId，既浪费目录，
+      // 也会让幂等哈希因路径变化而变成 idempotency_conflict。
+      const replaySnapshot = runtime.getStatus(scope.teamSessionId)
+      const replayedExecution = input.commandId
+        ? (replaySnapshot.executions ?? []).find((execution) =>
+            execution.taskId === input.taskId && execution.commandId === input.commandId && execution.memberId === target.id)
+        : null
+      if (replayedExecution) {
+        return dispatchResponse({
+          ok: true,
+          replayed: true,
+          taskId: replayedExecution.taskId,
+          executionId: replayedExecution.executionId,
+          state: replayedExecution.state,
+          ...(replayedExecution.worktree ? { worktree: replayedExecution.worktree } : {}),
+        })
+      }
 
       const liveCmdCwd = resolveSessionCwd(host.sessions.get(scope.sessionId))
       const resolvedCwd = (typeof input.cwd === 'string' && input.cwd.trim() !== '')
@@ -1673,10 +1871,18 @@ export function createDesktopApp(options = {}) {
       const snapshot = runtime.getStatus(scope.teamSessionId)
       const cap = inspectMemberCapabilitySync(scope.teamId, target, snapshot)
       const blockedReason = dispatchBlockReason(target, cap, foundTask.task, input)
-      const skillResolved = blockedReason ? null : runtime.resolveSkillRefsForDispatch(scope.teamSessionId, input.skillRefs, {
+      const access = dispatchAccessOf(scope, target.id, target.roleKind)
+      if (!access.ok) return access
+      const seatScope = seatLeaseScopeOf(scope)
+      const seatLease = seatScope ? ensureSeatLease({ scope: seatScope, target, taskId: input.taskId ?? null }) : { ok: true, legacy: true }
+      if (!seatLease.ok) return dispatchResponse(seatLease)
+      const skillSplit = blockedReason ? { ok: true, runtimeRefs: input.skillRefs, deliveries: [] } : splitGlobalSkillRefs(input.skillRefs, access)
+      if (!skillSplit.ok) return skillSplit
+      const skillResolved = blockedReason ? null : runtime.resolveSkillRefsForDispatch(scope.teamSessionId, skillSplit.runtimeRefs, {
         roleKind: target.roleKind, capabilities: cap,
       })
       if (skillResolved && !skillResolved.ok) return skillResolved
+      const skillDeliveries = [...(skillSplit.deliveries ?? []), ...(skillResolved?.deliveries ?? [])]
 
       let effectiveCwd = resolvedCwd
       let preboundExecutionId
@@ -1710,7 +1916,7 @@ export function createDesktopApp(options = {}) {
               requestedSandbox,
               approvals: input.approvals ?? 'ask',
               writeScope: requestedWriteScope,
-            }, { checkWriteScope: false })
+            }, { checkWriteScope: false, isolatedWorktree: true })
             if (!ready.ok) return ready
             const gitInfo = inspectGitWorkspace(resolvedCwd)
             if (!gitInfo.isGit || !gitInfo.available) {
@@ -1799,9 +2005,7 @@ export function createDesktopApp(options = {}) {
         }
       }
 
-      const out = runner.dispatch({
-        scope: scope.teamSessionId,
-        taskId: input.taskId,
+      const dispatchBinding = {
         ...(preboundExecutionId ? { executionId: preboundExecutionId } : {}),
         memberId: target.id,
         roleKind: target.roleKind,
@@ -1816,21 +2020,30 @@ export function createDesktopApp(options = {}) {
         sandbox: resolvedSandbox,
         requestedSandbox,
         approvals: input.approvals ?? 'ask',
+        ...(target.workerChannel === 'mcp' ? { workerChannel: 'mcp' } : {}),
         ...(blockedReason ? { dispatchBlockReason: blockedReason } : {}),
         ...(input.skillRefs !== undefined ? { requestedSkillRefs: input.skillRefs } : {}),
-        ...(skillResolved?.deliveries.length > 0 ? { skillDeliveries: skillResolved.deliveries } : {}),
+        ...(skillDeliveries.length > 0 ? { skillDeliveries } : {}),
         ...(typeof input.taskContext === 'string' && input.taskContext.trim() !== '' ? { taskContext: input.taskContext.trim() } : {}),
         dispatchedBy: {
           kind: caller?.kind || 'http_api',
           actorId: caller?.actorId || scope.memberId || 'local-owner',
           ...(caller?.callId ? { callId: caller.callId } : {}),
         },
+        connectorId: target.source === 'hosted'
+          ? `hosted:${target.id}`
+          : (target.source === 'api' ? `api:${target.id}` : target.connector),
         ...(target.source === 'hosted'
           ? { hosted: { agentPreset: `${scope.teamId}--${target.id}`, memberId: target.id } }
           : (target.source === 'api'
             ? { apiMember: { baseUrl: target.baseUrl, apiKey: store.resolveApiKey(scope.teamId, target), model: target.model } }
             : { connector: target.connector })),
-      })
+      }
+      // 应用内 MCP 工作端没有可 spawn 的连接器进程：建立受管 Execution 后，
+      // 由成员 /concerto/mcp 领取同一任务和 Worktree，执行生命周期仍归 Runtime。
+      const out = target.workerChannel === 'mcp'
+        ? runtime.startExecution(scope.teamSessionId, input.taskId, dispatchBinding)
+        : runner.dispatch({ scope: scope.teamSessionId, taskId: input.taskId, ...dispatchBinding })
       if (worktree && (!out?.ok || !out?.executionId)) {
         removeGitWorktree(worktree)
       }
@@ -1886,11 +2099,19 @@ export function createDesktopApp(options = {}) {
         return { ok: false, code: 'capability_mismatch', detail: `外部审查成员 "${target.id}" 所需连接器 "${target.connector}" 未注册` }
       }
 
-      const skillResolved = runtime.resolveSkillRefsForDispatch(scope.teamSessionId, input.skillRefs, {
+      const access = dispatchAccessOf(scope, target.id, 'reviewer')
+      if (!access.ok) return access
+      const seatScope = seatLeaseScopeOf(scope)
+      const seatLease = seatScope ? ensureSeatLease({ scope: seatScope, target, taskId: foundTask.task.taskId }) : { ok: true, legacy: true }
+      if (!seatLease.ok) return seatLease
+      const skillSplit = splitGlobalSkillRefs(input.skillRefs, access)
+      if (!skillSplit.ok) return skillSplit
+      const skillResolved = runtime.resolveSkillRefsForDispatch(scope.teamSessionId, skillSplit.runtimeRefs, {
         roleKind: 'reviewer',
         capabilities: cap,
       })
       if (!skillResolved.ok) return skillResolved
+      const skillDeliveries = [...(skillSplit.deliveries ?? []), ...(skillResolved.deliveries ?? [])]
 
       const liveCmdCwd = resolveSessionCwd(host.sessions.get(scope.sessionId))
       const targetExecId = automatic?.pending.executionId ?? foundTask.task.executionId ?? null
@@ -1916,7 +2137,7 @@ export function createDesktopApp(options = {}) {
         ...(reviewFallback ? { worktreeFallback: reviewFallback } : {}),
         approvals: input.approvals ?? 'ask',
         ...(input.skillRefs !== undefined ? { requestedSkillRefs: input.skillRefs } : {}),
-        ...(skillResolved.deliveries.length > 0 ? { skillDeliveries: skillResolved.deliveries } : {}),
+        ...(skillDeliveries.length > 0 ? { skillDeliveries } : {}),
         ...(typeof input.taskContext === 'string' && input.taskContext.trim() !== '' ? { taskContext: input.taskContext.trim() } : {}),
         dispatchedBy: {
           kind: caller?.kind || 'http_api',
@@ -1930,11 +2151,17 @@ export function createDesktopApp(options = {}) {
             : { connector: target.connector })),
       })
     },
-    cancel(input) {
-      const owned = ownedRun(input)
+    cancel(input = {}) {
+      // 原消息卡/项目面板的取消入口不带 commandId；这里生成一个与任务绑定的稳定 ID，
+      // 重复点击仍由 Runtime 的 cancelRequest 幂等吸收，而不是报 commandId required。
+      const commandId = typeof input.commandId === 'string' && input.commandId
+        ? input.commandId
+        : `cancel-${String(input.taskId ?? 'task')}`
+      const payload = { ...input, commandId }
+      const owned = ownedRun(payload)
       if (!owned.ok) return owned
-      if (input.executionId !== undefined && (typeof input.executionId !== 'string' || !input.executionId.trim())) return { ok: false, code: 'invalid', detail: 'executionId must be a non-empty string' }
-      return runner.cancel(owned.scope.teamSessionId, input.taskId, { kind: 'user', id: 'local-owner' }, input)
+      if (payload.executionId !== undefined && (typeof payload.executionId !== 'string' || !payload.executionId.trim())) return { ok: false, code: 'invalid', detail: 'executionId must be a non-empty string' }
+      return runner.cancel(owned.scope.teamSessionId, payload.taskId, { kind: 'user', id: 'local-owner' }, payload)
     },
     async unblock(input) {
       const owned = ownedRun(input)
@@ -2817,9 +3044,267 @@ export function createDesktopApp(options = {}) {
     assetsDir: join(rendererDir, 'vendor'),
   })
 
+  /**
+   * 项目会话委派：`delegate_task` 的后端实现。
+   *
+   * 只做薄接线：把一次受管工具调用翻译成既有的 create_task 决策 + tasks.dispatch。
+   * - 资格每次重核：项目、席位、运行绑定、活动轮次都来自服务端事实，不采信模型自报身份。
+   * - 点名成员固定：memberId 必须命中当前团队配置里的 worker；不换人、不降级。
+   * - 幂等：来源标识在本项目 + 本会话 + 本轮次内由内容摘要生成，创建与派发各用稳定 ID；
+   *   同一调用重试复用已有任务与已有执行回执，不同内容得到不同任务。
+   * - 门禁照旧：计划审批、暂停、依赖、能力、工作区隔离仍由既有链路判定，这里只如实回传。
+   */
+  const delegateTask = async (input = {}, caller = {}, scope = {}) => {
+    const projectId = String(scope?.projectId ?? '').trim()
+    const hostSessionId = String(scope?.sessionId ?? '').trim()
+    const desktopSessionId = String(scope?.desktopSessionId ?? '').trim()
+    const turnId = String(scope?.turnId ?? '').trim()
+    const memberId = typeof input?.memberId === 'string' ? input.memberId.trim() : ''
+    if (!projectId || !hostSessionId || !scope?.teamSessionId) {
+      return { ok: false, code: 'unauthorized', detail: 'delegate_task 只能在已绑定项目的指挥者会话中调用' }
+    }
+    // 轮次缺失时不建立来源，避免把委派记到上一轮或整段会话上。
+    if (!turnId) return { ok: false, code: 'invalid', detail: '缺少当前活动轮次，无法建立委派来源' }
+    if (!memberId) return { ok: false, code: 'invalid', detail: 'memberId required' }
+
+    const title = typeof input?.title === 'string' ? input.title.trim() : ''
+    const objective = typeof input?.objective === 'string' ? input.objective.trim() : ''
+    const strings = (value) => (Array.isArray(value) ? value.filter((v) => typeof v === 'string' && v.trim()).map((v) => v.trim()) : [])
+    const acceptance = strings(input?.acceptance)
+    const constraints = strings(input?.constraints)
+    const dependsOn = [...new Set(strings(input?.dependsOn))]
+    if (!title) return { ok: false, code: 'invalid', detail: 'title required' }
+    if (!objective) return { ok: false, code: 'invalid', detail: 'objective required' }
+    if (acceptance.length === 0) return { ok: false, code: 'invalid', detail: 'acceptance requires at least one non-empty criterion' }
+
+    // 1. 资格复核：项目仍在、席位仍是 Commander、运行绑定与本次会话一致。
+    const project = workspaceStore.getProject(projectId)
+    if (!project) return { ok: false, code: 'unauthorized', detail: '项目已不存在或当前会话已失去项目绑定' }
+    if (project.roster?.commander !== scope.memberId) {
+      return { ok: false, code: 'unauthorized', detail: '当前会话在项目中不是指挥者，不能委派任务' }
+    }
+    const binding = runtime.getBinding(project.sessionId)
+    if (!binding?.teamSessionId) {
+      return { ok: false, code: 'unauthorized', detail: '项目运行绑定不可用，请从项目页重新打开' }
+    }
+    if (binding.teamSessionId !== scope.teamSessionId || binding.roleKind !== 'commander' || binding.memberId !== scope.memberId) {
+      return { ok: false, code: 'unauthorized', detail: '会话运行绑定已失效，请从项目页重新打开' }
+    }
+    const snapshot = runtime.getStatus(binding.teamSessionId)
+    if (!snapshot?.metadata) return { ok: false, code: 'unauthorized', detail: '项目运行尚未就绪' }
+    if (snapshot.metadata.commanderId !== scope.memberId) {
+      return { ok: false, code: 'unauthorized', detail: '当前会话在项目中不是指挥者，不能委派任务' }
+    }
+
+    // 2. 执行者精确匹配：只认当前团队配置里的 worker，不因可选成员更多而换人。
+    //    先看项目当前席位（可能刚被移出），再看运行中的冻结编队。
+    if (!(project.roster?.workers ?? []).includes(memberId)) {
+      return { ok: false, code: 'invalid', detail: `member "${memberId}" is not a worker seat in this project` }
+    }
+    const members = Array.isArray(snapshot.metadata.members) ? snapshot.metadata.members : []
+    const target = members.find((m) => m?.id === memberId)
+    if (!target) return { ok: false, code: 'invalid', detail: `member "${memberId}" is not in the frozen team configuration` }
+    if (target.roleKind !== 'worker') {
+      return { ok: false, code: 'unsupported', detail: `member "${memberId}" is ${target.roleKind}, not worker` }
+    }
+    const knownTasks = new Set((snapshot.tasks ?? []).map((t) => t.taskId))
+    const unknownDeps = dependsOn.filter((id) => !knownTasks.has(id))
+    if (unknownDeps.length > 0) {
+      return { ok: false, code: 'invalid', detail: `unknown dependsOn task: ${unknownDeps.join(', ')}` }
+    }
+
+    // 3. 同一次调用稳定、同一轮不同内容不互相覆盖的来源标识。
+    const digest = createHash('sha256').update(JSON.stringify({
+      memberId, title, objective, acceptance, constraints, dependsOn,
+    })).digest('hex').slice(0, 16)
+    const sourceBase = `delegate-${projectId}-${project.sessionId}-${turnId}-${digest}`
+    const source = {
+      projectId,
+      sessionId: project.sessionId,
+      ...(desktopSessionId ? { desktopSessionId } : {}),
+      turnId,
+      decisionId: `${sourceBase}:create`,
+      commandId: `${sourceBase}:dispatch`,
+      ...(scope?.externalClient && typeof scope.externalClient === 'object'
+        ? {
+          externalClient: {
+            id: String(scope.externalClient.id || '').slice(0, 128),
+            name: String(scope.externalClient.name || '').slice(0, 128),
+          },
+        }
+        : {}),
+      ...(scope?.externalRequestId ? { externalRequestId: String(scope.externalRequestId).slice(0, 128) } : {}),
+    }
+    const actor = { kind: 'member', id: scope.memberId, role: 'commander' }
+    const persistDelegationRequest = (status, extra = {}) => {
+      if (!desktopSessionId) return
+      const live = sessionManager?.get?.(desktopSessionId)
+      const message = live?.session?.messages?.find((m) => m.role === 'user' && m.turnId === turnId)
+      if (!message) return
+      const request = {
+        requestId: source.decisionId,
+        projectId,
+        memberId,
+        title,
+        objective,
+        acceptance,
+        constraints,
+        dependsOn,
+        turnId,
+        status,
+        ...(extra.taskId ? { taskId: extra.taskId } : {}),
+        ...(extra.detail ? { detail: extra.detail } : {}),
+        ...(extra.planGate ? { planGate: extra.planGate } : {}),
+        updatedAt: new Date().toISOString(),
+      }
+      const updated = sessionManager.updateMessage(desktopSessionId, message.id, { delegationRequest: request })
+      if (updated.ok) {
+        sessionManager.publish({
+          type: 'delegation.request.updated',
+          sessionId: desktopSessionId,
+          turnId,
+          messageId: message.id,
+          request,
+        })
+      }
+    }
+    const payload = {
+      title,
+      objective,
+      constraints,
+      acceptance,
+      dependsOn,
+      assigneeRole: 'worker',
+      preferredMemberId: memberId,
+    }
+
+    // 4. 走既有 create_task 决策；计划版本冲突只重读一次，内容不变。
+    const submit = (expectedPlanRevision) => submitDecision({
+      decisionId: source.decisionId,
+      expectedPlanRevision,
+      action: 'create_task',
+      payload,
+    }, binding.teamSessionId, actor, null, { ...scope, sessionId: project.sessionId })
+    let created
+    try {
+      created = await submit(snapshot.planRevision)
+      if (!created?.ok && created?.code === 'stale') {
+        const fresh = runtime.getStatus(binding.teamSessionId)
+        created = await submit(fresh?.planRevision ?? snapshot.planRevision)
+      }
+    } catch (error) {
+      return { ok: false, code: 'invalid', detail: String(error?.message || error), memberId, source }
+    }
+    if (!created?.ok) {
+      const detail = created?.detail || 'task creation was rejected by the runtime'
+      const waitingPlan = created?.code === 'precondition_failed' && String(detail).includes('确认当前计划版本')
+      if (waitingPlan) {
+        persistDelegationRequest('waiting_plan_approval', {
+          detail,
+          planGate: runtime.getStatus(binding.teamSessionId)?.planGate ?? null,
+        })
+      }
+      return {
+        ok: false,
+        code: created?.code || 'precondition_failed',
+        detail,
+        memberId,
+        ...(waitingPlan ? { status: 'waiting_plan_approval' } : {}),
+        source,
+      }
+    }
+    const activeRunId = created.teamSessionId || binding.teamSessionId
+    const taskId = created.result?.taskId
+    if (!taskId) return { ok: false, code: 'invalid', detail: 'runtime did not return a taskId', memberId, source }
+
+    // 5. 记录来源轮次（服务端真实轮次）；记录失败时保留已创建任务，重试会补写。
+    const linked = runtime.recordDelegationSource(activeRunId, { taskId, memberId, source }, actor)
+    if (!linked?.ok) {
+      return {
+        ok: false, code: linked?.code || 'invalid', detail: linked?.detail || 'failed to record delegation source',
+        taskId, memberId, status: 'pending', source,
+      }
+    }
+    persistDelegationRequest('applied', { taskId })
+
+    const receipt = (status, extra = {}) => {
+      const after = runtime.getStatus(activeRunId)
+      const task = (after?.tasks ?? []).find((t) => t.taskId === taskId) ?? null
+      return {
+        ok: true,
+        taskId,
+        memberId: extra.memberId ?? task?.memberId ?? memberId,
+        status,
+        state: extra.state ?? task?.state ?? 'pending',
+        planRevision: after?.planRevision ?? created.planRevision,
+        ...(extra.executionId ?? task?.executionId ? { executionId: extra.executionId ?? task?.executionId } : {}),
+        ...(extra.reason ? { reason: extra.reason } : {}),
+        ...(extra.waitingOn?.length ? { waitingOn: extra.waitingOn } : {}),
+        ...(extra.gate ? { gate: extra.gate } : {}),
+        ...(extra.worktreeWarning ? { worktreeWarning: extra.worktreeWarning } : {}),
+        source,
+      }
+    }
+
+    // 6. 创建成功但未派发的情形：把任务已有状态如实返回，不重复启动。
+    const afterCreate = runtime.getStatus(activeRunId)
+    const task = (afterCreate?.tasks ?? []).find((t) => t.taskId === taskId)
+    if (!task) return { ok: false, code: 'not_found', detail: 'task not found after creation', taskId, memberId, source }
+    if (task.state !== 'pending') {
+      const settled = ['running', 'review'].includes(task.state) ? 'dispatched' : task.state
+      return receipt(settled, { state: task.state, ...(task.blockedReason ? { reason: task.blockedReason } : {}) })
+    }
+    const pendingDeps = (task.dependsOn ?? []).filter((id) => (afterCreate.tasks ?? []).find((t) => t.taskId === id)?.state !== 'completed')
+    if (pendingDeps.length > 0) {
+      return receipt('pending', { reason: `等待前置任务完成：${pendingDeps.join('、')}`, waitingOn: pendingDeps, gate: 'dependency' })
+    }
+    const gate = afterCreate.planGate
+    if (gate && gate.status !== 'approved') {
+      return receipt('pending', { reason: '请先在团队页确认当前计划版本，再创建或派发任务。', gate: 'plan_approval' })
+    }
+    if (afterCreate.paused) {
+      return receipt('pending', { reason: '团队已暂停新派发，请先恢复派发。', gate: 'paused' })
+    }
+
+    // 7. 走既有派发链路：memberId 固定，工作目录 / Worktree / 能力 / 租约规则不变。
+    let dispatched
+    try {
+      dispatched = await tasks.dispatch({
+        sessionId: project.sessionId,
+        taskId,
+        memberId,
+        commandId: source.commandId,
+      }, caller)
+    } catch (error) {
+      return receipt('pending', { reason: `派发未完成：${String(error?.message || error)}` })
+    }
+
+    const finalTask = (runtime.getStatus(activeRunId)?.tasks ?? []).find((t) => t.taskId === taskId) ?? null
+    const executionId = dispatched?.executionId ?? finalTask?.executionId ?? null
+    if (dispatched?.ok && executionId) {
+      return receipt('dispatched', { executionId, state: finalTask?.state ?? 'running', memberId: dispatched.memberId ?? memberId })
+    }
+    if (dispatched?.ok) {
+      const state = finalTask?.state ?? 'pending'
+      return receipt(state === 'blocked' ? 'blocked' : (state === 'running' ? 'dispatched' : 'pending'), {
+        state,
+        ...(finalTask?.blockedReason ? { reason: finalTask.blockedReason } : {}),
+      })
+    }
+    const status = finalTask?.state === 'blocked' ? 'blocked' : (finalTask?.state === 'running' ? 'dispatched' : 'pending')
+    return receipt(status, {
+      state: finalTask?.state,
+      ...(finalTask?.executionId ? { executionId: finalTask.executionId } : {}),
+      ...(dispatched?.detail || finalTask?.blockedReason ? { reason: dispatched?.detail || finalTask.blockedReason } : {}),
+      ...(dispatched?.worktreeWarning ? { worktreeWarning: dispatched.worktreeWarning } : {}),
+      ...(finalTask?.state === 'blocked' ? { gate: 'capability' } : {}),
+    })
+  }
+
   const memberToolDeps = {
     scopeOf,
     submitDecision,
+    delegateTask: (args, caller, scope) => delegateTask(args, caller, scope),
     dispatchTask: (input, caller) => tasks.dispatch(input, caller),
     dispatchTasksBatch: (input, caller) => tasks.dispatchBatch(input, caller),
     dispatchReview: (input, caller) => tasks.dispatchReview(input, caller),
@@ -2829,9 +3314,36 @@ export function createDesktopApp(options = {}) {
     requestReviewExemption,
     askQuestion: runner.askQuestion,
     askMemberQuestionUser,
+    listGlobalSkills: (args, scope) => listGlobalSkillsFor(args, scope),
+    readGlobalSkill: (args, scope) => readGlobalSkillFor(args, scope),
   }
 
   const toolDisposers = registerConcertoTools(host, runtime, memberToolDeps)
+
+  const externalCommander = createExternalCommanderMcp({
+    runtime,
+    workspaceStore,
+    delegateTask: (args, caller, scope) => delegateTask(args, caller, scope),
+    inspectMembers: (project, snapshot) => inspectTeamCapabilitiesSync(project.teamId, snapshot),
+    readFixedVersion: (scope, query) => {
+      const access = readAccessOf(scope, null)
+      if (!access.ok) return access
+      return runtime.readViewObject(scope.teamSessionId, query)
+    },
+    ensureBinding: (project) => {
+      if (!project?.teamId || !project?.sessionId || !project?.runId) return null
+      const record = store.getTeam(project.teamId)?.team
+      if (!record?.team?.commander?.id) return null
+      const bound = runtime.bindSession(
+        project.sessionId,
+        project.runId,
+        commanderMetadata(record, project.projectId, project.cwd, project.workspaceId),
+      )
+      if (!bound.ok) return null
+      return runtime.getBinding(project.sessionId)
+    },
+    stateDir,
+  })
 
   for (const teamSessionId of runtime.runsWithPendingAutomaticReview()) wakeAutomaticReview(teamSessionId)
 
@@ -2851,14 +3363,160 @@ export function createDesktopApp(options = {}) {
     ...mcpOptions,
     ...(mcpOptions.homeDir ?? discoveryOptions?.homeDir ? { homeDir: mcpOptions.homeDir ?? discoveryOptions.homeDir } : {}),
   }
+  let latestDiscovery = null
   const scanDiscovery = (forceRefresh = false) => {
     if (!discoveryEnabled) {
       return { ok: true, enabled: false, scannedAt: null, agents: [], installedCount: 0, runningCount: 0, mcpConfiguredCount: 0 }
     }
     const scanned = discoverDesktopAgents({ ...discoveryOptions, catalog, forceRefresh: forceRefresh || discoveryOptions.forceRefresh === true })
-    return { ...scanned, enabled: true }
+    latestDiscovery = { ...scanned, enabled: true }
+    return latestDiscovery
   }
-  /** 某 Agent 当前归属项目的席位挂载（无租约时为空挂载）。 */
+  const findDiscoveredAgent = (agentId) => (latestDiscovery ?? scanDiscovery()).agents
+    .find((agent) => agent.id === agentId)
+  const enabledServerIds = () => registry.listMcpServers()
+    .filter((entry) => entry.enabled !== false)
+    .map((entry) => entry.id)
+
+  /** 统一的项目席位资源授权入口：会话、Runner、MCP Hub 都复用它。 */
+  const resourceAccessOf = (project, memberId, roleKind = '') => resolveSeatResourceAccess(project, {
+    memberId,
+    roleKind,
+    availableServers: enabledServerIds(),
+  })
+
+  /** Runtime scope 通常只带 run/sessionId，这里统一还原到项目。 */
+  const projectOfScope = (scope = {}) => {
+    if (scope.projectId) return workspaceStore.getProject(scope.projectId)
+    return workspaceStore.listProjects().find((project) => project.runId === scope.teamSessionId
+      || project.sessionId === scope.sessionId) ?? null
+  }
+
+  /**
+   * 席位租约核对用的项目作用域：Runtime 绑定不带 projectId，必须按 run/session 还原。
+   * 旧版团队没有桌面项目，按既有规则放行（租约只约束桌面项目席位）。
+   */
+  const seatLeaseScopeOf = (scope = {}) => {
+    const project = projectOfScope(scope)
+    return project?.projectId ? { ...scope, projectId: project.projectId } : null
+  }
+
+  /**
+   * 旧版团队只有 Runtime 绑定、没有 workspaceStore 项目时，不存在项目级
+   * Skill/MCP 授权；此时放行派发，但不下发任何项目级资源。
+   */
+  const dispatchAccessOf = (scope, memberId, roleKind) => {
+    const project = projectOfScope(scope)
+    if (!project) {
+      return {
+        ok: true, projectId: null, memberId, roleKind, seat: roleKind,
+        skillCategories: null, allowedServers: null, explicitServerGrant: null,
+        legacyServerAccess: true, mcpMode: 'lazy', directServers: [], mounts: null,
+        legacyNoProject: true,
+      }
+    }
+    return resourceAccessOf(project, memberId, roleKind)
+  }
+
+  /** 受管全局 Skill：列表只回摘要；正文与参考文件每次重新核验当前席位分类。 */
+  const listGlobalSkillsFor = (args = {}, scope = {}) => {
+    const project = projectOfScope(scope)
+    const access = resourceAccessOf(project, scope.memberId, scope.roleKind)
+    if (!access.ok) return access
+    const wanted = typeof args.category === 'string' ? args.category.trim() : ''
+    if (wanted && !access.skillCategories.includes(wanted)) {
+      return { ok: false, code: 'unauthorized', detail: `当前席位未获准读取分类 "${wanted}"` }
+    }
+    const categories = registry.listCategories().filter((item) => access.skillCategories.includes(item.id))
+    const skills = registry.listSkills({ category: wanted, keyword: typeof args.keyword === 'string' ? args.keyword : '' })
+      .filter((skill) => access.skillCategories.includes(skill.category))
+    return { ok: true, categories, skills, seat: access.roleKind }
+  }
+
+  const readGlobalSkillFor = (args = {}, scope = {}) => {
+    const skillId = typeof args.skillId === 'string' ? args.skillId.trim() : ''
+    if (!skillId) return { ok: false, code: 'invalid', detail: 'skillId 必填' }
+    const project = projectOfScope(scope)
+    const access = resourceAccessOf(project, scope.memberId, scope.roleKind)
+    if (!access.ok) return access
+    const found = registry.getSkill(skillId)
+    if (!found.ok) return found
+    if (!access.skillCategories.includes(found.skill.category)) {
+      return { ok: false, code: 'unauthorized', detail: `当前席位未获准读取 Skill "${skillId}"` }
+    }
+    if (typeof args.referencePath === 'string' && args.referencePath.trim()) {
+      return registry.readSkillReference(skillId, args.referencePath)
+    }
+    return {
+      ok: true,
+      skillId,
+      skill: found.skill,
+      content: found.content,
+      references: found.references.map((item) => item.path),
+    }
+  }
+
+  /** 全局 Skill 引用只冻结版本与摘要；正文不预载，执行中按需 read_global_skill。 */
+  const globalSkillDelivery = (skill) => {
+    const found = registry.getSkill(skill.id)
+    if (!found.ok) return found
+    return {
+      ok: true,
+      delivery: {
+        kind: 'global',
+        id: found.skill.id,
+        version: 1,
+        contentHash: createHash('sha256').update(found.content, 'utf8').digest('hex'),
+        source: 'global',
+        projectId: null,
+        title: found.skill.name,
+        category: found.skill.category,
+        content: '（正文未预载；执行时调用 read_global_skill 按需读取。）',
+      },
+      category: found.skill.category,
+    }
+  }
+
+  /**
+   * 把派发请求里的 skillRefs 拆成全局库引用与 Runtime 既有引用。
+   * 全局引用必须命中当前席位获准分类；未知 id 留给 Runtime 报 not_found。
+   */
+  const splitGlobalSkillRefs = (skillRefs, access) => {
+    if (!Array.isArray(skillRefs)) return { ok: true, runtimeRefs: skillRefs, deliveries: [] }
+    const runtimeRefs = []
+    const deliveries = []
+    const seen = new Set()
+    for (const ref of skillRefs) {
+      const id = typeof ref === 'string' ? ref.trim().replace(/@v\d+$/, '') : (ref?.id ?? '')
+      const kind = typeof ref === 'object' && ref ? ref.kind : undefined
+      const known = id ? registry.getSkill(id) : { ok: false }
+      if (kind === 'global' || (known.ok && kind === undefined)) {
+        if (!known.ok) return { ok: false, code: 'not_found', detail: `global skill "${id}" not found` }
+        if (!Array.isArray(access.skillCategories) || !access.skillCategories.includes(known.skill.category)) {
+          return { ok: false, code: 'unauthorized', detail: `当前席位未获准使用 Skill "${id}"` }
+        }
+        const built = globalSkillDelivery({ id })
+        if (!built.ok) return built
+        const key = `global:${built.delivery.id}@${built.delivery.version}`
+        if (!seen.has(key)) { seen.add(key); deliveries.push(built.delivery) }
+        continue
+      }
+      runtimeRefs.push(ref)
+    }
+    return { ok: true, runtimeRefs, deliveries }
+  }
+
+  const globalSkillIndexFor = (access) => {
+    const ids = registry.skillIdsForCategories(access.skillCategories)
+    const out = []
+    for (const id of ids) {
+      const built = globalSkillDelivery({ id })
+      if (built.ok) out.push(built.delivery)
+    }
+    return out
+  }
+
+  /** 某 Agent 当前归属项目的席位挂载（无租约或已离开席位时为空挂载）。 */
   const mountsOfAgent = (agentId) => {
     const lease = agentLease?.leaseOf?.(String(agentId ?? '').trim()) ?? null
     const project = lease ? workspaceStore.getProject(lease.projectId) : null
@@ -2912,13 +3570,14 @@ export function createDesktopApp(options = {}) {
     })
   }
 
-  /** 直出模式：只有项目勾选了 `direct` 才把少量高频上游工具直出给该 Agent。 */
-  const directToolsForAgent = async (agentId) => {
-    const mounts = mountsOfAgent(agentId)
-    if (mounts.mcpMode !== 'direct') return []
-    const enabled = registry.listMcpServers().filter((entry) => entry.enabled !== false).map((entry) => entry.id)
-    const wanted = mounts.directServers.length > 0 ? mounts.directServers.filter((id) => enabled.includes(id)) : enabled
-    return mcpGateway.directTools(wanted)
+  /** 直出模式：只有项目席位获准且配置直出的上游工具才出现在该 Agent 目录里。 */
+  const directToolsForAgent = async (agentId, access = null) => {
+    const lease = agentLease?.leaseOf?.(String(agentId ?? '').trim()) ?? null
+    const project = lease ? workspaceStore.getProject(lease.projectId) : null
+    const grant = access ?? (project ? resourceAccessOf(project, agentId) : null)
+    if (!grant?.ok || grant.mcpMode !== 'direct') return []
+    if (grant.directServers.length === 0) return []
+    return mcpGateway.directTools(grant.directServers, { allowedServers: grant.allowedServers })
   }
 
   /** 项目级 Junction 规划：按席位精准投放（不同端只看得见自身席位勾选的分类）。 */
@@ -2951,6 +3610,15 @@ export function createDesktopApp(options = {}) {
     return [...byAgent.entries()].map(([agentId, set]) => ({ agentId, categories: [...set].sort() }))
   }
 
+  /** MCP Hub 的同一份席位授权：agentId 只用于查租约，项目与角色由服务端绑定给出。 */
+  const resourceAccessForAgent = (agentId) => {
+    const lease = agentLease?.leaseOf?.(String(agentId ?? '').trim()) ?? null
+    if (!lease) return { ok: false, code: 'idle', detail: '该桌面端当前没有归属项目（未上座或被其他项目占用）' }
+    const project = workspaceStore.getProject(lease.projectId)
+    if (!project) return { ok: false, code: 'not_found', detail: `租约指向的项目 "${lease.projectId}" 不存在` }
+    return resourceAccessOf(project, agentId)
+  }
+
   const mcpHub = createDesktopMcpHub({
     runtime,
     workspaceStore,
@@ -2959,12 +3627,773 @@ export function createDesktopApp(options = {}) {
     toolDeps: memberToolDeps,
     catalog,
     proxyPath: injectionOptions.proxyPath ?? PROXY_PATH,
-    pluginTools: buildGatewayTools(mcpGateway, registry),
+    pluginTools: buildGatewayTools(mcpGateway, registry, { resolveAccess: resourceAccessForAgent }),
     directTools: directToolsForAgent,
     callGlobalTool: (payload) => mcpGateway.callTool(payload),
+    resolveResourceAccess: (project, { memberId, roleKind }) => resourceAccessOf(project, memberId, roleKind),
   })
 
-  const findAgent = (agentId) => catalog.find((item) => item.id === String(agentId ?? '').trim()) ?? null
+  // Phase 6：统一协议会话管理（Codex app-server / OpenCode ACP 等）。
+  // 项目席位会话按项目与角色绑定受管 Concerto 工具和工作目录；主工作台自由对话不注入项目工具。
+  //
+  // 授权不在开会话时一次定死：连接器可能长期复用同一个进程，期间项目席位会被移出或改派。
+  // 因此每次工具调用都重新读取项目、席位与运行绑定，调用者身份只取会话自身的 agentId。
+  const projectRoleOf = (project, session) => {
+    const agentId = session?.agentId
+    if (!project || !agentId) return null
+    if (project.roster?.commander === agentId) return 'commander'
+    if ((project.roster?.reviewers ?? []).includes(agentId)) return 'reviewer'
+    if ((project.roster?.workers ?? []).includes(agentId)) return 'worker'
+    return null
+  }
+  const projectToolsOf = (session, roleKind) => {
+    if (!roleKind) return []
+    return roleKind === 'commander'
+      ? COMMANDER_TOOL_SCHEMAS
+      : (roleKind === 'reviewer' ? REVIEWER_TOOL_SCHEMAS : WORKER_TOOL_SCHEMAS)
+  }
+  const resolveProjectSessionTools = (session) => {
+    if (!session) return null
+    // 自由会话只拿到「请求选择项目」这一项受限工具；项目工具仍只注入项目席位。
+    if (session.scope === 'hub') {
+      const hubCwd = session.cwd || defaultCwd || process.cwd()
+      return {
+        cwd: hubCwd,
+        allowHub: true,
+        dynamicTools: HUB_TOOL_SCHEMAS,
+        onToolCall: async (name, args, context = {}) => {
+          const turnId = typeof context?.turnId === 'string' ? context.turnId.trim() : ''
+          if (name !== 'request_project_binding') {
+            return { ok: false, code: 'unauthorized', detail: '自由会话没有受管项目工具' }
+          }
+          if (!turnId) return { ok: false, code: 'invalid', detail: '当前会话没有活动轮次，项目选择请求被拒绝' }
+          const live = sessionManager?.get?.(session.id)
+          if (!live?.ok) return { ok: false, code: 'unauthorized', detail: '会话已不存在' }
+          return requestProjectBinding(args, {
+            kind: 'model', actorId: session.agentId, roleKind: null,
+            hostSessionId: session.id, callId: null,
+          }, {
+            sessionId: session.id,
+            desktopSessionId: session.id,
+            turnId,
+            agentId: session.agentId,
+            hub: true,
+          })
+        },
+      }
+    }
+    if (session.scope !== 'project' || !session.projectId) return null
+    const project = workspaceStore.getProject(session.projectId)
+    if (!project) return null
+    const roleKind = projectRoleOf(project, session)
+    const cwd = project.cwd || defaultCwd || process.cwd()
+    const unauthorized = (detail) => ({ ok: false, code: 'unauthorized', detail })
+    return {
+      cwd,
+      dynamicTools: projectToolsOf(session, roleKind),
+      onToolCall: async (name, args, context = {}) => {
+        // 每次调用重新核对：项目仍在、席位仍在、运行绑定仍指向本项目。
+        const liveProject = workspaceStore.getProject(session.projectId)
+        if (!liveProject) return unauthorized('项目已不存在或当前会话已失去项目绑定')
+        const liveRole = projectRoleOf(liveProject, session)
+        if (!liveRole) return unauthorized('当前会话已不在该项目席位中，请从项目页重新打开')
+        const binding = runtime.getBinding(liveProject.sessionId)
+        if (!binding?.teamSessionId) return unauthorized('项目运行绑定不可用，请从项目页重新打开')
+        const turnId = typeof context?.turnId === 'string' ? context.turnId.trim() : ''
+        if (!turnId) return { ok: false, code: 'invalid', detail: '当前会话没有活动轮次，受管工具调用被拒绝' }
+        const snapshot = runtime.getStatus(binding.teamSessionId)
+        const tasksList = Array.isArray(snapshot?.tasks) ? snapshot.tasks : []
+        const execList = Array.isArray(snapshot?.executions) ? snapshot.executions : []
+        const activeTask = tasksList
+          .filter((t) => t.memberId === session.agentId && ['running', 'review'].includes(t.state))
+          .sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')))[0] ?? null
+        const targetTaskId = typeof args?.taskId === 'string' && args.taskId.trim() ? args.taskId.trim() : activeTask?.taskId
+        const activeExec = targetTaskId
+          ? execList.find((e) => e.taskId === targetTaskId && e.memberId === session.agentId
+            && ['running', 'waiting_input', 'waiting_approval'].includes(e.state))
+          : null
+        const scope = {
+          ...binding,
+          sessionId: liveProject.sessionId,
+          desktopSessionId: session.id,
+          projectId: liveProject.projectId,
+          teamId: liveProject.teamId,
+          roleKind: liveRole,
+          memberId: session.agentId,
+          turnId,
+          ...(targetTaskId ? { taskId: targetTaskId } : {}),
+          ...(activeExec?.executionId ? { executionId: activeExec.executionId } : {}),
+        }
+        return executeMemberToolCall(runtime, scope, name, args, memberToolDeps)
+      },
+    }
+  }
+
+  const sessionManager = createDesktopSessionManager({
+    stateDir,
+    connectorRegistry,
+    catalog,
+    defaultCwd,
+    resolveAgentConnector: resolveAgentConnectorId,
+    resolveProjectTools: resolveProjectSessionTools,
+    logger,
+  })
+
+  /* ------------------------------------------------------------------ */
+  /* Phase 6 · 第三步：委派任务卡、成果与自由会话选项目                    */
+  /* ------------------------------------------------------------------ */
+
+  const CARD_SUMMARY_MAX = 600
+  const CARD_HISTORY_MAX = 8
+  const CARD_REVIEW_REASON_MAX = 400
+
+  const shortCardText = (value, max) => {
+    const text = typeof value === 'string' ? value : ''
+    return text.length > max ? `${text.slice(0, max)}…` : text
+  }
+
+  const artifactTypeOf = (entry) => String(
+    entry?.type || (typeof entry?.ref === 'string' ? entry.ref.split(':')[0] : '') || 'view',
+  )
+
+  /**
+   * 只投影固定版本元数据。图表正文永远不进入聊天卡；展开时才走受管读取。
+   */
+  const viewArtifactOf = (entry, viewsById = new Map()) => {
+    if (!entry || typeof entry !== 'object') return null
+    if (entry.kind === 'view' && entry.id && Number.isInteger(entry.version)) {
+      const type = artifactTypeOf(entry)
+      const title = String(entry.title || viewsById.get(String(entry.id))?.title || entry.id)
+      return {
+        kind: 'view',
+        type,
+        id: String(entry.id),
+        version: entry.version,
+        ref: `${type}:${entry.id}@v${entry.version}`,
+        title,
+        label: `${title} v${entry.version}`,
+      }
+    }
+    if (entry.kind === 'file') {
+      return {
+        kind: 'file',
+        ref: String(entry.ref || entry.location || ''),
+        location: String(entry.location || entry.ref || ''),
+        bytes: Number(entry.bytes || 0),
+        sha256: String(entry.sha256 || ''),
+        label: String(entry.location || entry.ref || '文件成果'),
+      }
+    }
+    if (entry.kind === 'event') return { kind: 'event', ref: String(entry.ref || ''), label: '执行事件证据' }
+    return null
+  }
+
+  const artifactsFromResult = (result, viewsById = new Map()) => {
+    const artifacts = []
+    const issues = []
+    const evidence = Array.isArray(result?.delivery?.evidence) ? result.delivery.evidence : []
+    for (const entry of evidence) {
+      if (entry?.kind === 'view' && entry.id && !Number.isInteger(entry.version)) {
+        issues.push({
+          kind: 'view',
+          type: artifactTypeOf(entry),
+          id: String(entry.id),
+          ref: String(entry.ref || `${artifactTypeOf(entry)}:${entry.id}`),
+          reason: 'latest_only',
+        })
+        continue
+      }
+      const artifact = viewArtifactOf(entry, viewsById)
+      if (artifact) artifacts.push(artifact)
+    }
+    if (artifacts.length === 0 && Array.isArray(result?.artifactRefs)) {
+      for (const ref of result.artifactRefs.slice(0, 20)) {
+        const fixed = typeof ref === 'string' ? /^([a-zA-Z]+):([^@]+)@v(\d+)$/.exec(ref) : null
+        if (fixed) {
+          const title = String(viewsById.get(fixed[2])?.title || fixed[2])
+          artifacts.push({
+            kind: 'view',
+            type: fixed[1],
+            id: fixed[2],
+            version: Number(fixed[3]),
+            ref,
+            title,
+            label: `${title} v${fixed[3]}`,
+          })
+          continue
+        }
+        const latest = typeof ref === 'string' ? /^([a-zA-Z]+):([^@\s]+)$/.exec(ref) : null
+        if (latest) {
+          if (latest[1] === 'diagram') {
+            issues.push({ kind: 'view', type: 'diagram', id: latest[2], ref, reason: 'latest_only' })
+            continue
+          }
+        }
+        if (typeof ref === 'string' && ref) artifacts.push({ kind: 'file', ref, location: ref, label: ref })
+      }
+    }
+    return { artifacts, issues }
+  }
+
+  const executionSummaryOf = (execution) => {
+    if (!execution) return null
+    return {
+      executionId: execution.executionId || null,
+      memberId: execution.memberId || null,
+      connectorId: execution.connectorId || null,
+      state: execution.state || null,
+      attempt: Number.isInteger(execution.attempt) ? execution.attempt : null,
+      createdAt: execution.createdAt || null,
+      updatedAt: execution.updatedAt || null,
+      verification: verificationOf(execution.verification),
+    }
+  }
+
+  const verificationOf = (value) => {
+    if (!value || typeof value.command !== 'string' || !value.command.trim()) return null
+    return {
+      command: value.command,
+      exitCode: Number.isInteger(value.exitCode) ? value.exitCode : null,
+      ok: value.ok === true,
+      timedOut: value.timedOut === true,
+      durationMs: Number.isFinite(value.durationMs) ? value.durationMs : null,
+      ranAt: value.ranAt || null,
+      executionId: value.executionId || null,
+    }
+  }
+
+  const reviewOf = (value, fallbackResultId = null) => {
+    if (!value) return null
+    return {
+      reviewId: value.reviewId || null,
+      verdict: value.verdict || null,
+      reason: shortCardText(value.reason || '', CARD_REVIEW_REASON_MAX),
+      at: value.at || null,
+      autoAccepted: value.autoAccepted === true,
+      memberId: value.actor?.id ?? value.memberId ?? null,
+      resultId: value.resultId || fallbackResultId || null,
+      executionId: value.executionId || value.reviewExecutionId || null,
+      evidenceRefs: Array.isArray(value.evidenceRefs) ? value.evidenceRefs.slice(0, 12) : [],
+      pinnedObjectVersions: Array.isArray(value.pinnedObjectVersions)
+        ? value.pinnedObjectVersions.slice(0, 8).map((item) => ({
+          type: item.type || null,
+          id: item.id || null,
+          version: item.version ?? null,
+          title: item.title || null,
+        }))
+        : [],
+    }
+  }
+
+  const diagramEntriesOf = (task, tasksById, viewsById) => {
+    const diagrams = []
+    const issues = []
+    const seen = new Set()
+    const addTask = (owner, source) => {
+      if (!owner) return
+      const { artifacts, issues: taskIssues } = artifactsFromResult(owner.result, viewsById)
+      for (const artifact of artifacts) {
+        if (artifact.kind !== 'view' || artifact.type !== 'diagram' || seen.has(artifact.ref)) continue
+        seen.add(artifact.ref)
+        diagrams.push({
+          type: 'diagram',
+          id: artifact.id,
+          version: artifact.version,
+          ref: artifact.ref,
+          title: artifact.title || artifact.id,
+          source,
+          sourceTaskId: owner.taskId,
+          sourceTaskTitle: owner.title || owner.taskId,
+        })
+      }
+      for (const issue of taskIssues) {
+        if (issue.type !== 'diagram') continue
+        issues.push({ ...issue, source, sourceTaskId: owner.taskId, sourceTaskTitle: owner.title || owner.taskId })
+      }
+    }
+    addTask(task, '本任务交付')
+    const visited = new Set([task.taskId])
+    const queue = Array.isArray(task.dependsOn) ? [...task.dependsOn] : []
+    while (queue.length > 0) {
+      const depId = queue.shift()
+      if (!depId || visited.has(depId)) continue
+      visited.add(depId)
+      const dep = tasksById.get(depId)
+      if (!dep) continue
+      if (dep.state === 'completed') addTask(dep, `前置任务「${dep.title || dep.taskId}」`)
+      for (const parentId of dep.dependsOn ?? []) {
+        if (parentId && !visited.has(parentId)) queue.push(parentId)
+      }
+    }
+    return { diagrams, issues }
+  }
+
+  const deliveryHistoryOf = (task, executionsById, viewsById) => {
+    const events = Array.isArray(task.deliveryHistory)
+      ? task.deliveryHistory
+      : (Array.isArray(task.events) ? task.events : [])
+    const reviewsByResult = new Map()
+    const reviewsByExecution = new Map()
+    const verificationsByExecution = new Map()
+    for (const event of events) {
+      if (event?.type === 'review.submitted') {
+        const review = event.payload?.review
+        if (!review) continue
+        if (review.resultId) reviewsByResult.set(review.resultId, review)
+        if (review.executionId) reviewsByExecution.set(review.executionId, review)
+      }
+      if (event?.type === 'verification.passed' || event?.type === 'verification.failed') {
+        const verification = verificationOf(event.payload)
+        if (verification?.executionId) verificationsByExecution.set(verification.executionId, verification)
+      }
+    }
+    const history = []
+    for (const event of events) {
+      if (event?.type !== 'result.submitted') continue
+      const result = event.payload?.result
+      if (!result?.resultId || result.resultId === task.result?.resultId) continue
+      const { artifacts, issues } = artifactsFromResult(result, viewsById)
+      const execution = executionSummaryOf(executionsById.get(result.executionId))
+      history.push({
+        resultId: result.resultId,
+        executionId: result.executionId || null,
+        summary: shortCardText(result.summary || '', 360),
+        summaryTruncated: String(result.summary || '').length > 360,
+        at: result.at || event.recordedAt || null,
+        artifacts,
+        issues,
+        execution,
+        verification: verificationsByExecution.get(result.executionId) || execution?.verification || null,
+        review: reviewOf(
+          reviewsByResult.get(result.resultId) || reviewsByExecution.get(result.executionId),
+          result.resultId,
+        ),
+      })
+    }
+    history.sort((a, b) => String(a.at || '').localeCompare(String(b.at || '')))
+    return {
+      history: history.slice(-CARD_HISTORY_MAX),
+      historyTruncated: history.length > CARD_HISTORY_MAX,
+    }
+  }
+
+  const delegationCardOf = (
+    task,
+    projectId,
+    projectName = '',
+    tasksById = new Map(),
+    executionsById = new Map(),
+    viewsById = new Map(),
+  ) => {
+    const source = task.delegationSource || {}
+    const waitingOn = (task.dependsOn ?? []).filter((id) => tasksById.get(id)?.state !== 'completed')
+    const { artifacts, issues } = artifactsFromResult(task.result, viewsById)
+    const { diagrams, issues: diagramIssues } = diagramEntriesOf(task, tasksById, viewsById)
+    const { history, historyTruncated } = deliveryHistoryOf(task, executionsById, viewsById)
+    const currentVerification = verificationOf(task.lastVerification)
+    return {
+      taskId: task.taskId,
+      projectId,
+      projectName: projectName || projectId,
+      turnId: source.turnId || null,
+      externalClient: source.externalClient || null,
+      externalRequestId: source.externalRequestId || null,
+      title: task.title || task.taskId,
+      memberId: task.memberId || task.preferredMemberId || null,
+      state: task.state,
+      viewState: task.viewState || null,
+      ...(task.workerChannel === 'mcp' ? {
+        workerChannel: 'mcp',
+        claimState: task.claimState || null,
+        claimedAt: task.claimedAt || null,
+        claimedBy: task.claimedBy || null,
+      } : {}),
+      executionId: task.executionId || null,
+      execution: executionSummaryOf(executionsById.get(task.executionId)),
+      blockedReason: task.blockedReason || null,
+      gate: waitingOn.length > 0 ? 'dependency' : (task.state === 'pending' ? 'queued' : null),
+      waitingOn,
+      attempt: Number.isInteger(task.attempt) ? task.attempt : 0,
+      updatedAt: task.updatedAt || null,
+      ...(task.result ? {
+        result: {
+          resultId: task.result.resultId,
+          summary: shortCardText(task.result.summary || '', CARD_SUMMARY_MAX),
+          summaryTruncated: String(task.result.summary || '').length > CARD_SUMMARY_MAX,
+          at: task.result.at || null,
+          artifactRefs: Array.isArray(task.result.artifactRefs) ? task.result.artifactRefs.slice(0, 20) : [],
+        },
+      } : {}),
+      artifacts,
+      artifactIssues: issues,
+      diagrams,
+      diagramIssues,
+      history,
+      historyTruncated,
+      verification: currentVerification && (!currentVerification.executionId || currentVerification.executionId === task.executionId)
+        ? currentVerification
+        : null,
+      ...(task.review ? { review: reviewOf(task.review, task.result?.resultId) } : {}),
+      reviewFeedback: Array.isArray(task.reviewFeedback)
+        ? task.reviewFeedback.slice(-5).map((item) => ({
+          feedbackId: item.feedbackId,
+          status: item.status,
+          text: String(item.text || '').slice(0, 400),
+          version: item.version ?? null,
+        }))
+        : [],
+    }
+  }
+
+  const listDelegationCards = (session) => {
+    if (!session || session.scope !== 'project' || !session.projectId) return []
+    const project = workspaceStore.getProject(session.projectId)
+    if (!project) return []
+    const snapshot = runtime.getStatus(project.runId)
+    if (!snapshot) return []
+    const tasksById = new Map((snapshot.tasks ?? []).map((task) => [task.taskId, task]))
+    const executionsById = new Map((snapshot.executions ?? []).map((execution) => [execution.executionId, execution]))
+    const viewsById = new Map((snapshot.viewObjects ?? []).map((view) => [view.id, view]))
+    return (snapshot.tasks ?? [])
+      .filter((task) => task.delegationSource?.desktopSessionId === session.id)
+      .map((task) => delegationCardOf(task, project.projectId, project.name, tasksById, executionsById, viewsById))
+      .sort((a, b) => String(a.updatedAt || '').localeCompare(String(b.updatedAt || '')))
+  }
+
+  /** GET 会话时按持久 Runtime 事实重建卡片；卡片不复制正文，也不新增第二份任务记录。 */
+  const decorateSession = (session) => {
+    if (!session) return session
+    const cards = listDelegationCards(session)
+    if (cards.length === 0) return session
+    const byTurn = new Map()
+    for (const card of cards) {
+      if (!card.turnId) continue
+      const list = byTurn.get(card.turnId) ?? []
+      list.push(card)
+      byTurn.set(card.turnId, list)
+    }
+    return {
+      ...session,
+      messages: (session.messages ?? []).map((message) => (
+        message.role === 'user' && message.turnId && byTurn.has(message.turnId)
+          ? { ...message, delegations: byTurn.get(message.turnId) }
+          : message
+      )),
+    }
+  }
+
+  const readDesktopSession = (sessionId) => {
+    const out = sessionManager.get(sessionId)
+    if (!out?.ok) return out
+    return { ...out, session: decorateSession(out.session) }
+  }
+
+  const bindingCandidatesFor = (agentId) => workspaceStore.listProjects()
+    .filter((project) => project.roster?.commander === agentId)
+    .map((project) => ({
+      projectId: project.projectId,
+      name: project.name,
+      cwd: project.cwd,
+      workerCount: project.roster?.workers?.length ?? 0,
+      reviewerCount: project.roster?.reviewers?.length ?? 0,
+    }))
+
+  const publishBindingRequest = (sessionId, messageId, turnId, request) => {
+    sessionManager.publish({ type: 'binding.requested', sessionId, turnId, messageId, request })
+  }
+
+  const requestProjectBinding = (args = {}, caller = {}, scope = {}) => {
+    const sessionId = String(scope?.sessionId ?? '').trim()
+    const turnId = String(scope?.turnId ?? '').trim()
+    if (!sessionId || !turnId || scope?.hub !== true) {
+      return { ok: false, code: 'unauthorized', detail: '项目选择请求只能由自由会话提出' }
+    }
+    const found = sessionManager.get(sessionId)
+    if (!found?.ok) return { ok: false, code: 'not_found', detail: '会话不存在' }
+    const session = found.session
+    if (session.scope !== 'hub' || session.agentId !== scope.agentId) {
+      return { ok: false, code: 'unauthorized', detail: '当前会话没有提出项目选择的权限' }
+    }
+    const message = (session.messages ?? []).find((m) => m.role === 'user' && m.turnId === turnId)
+    if (!message) return { ok: false, code: 'not_found', detail: '找不到本轮用户消息' }
+    const requestId = `bind-${createHash('sha256').update(`${sessionId}\0${turnId}`).digest('hex').slice(0, 16)}`
+    const existing = message.bindingRequest
+    if (existing?.requestId === requestId) {
+      if (existing.status === 'applied') return { ok: true, needsProjectBinding: true, replayed: true, request: existing }
+      const refreshed = { ...existing, reason: String(args?.reason || '').slice(0, 400), updatedAt: new Date().toISOString() }
+      sessionManager.updateMessage(sessionId, message.id, { bindingRequest: refreshed })
+      publishBindingRequest(sessionId, message.id, turnId, refreshed)
+      return { ok: true, needsProjectBinding: true, request: refreshed }
+    }
+    const candidates = bindingCandidatesFor(session.agentId)
+    const request = {
+      requestId,
+      sessionId,
+      turnId,
+      messageId: message.id,
+      text: message.text,
+      reason: String(args?.reason || '').slice(0, 400),
+      status: 'pending',
+      candidates,
+      createdAt: new Date().toISOString(),
+    }
+    const updated = sessionManager.updateMessage(sessionId, message.id, { bindingRequest: request })
+    if (!updated.ok) return updated
+    publishBindingRequest(sessionId, message.id, turnId, request)
+    return { ok: true, needsProjectBinding: true, request }
+  }
+
+  async function confirmProjectBinding({ sessionId, requestId, projectId } = {}) {
+    const sid = String(sessionId || '').trim()
+    const rid = String(requestId || '').trim()
+    const pid = String(projectId || '').trim()
+    if (!sid || !rid || !pid) return { ok: false, code: 'invalid', detail: 'sessionId, requestId and projectId are required' }
+    const found = sessionManager.get(sid)
+    if (!found?.ok) return found
+    const session = found.session
+    if (session.scope !== 'hub') return { ok: false, code: 'unauthorized', detail: '只有自由会话可以转交到项目' }
+    const message = (session.messages ?? []).find((m) => m.bindingRequest?.requestId === rid)
+    if (!message) return { ok: false, code: 'not_found', detail: '该次项目选择请求已不存在' }
+    const request = message.bindingRequest
+    if (request.status === 'applied' && request.result?.projectSessionId) {
+      return { ok: true, replayed: true, ...request.result }
+    }
+    const project = workspaceStore.getProject(pid)
+    if (!project) return { ok: false, code: 'not_found', detail: '项目已不存在' }
+    if (project.roster?.commander !== session.agentId) {
+      return { ok: false, code: 'unauthorized', detail: '当前 Agent 已不再拥有该项目的指挥者席位' }
+    }
+    if (request.status !== 'pending') {
+      return { ok: false, code: 'conflict', detail: `请求当前状态为 ${request.status}，请刷新会话后重试` }
+    }
+    const opened = sessionManager.openOrCreate({
+      agentId: session.agentId,
+      scope: 'project',
+      projectId: project.projectId,
+      roleKind: 'commander',
+      cwd: project.cwd,
+    })
+    if (!opened?.ok) return opened
+    const projectSession = opened.session
+    const sent = sessionManager.sendMessage(projectSession.id, { text: request.text, transferId: rid })
+    if (!sent?.ok) {
+      return {
+        ok: false, code: sent?.code || 'conflict', detail: sent?.detail || '项目会话暂不能接收消息',
+        projectId: project.projectId, projectSessionId: projectSession.id, status: request.status,
+      }
+    }
+    const result = {
+      projectId: project.projectId,
+      projectSessionId: projectSession.id,
+      projectSessionReused: opened.reused === true,
+      turnId: sent.turnId,
+      messageId: sent.userMessage?.id ?? null,
+    }
+    const applied = {
+      ...request,
+      status: 'applied',
+      result,
+      updatedAt: new Date().toISOString(),
+    }
+    sessionManager.updateMessage(sid, message.id, { bindingRequest: applied })
+    sessionManager.publish({ type: 'binding.applied', sessionId: sid, turnId: request.turnId, messageId: message.id, request: applied })
+    return { ok: true, replayed: false, ...result }
+  }
+
+  async function continueDelegation({ sessionId, requestId } = {}) {
+    const sid = String(sessionId || '').trim()
+    const rid = String(requestId || '').trim()
+    const found = sessionManager.get(sid)
+    if (!found?.ok) return found
+    const session = found.session
+    if (session.scope !== 'project' || !session.projectId) {
+      return { ok: false, code: 'unauthorized', detail: '只有项目指挥者会话可以继续委派' }
+    }
+    const message = (session.messages ?? []).find((m) => m.delegationRequest?.requestId === rid)
+    if (!message) return { ok: false, code: 'not_found', detail: '该次委派请求已不存在' }
+    const request = message.delegationRequest
+    const project = workspaceStore.getProject(session.projectId)
+    if (!project) return { ok: false, code: 'unauthorized', detail: '项目已不存在' }
+    if (project.roster?.commander !== session.agentId) {
+      return { ok: false, code: 'unauthorized', detail: '当前会话在项目中不是指挥者，不能继续委派' }
+    }
+    const binding = runtime.getBinding(project.sessionId)
+    if (!binding?.teamSessionId || binding.roleKind !== 'commander' || binding.memberId !== session.agentId) {
+      return { ok: false, code: 'unauthorized', detail: '会话运行绑定已失效，请从项目页重新打开' }
+    }
+    const scope = {
+      ...binding,
+      sessionId: project.sessionId,
+      desktopSessionId: session.id,
+      projectId: project.projectId,
+      teamId: project.teamId,
+      roleKind: 'commander',
+      memberId: session.agentId,
+      turnId: request.turnId,
+    }
+    const receipt = await delegateTask({
+      memberId: request.memberId,
+      title: request.title,
+      objective: request.objective,
+      acceptance: request.acceptance,
+      constraints: request.constraints,
+      dependsOn: request.dependsOn,
+    }, { kind: 'member', id: session.agentId, role: 'commander' }, scope)
+    if (receipt?.taskId) {
+      return receipt
+    }
+    if (receipt?.status === 'waiting_plan_approval') {
+      const updatedRequest = {
+        ...request,
+        status: 'waiting_plan_approval',
+        detail: receipt.detail,
+        planGate: runtime.getStatus(binding.teamSessionId)?.planGate ?? null,
+        updatedAt: new Date().toISOString(),
+      }
+      sessionManager.updateMessage(sid, message.id, { delegationRequest: updatedRequest })
+      sessionManager.publish({
+        type: 'delegation.request.updated', sessionId: sid, turnId: request.turnId, messageId: message.id, request: updatedRequest,
+      })
+    }
+    return receipt
+  }
+
+  const delegationRelayTimers = new Map()
+  const relayDelegationCards = (teamSessionId) => {
+    const snapshot = runtime.getStatus(teamSessionId)
+    if (!snapshot) return
+    const bySession = new Map()
+    const tasksById = new Map((snapshot.tasks ?? []).map((task) => [task.taskId, task]))
+    const executionsById = new Map((snapshot.executions ?? []).map((execution) => [execution.executionId, execution]))
+    const viewsById = new Map((snapshot.viewObjects ?? []).map((view) => [view.id, view]))
+    const projectsById = new Map(workspaceStore.listProjects().map((project) => [project.projectId, project]))
+    for (const task of snapshot.tasks ?? []) {
+      const source = task.delegationSource
+      if (!source?.desktopSessionId) continue
+      const list = bySession.get(source.desktopSessionId) ?? []
+      list.push(delegationCardOf(
+        task,
+        source.projectId,
+        projectsById.get(source.projectId)?.name || source.projectId,
+        tasksById,
+        executionsById,
+        viewsById,
+      ))
+      bySession.set(source.desktopSessionId, list)
+    }
+    for (const [sid, cards] of bySession) {
+      sessionManager.publish({ type: 'delegation.updated', sessionId: sid, cards })
+    }
+  }
+  const scheduleDelegationRelay = (teamSessionId) => {
+    if (delegationRelayTimers.has(teamSessionId)) return
+    const timer = setTimeout(() => {
+      delegationRelayTimers.delete(teamSessionId)
+      try { relayDelegationCards(teamSessionId) } catch (error) {
+        logger?.warn?.('[delegation-relay]', String(error?.message || error))
+      }
+    }, 60)
+    timer.unref?.()
+    delegationRelayTimers.set(teamSessionId, timer)
+  }
+
+  const markDelegationRequestsAfterPlan = (teamSessionId) => {
+    const project = workspaceStore.listProjects().find((item) => item.runId === teamSessionId)
+    if (!project) return
+    const planGate = runtime.getStatus(teamSessionId)?.planGate ?? null
+    for (const summary of sessionManager.list({ projectId: project.projectId, scope: 'project' })) {
+      const full = sessionManager.get(summary.id)?.session
+      for (const message of full?.messages ?? []) {
+        const request = message.delegationRequest
+        if (!request || request.status !== 'waiting_plan_approval') continue
+        const updated = {
+          ...request, status: 'ready', planGate, updatedAt: new Date().toISOString(),
+        }
+        sessionManager.updateMessage(summary.id, message.id, { delegationRequest: updated })
+        sessionManager.publish({
+          type: 'delegation.request.updated',
+          sessionId: summary.id,
+          turnId: request.turnId,
+          messageId: message.id,
+          request: updated,
+        })
+      }
+    }
+  }
+
+  runtime.subscribe((event) => {
+    if (!event?.teamSessionId) return
+    if (event.type === 'plan.approved') markDelegationRequestsAfterPlan(event.teamSessionId)
+    if (event.taskId) scheduleDelegationRelay(event.teamSessionId)
+  })
+
+  const bindAgentProtocol = async (agentId, input = {}) => {
+    const cleanId = String(agentId ?? '').trim()
+    const target = catalog.find((item) => item.id === cleanId)
+    if (!target) return { ok: false, code: 'not_found', detail: `未识别的桌面端 "${cleanId}"` }
+    const cid = agentProtoConnectorId(cleanId)
+    const checked = validateCustomConnectorInput({
+      ...input,
+      id: cid,
+      displayName: (typeof input.displayName === 'string' && input.displayName.trim()) ? input.displayName.trim() : target.name,
+    }, new Set())
+    if (!checked.ok) return checked
+    try {
+      const saved = agentProtocolStore.upsert(checked.record, {
+        secretApiKey: checked.secretApiKey,
+        clearApiKey: checked.clearApiKey,
+      })
+      connectorRegistry.upsert(buildCustomConnectorAdapter(saved, {
+        defaultCwd,
+        apiKey: agentProtocolStore.resolveApiKey(saved.id),
+      }))
+      sessionManager.invalidateProbe(cleanId)
+      const probe = await sessionManager.probeAgent({ agentId: cleanId, forceRefresh: true })
+      return { ok: true, agentId: cleanId, connectorId: cid, binding: saved, probe }
+    } catch (error) {
+      return { ok: false, code: 'invalid', detail: String(error?.message || error) }
+    }
+  }
+
+  const clearAgentProtocol = async (agentId) => {
+    const cleanId = String(agentId ?? '').trim()
+    const target = catalog.find((item) => item.id === cleanId)
+    if (!target) return { ok: false, code: 'not_found', detail: `未识别的桌面端 "${cleanId}"` }
+    const cid = agentProtoConnectorId(cleanId)
+    agentProtocolStore.remove(cid)
+    connectorRegistry.unregister(cid)
+    sessionManager.invalidateProbe(cleanId)
+    const probe = await sessionManager.probeAgent({ agentId: cleanId, forceRefresh: true })
+    return { ok: true, agentId: cleanId, cleared: true, probe }
+  }
+
+  const findAgent = (agentId) => {
+    const id = String(agentId ?? '').trim()
+    const builtin = catalog.find((item) => item.id === id)
+    if (builtin) {
+      const overrideId = agentProtoConnectorId(id)
+      const binding = agentProtocolStore.get(overrideId)
+      return binding ? { ...builtin, connectorId: overrideId, protocolBinding: binding } : builtin
+    }
+    const custom = customConnectorStore.list().find((rec) => rec.id === id)
+    if (!custom) return null
+    return {
+      id: custom.id,
+      name: custom.displayName,
+      tier: 'primary',
+      category: 'ide',
+      capabilities: { mcp: false, protocol: true, codeWorkspace: true, canLead: true, canWork: true, canReview: true },
+      connectorId: custom.id,
+      customConnector: true,
+      customMode: custom.mode,
+      unifiedSession: true,
+      nativeEmbedding: false,
+      dispatchable: true,
+      note: custom.mode === 'api'
+        ? `自定义 OpenAI API 接入：${custom.model} @ ${custom.baseUrl}`
+        : `自定义本地 ${custom.mode === 'acp' ? 'ACP 协议' : 'CLI'} 接入：${custom.command}`,
+    }
+  }
 
   const agentToMember = (agentId, roleKind) => {
     const agent = findAgent(agentId)
@@ -2988,6 +4417,7 @@ export function createDesktopApp(options = {}) {
         roleKind,
         source: 'external',
         connector: agent.connectorId || agent.id,
+        ...(agent.category === 'work_mcp' && agent.capabilities?.mcp === true ? { workerChannel: 'mcp' } : {}),
         persona: agent.note,
         toolProfile: roleKind === 'commander' ? 'none' : (roleKind === 'reviewer' ? 'readonly' : 'coding'),
       },
@@ -3047,7 +4477,11 @@ export function createDesktopApp(options = {}) {
   }
 
   const bootstrap = () => {
-    const projects = workspaceStore.listProjects()
+    const projects = workspaceStore.listProjects().map((project) => {
+      const snapshot = project.runId ? runtime.getStatus(project.runId) : null
+      const runningTaskCount = (snapshot?.tasks ?? []).filter((task) => ['running', 'review'].includes(task.state)).length
+      return { ...project, runningTaskCount }
+    })
     const leases = agentLease.snapshot()
     const leaseByAgent = new Map(leases.map((slot) => [slot.agentId, slot]))
     const discovery = scanDiscovery(false)
@@ -3066,26 +4500,94 @@ export function createDesktopApp(options = {}) {
       automationPaused: workspaceStore.isAutomationPaused(),
       activeTab: workspaceStore.getActiveTab(),
       projects,
-      agents: catalog.map((agent) => {
-        const slot = leaseByAgent.get(agent.id) ?? { state: 'idle', lease: null, queue: [] }
-        const found = discoveredByAgent.get(agent.id) ?? null
-        return {
-          ...agent,
-          runtimeState: slot.state,
-          lease: slot.lease,
-          queueLength: slot.queue.length,
-          connectorReady: Boolean(agent.connectorId && connectorRegistry.get(agent.connectorId)),
-          installed: found ? found.installed : null,
-          executablePath: found ? found.executablePath : null,
-          running: found ? found.running : null,
-          pids: found ? found.pids : [],
-          mcpStatus: found ? found.mcpStatus : null,
-          mcpConfigPath: found ? found.mcpConfigPath : null,
-          mcpConfigExists: found ? found.mcpConfigExists : null,
-          lastMcpSeenAt: mcpHub.lastSeenOf(agent.id),
-          staleWarning: staleByAgent.get(agent.id) ?? null,
-        }
-      }),
+      agents: [
+        ...catalog.map((agent) => {
+          const slot = leaseByAgent.get(agent.id) ?? { state: 'idle', lease: null, queue: [] }
+          const found = discoveredByAgent.get(agent.id) ?? null
+          const overrideId = agentProtoConnectorId(agent.id)
+          const binding = agentProtocolStore.get(overrideId)
+          const effectiveConnectorId = binding ? overrideId : agent.connectorId
+          const adapter = effectiveConnectorId ? connectorRegistry.get(effectiveConnectorId) : null
+          return {
+            ...agent,
+            connectorId: effectiveConnectorId ?? null,
+            protocolBinding: binding ?? null,
+            runtimeState: slot.state,
+            lease: slot.lease,
+            queueLength: slot.queue.length,
+            connectorReady: Boolean(adapter),
+            connectorProtocol: adapter?.protocol ?? null,
+            connectorCapabilities: adapter?.capabilities
+              ? { ...adapter.capabilities }
+              : null,
+            installed: found ? found.installed : null,
+            executablePath: found ? found.executablePath : null,
+            launchPath: found ? found.launchPath : null,
+            launchable: found ? Boolean(found.launchable) : false,
+            ...(agent.windowsAppId ? { windowsAppInstalled: Boolean(found?.windowsAppInstalled) } : {}),
+            running: found ? found.running : null,
+            pids: found ? found.pids : [],
+            mcpStatus: found ? found.mcpStatus : null,
+            mcpConfigPath: found ? found.mcpConfigPath : null,
+            mcpConfigExists: found ? found.mcpConfigExists : null,
+            lastMcpSeenAt: mcpHub.lastSeenOf(agent.id),
+            staleWarning: staleByAgent.get(agent.id) ?? null,
+          }
+        }),
+        ...customConnectorStore.list()
+          .filter((rec) => !catalog.some((c) => c.id === rec.id))
+          .map((rec) => {
+            const adapter = connectorRegistry.get(rec.id)
+            const slot = leaseByAgent.get(rec.id) ?? { state: 'idle', lease: null, queue: [] }
+            const words = String(rec.displayName || rec.id).replace(/[^A-Za-z0-9\u4e00-\u9fa5]+/g, ' ').trim().split(/\s+/)
+            const badge = words.length >= 2
+              ? `${words[0][0]}${words[1][0]}`.toUpperCase()
+              : String(rec.displayName || rec.id).slice(0, 2).toUpperCase()
+            return {
+              id: rec.id,
+              name: rec.displayName,
+              shortBadge: badge || 'AC',
+              tier: 'primary',
+              category: 'ide',
+              capabilities: { mcp: false, protocol: true, codeWorkspace: true, canLead: true, canWork: true, canReview: true },
+              mcpConfigMode: 'none',
+              triggerOrder: ['protocol'],
+              processNames: [],
+              installHints: [],
+              mcpConfigPaths: [],
+              skillTargets: [],
+              connectorId: rec.id,
+              customConnector: true,
+              customMode: rec.mode,
+              customCommand: rec.command,
+              protocolBinding: rec,
+              unifiedSession: true,
+              nativeEmbedding: false,
+              dispatchable: true,
+              source: 'custom_connector',
+              note: rec.mode === 'api'
+                ? `自定义 OpenAI API 接入：${rec.model} @ ${rec.baseUrl}`
+                : `自定义本地 ${rec.mode === 'acp' ? 'ACP 协议' : 'CLI'} 接入：${rec.command}`,
+              runtimeState: slot.state,
+              lease: slot.lease,
+              queueLength: slot.queue.length,
+              connectorReady: Boolean(adapter),
+              connectorProtocol: adapter?.protocol ?? null,
+              connectorCapabilities: adapter?.capabilities ? { ...adapter.capabilities } : null,
+              installed: true,
+              executablePath: rec.command,
+              launchPath: null,
+              launchable: false,
+              running: false,
+              pids: [],
+              mcpStatus: 'unsupported',
+              mcpConfigPath: null,
+              mcpConfigExists: false,
+              lastMcpSeenAt: null,
+              staleWarning: staleByAgent.get(rec.id) ?? null,
+            }
+          }),
+      ],
       leases,
       staleSubmissions: {
         checkedAt: stale.checkedAt,
@@ -3102,6 +4604,7 @@ export function createDesktopApp(options = {}) {
       desktop: {
         apiBase: base,
         phase: 5,
+        unifiedSessions: true,
         hostedMembers: false,
         windowDocking: windowDocker.capabilities(),
         triggerEngine: triggerEngine.describe('antigravity'),
@@ -3284,12 +4787,55 @@ export function createDesktopApp(options = {}) {
     const project = workspaceStore.getProject(projectId)
     if (!project) return { ok: false, code: 'not_found', detail: `项目 "${projectId}" 不存在` }
     const snapshot = project.runId ? runtime.getStatus(project.runId) : null
+    // MCP 工作端不是宿主子进程：haltTeam 只能停新派发，不能证明成员已停止。
+    // 结束项目前核对同一停止边界：已领取的执行必须先取消并取得停止确认，
+    // 未确认时保留项目、席位租约与原会话，避免把「已请求」当成「已停止」。
+    if (snapshot) {
+      const claimedMcp = (snapshot.executions ?? []).filter((exec) =>
+        exec?.workerChannel === 'mcp' && exec.claimedAt &&
+        ['running', 'waiting_input', 'waiting_approval', 'interrupting'].includes(exec.state))
+      const unknownMcp = (snapshot.executions ?? []).filter((exec) =>
+        exec?.workerChannel === 'mcp' && exec.claimedAt && exec.state === 'unknown')
+      if (unknownMcp.length > 0) {
+        return {
+          ok: false, code: 'adjudication_required',
+          detail: `项目 "${project.name || projectId}" 有已领取但状态未知的 MCP 执行（${unknownMcp[0].executionId}）；请先在项目面板完成人工裁决或等待成员停止确认，不能直接删除项目`,
+          executionId: unknownMcp[0].executionId, taskId: unknownMcp[0].taskId,
+        }
+      }
+      if (claimedMcp.length > 0) {
+        for (const exec of claimedMcp) {
+          if (exec.state !== 'running' || exec.cancelRequest?.state === 'requested') continue
+          try {
+            runtime.requestCancel(project.runId, exec.taskId, { kind: 'user', id: 'local-owner' }, {
+              executionId: exec.executionId,
+              reason: 'project_close',
+              commandId: `close-cancel-${projectId}-${exec.executionId}`,
+            }, null)
+          } catch { /* 下面的快照会如实反映是否写入取消记录 */ }
+        }
+        const after = runtime.getStatus(project.runId)
+        const stillActive = (after.executions ?? []).filter((exec) =>
+          exec?.workerChannel === 'mcp' && exec.claimedAt &&
+          ['running', 'waiting_input', 'waiting_approval', 'interrupting'].includes(exec.state))
+        if (stillActive.length > 0) {
+          return {
+            ok: false, code: 'stop_unconfirmed',
+            detail: `项目 "${project.name || projectId}" 的 MCP 执行 ${stillActive[0].executionId} 已领取但尚未确认停止；已记录取消请求，请等待成员调用 concerto_confirm_stop 后再结束项目`,
+            executionId: stillActive[0].executionId, taskId: stillActive[0].taskId,
+            cancellation: stillActive[0].cancelRequest ?? null,
+          }
+        }
+      }
+    }
     if (snapshot && !snapshot.goalCompletion) {
       try { runtime.haltTeam(project.runId, { commandId: `close-${projectId}`, paused: true, reason: 'project_closed' }, { kind: 'user', id: 'local-owner' }) } catch { /* ignore */ }
     }
     for (const agentId of [project.roster.commander, ...(project.roster.workers ?? []), ...(project.roster.reviewers ?? [])]) {
       if (agentId) agentLease.release(agentId, { projectId })
     }
+    // 上面只能释放「本项目持有」的租约；本项目在其它席位上的排队项也必须一起清掉。
+    agentLease.releaseProject?.(projectId)
     if (project.sessionId) dropSession(project.sessionId)
     const removed = workspaceStore.removeProject(projectId)
     if (!removed.ok) return removed
@@ -3527,6 +5073,12 @@ export function createDesktopApp(options = {}) {
       if ((req.method || 'GET').toUpperCase() !== 'GET') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
       return sendJson(res, 200, bootstrap())
     }],
+    ['/desktop/tasks/cancel', async (req, res) => {
+      if ((req.method || 'GET').toUpperCase() !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const body = await readJsonBody(req)
+      const out = await tasks.cancel(body)
+      return sendJson(res, out.ok ? 200 : statusOf(out.code), out)
+    }],
     ['/desktop/projects', async (req, res) => {
       if ((req.method || 'GET').toUpperCase() !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
       const body = await readJsonBody(req)
@@ -3610,6 +5162,7 @@ export function createDesktopApp(options = {}) {
       const scaleFactor = Number(body.scaleFactor ?? 1)
       const out = await windowDocker.attachAgent({
         agentId,
+        ...(agent?.windowsAppId ? { appUserModelId: agent.windowsAppId } : {}),
         pids: Array.isArray(body.pids) ? body.pids : [],
         processNames: Array.isArray(body.processNames) ? body.processNames : (agent?.processNames ?? []),
         hostScreenRect: body.hostScreenRect ?? { x: 0, y: 0, width: 0, height: 0 },
@@ -3910,8 +5463,157 @@ export function createDesktopApp(options = {}) {
     return sendJson(res, 404, { ok: false, code: 'not_found' })
   }
 
+  const handleSessions = async (req, res, url, rest) => {
+    const method = (req.method || 'GET').toUpperCase()
+    const json = async () => {
+      try { return await readJsonBody(req) } catch { return {} }
+    }
+    const codeStatus = (code) => ({
+      invalid: 400,
+      unauthorized: 401,
+      not_found: 404,
+      conflict: 409,
+      precondition_failed: 412,
+      unsupported_connector: 501,
+      closing: 503,
+      start_failed: 500,
+      respond_failed: 500,
+    }[code] ?? 400)
+
+    const streamSse = (filterSessionId = '') => {
+      res.writeHead(200, {
+        'content-type': 'text/event-stream; charset=utf-8',
+        'cache-control': 'no-cache, no-transform',
+        connection: 'keep-alive',
+        'x-accel-buffering': 'no',
+      })
+      const sendEvent = (payload) => {
+        try {
+          res.write(`data: ${JSON.stringify(payload)}\n\n`)
+        } catch { /* connection closed */ }
+      }
+      sendEvent({ type: 'connected', sessionId: filterSessionId || null, at: new Date().toISOString() })
+      const unsub = sessionManager.subscribe((event) => {
+        if (filterSessionId && event.sessionId !== filterSessionId) return
+        sendEvent(event)
+      })
+      const keepAlive = setInterval(() => {
+        try { res.write(': ping\n\n') } catch { /* ignore */ }
+      }, 20000)
+      keepAlive.unref?.()
+      req.on('close', () => {
+        clearInterval(keepAlive)
+        unsub()
+      })
+    }
+
+    if (rest === '/desktop/sessions') {
+      if (method === 'GET') {
+        const items = sessionManager.list({
+          agentId: url.searchParams.get('agentId') ?? '',
+          projectId: url.searchParams.get('projectId') ?? '',
+          scope: url.searchParams.get('scope') ?? '',
+        })
+        return sendJson(res, 200, { ok: true, sessions: items })
+      }
+      if (method === 'POST') {
+        const body = await json()
+        const out = sessionManager.openOrCreate(body)
+        return sendJson(res, out.ok ? 200 : codeStatus(out.code), out)
+      }
+      return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+    }
+
+    if (rest === '/desktop/sessions/events') {
+      if (method !== 'GET') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      return streamSse(url.searchParams.get('sessionId') ?? '')
+    }
+
+    if (rest === '/desktop/sessions/probe') {
+      if (method !== 'GET') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const out = await sessionManager.probeAgent({
+        agentId: url.searchParams.get('agentId') ?? '',
+        forceRefresh: url.searchParams.get('refresh') === '1',
+      })
+      return sendJson(res, 200, out)
+    }
+
+    if (rest === '/desktop/sessions/native') {
+      if (method !== 'GET') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const out = await sessionManager.listNativeHistory({
+        agentId: url.searchParams.get('agentId') ?? '',
+        forceRefresh: url.searchParams.get('refresh') === '1',
+        limit: Number(url.searchParams.get('limit')) || 80,
+      })
+      return sendJson(res, out.ok ? 200 : codeStatus(out.code), out)
+    }
+
+    if (rest === '/desktop/sessions/import-native') {
+      if (method !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const body = await json()
+      const out = await sessionManager.importNativeSession(body)
+      return sendJson(res, out.ok ? 200 : codeStatus(out.code), out)
+    }
+
+    const match = rest.match(/^\/desktop\/sessions\/([^/]+)(?:\/(.+))?$/)
+    if (!match) return sendJson(res, 404, { ok: false, code: 'not_found' })
+    const sessionId = decodeURIComponent(match[1])
+    const sub = match[2] || ''
+
+    if (sub === 'binding') {
+      if (method !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const body = await json()
+      const out = await confirmProjectBinding({ ...body, sessionId })
+      return sendJson(res, out.ok ? 200 : codeStatus(out.code), out)
+    }
+    const continueMatch = sub.match(/^delegations\/([^/]+)\/continue$/)
+    if (continueMatch) {
+      if (method !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const out = await continueDelegation({ sessionId, requestId: decodeURIComponent(continueMatch[1]) })
+      return sendJson(res, out.ok ? 200 : codeStatus(out.code), out)
+    }
+    if (sub === 'events') {
+      if (method !== 'GET') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const found = sessionManager.get(sessionId)
+      if (!found.ok) return sendJson(res, 404, found)
+      return streamSse(sessionId)
+    }
+    if (sub === 'messages') {
+      if (method !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const body = await json()
+      const out = sessionManager.sendMessage(sessionId, body)
+      return sendJson(res, out.ok ? 200 : codeStatus(out.code), out)
+    }
+    if (sub === 'respond') {
+      if (method !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const body = await json()
+      const out = await sessionManager.respond(sessionId, body)
+      return sendJson(res, out.ok ? 200 : codeStatus(out.code), out)
+    }
+    if (sub === 'cancel') {
+      if (method !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const out = await sessionManager.cancel(sessionId)
+      return sendJson(res, out.ok ? 200 : codeStatus(out.code), out)
+    }
+    if (method === 'GET') {
+      const out = readDesktopSession(sessionId)
+      return sendJson(res, out.ok ? 200 : codeStatus(out.code), out)
+    }
+    if (method === 'PATCH') {
+      const body = await json()
+      const out = sessionManager.updateSettings(sessionId, body)
+      return sendJson(res, out.ok ? 200 : codeStatus(out.code), out)
+    }
+    if (method === 'DELETE') {
+      const out = await sessionManager.remove(sessionId)
+      return sendJson(res, out.ok ? 200 : codeStatus(out.code), out)
+    }
+    return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+  }
+
   const handleDesktop = async (req, res, url, rest) => {
     if (rest.startsWith('/desktop/global/')) return handleGlobal(req, res, url, rest)
+    if (rest === '/desktop/sessions' || rest.startsWith('/desktop/sessions/')) return handleSessions(req, res, url, rest)
     // Phase 5：只读联调体检（7+2 端就绪度 + 桥梁能力 + 唯一真源健康度）；?probe=1 才会 ping 桥梁。
     if (rest === '/desktop/diagnostics') {
       if ((req.method || 'GET').toUpperCase() !== 'GET') {
@@ -3927,6 +5629,54 @@ export function createDesktopApp(options = {}) {
       }
       return sendJson(res, 200, { ok: true, diagnostics: report })
     }
+    const agentProtoMatch = rest.match(/^\/desktop\/agents\/([^/]+)\/protocol$/)
+    if (agentProtoMatch) {
+      const targetAgentId = decodeURIComponent(agentProtoMatch[1])
+      const method = (req.method || 'GET').toUpperCase()
+      if (method === 'POST') {
+        const body = await readJsonBody(req)
+        const out = await bindAgentProtocol(targetAgentId, body)
+        return sendJson(res, out.ok ? 200 : statusOf(out.code), out)
+      }
+      if (method === 'DELETE') {
+        const out = await clearAgentProtocol(targetAgentId)
+        return sendJson(res, out.ok ? 200 : statusOf(out.code), out)
+      }
+      return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+    }
+    const externalGrantMatch = rest.match(/^\/desktop\/projects\/([^/]+)\/external-commanders(?:\/([^/]+))?(?:\/(config))?$/)
+    if (externalGrantMatch) {
+      const projectId = decodeURIComponent(externalGrantMatch[1])
+      const grantId = externalGrantMatch[2] ? decodeURIComponent(externalGrantMatch[2]) : ''
+      const wantsConfig = externalGrantMatch[3] === 'config'
+      const method = (req.method || 'GET').toUpperCase()
+      if (!grantId) {
+        if (method === 'GET') return sendJson(res, 200, externalCommander.listGrants(projectId))
+        if (method !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+        const body = await readJsonBody(req)
+        const out = externalCommander.createGrant(projectId, body)
+        return sendJson(res, out.ok ? 200 : statusOf(out.code), out)
+      }
+      if (wantsConfig) {
+        if (method !== 'GET') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+        const out = externalCommander.getConfig(projectId, grantId)
+        return sendJson(res, out.ok ? 200 : statusOf(out.code), out)
+      }
+      if (method !== 'DELETE') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const out = externalCommander.revokeGrant(projectId, grantId)
+      return sendJson(res, out.ok ? 200 : statusOf(out.code), out)
+    }
+
+    const projectTabMatch = rest.match(/^\/desktop\/projects\/([^/]+)\/(close-tab|open-tab)$/)
+    if (projectTabMatch) {
+      const projectId = decodeURIComponent(projectTabMatch[1])
+      const action = projectTabMatch[2]
+      const method = (req.method || 'GET').toUpperCase()
+      if (method !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const out = action === 'close-tab' ? workspaceStore.closeTab(projectId) : workspaceStore.openTab(projectId)
+      return sendJson(res, out.ok ? 200 : statusOf(out.code), out)
+    }
+
     const projectMatch = rest.match(/^\/desktop\/projects\/([^/]+)(\/roster)?$/)
     if (projectMatch) {
       const projectId = decodeURIComponent(projectMatch[1])
@@ -3992,6 +5742,12 @@ export function createDesktopApp(options = {}) {
       })
       return
     }
+    if (pathname === `${base}/external-mcp`) {
+      externalCommander.handleHttp(req, res).catch((error) => {
+        try { sendJson(res, 500, { jsonrpc: '2.0', id: null, error: { code: -32603, message: String(error?.message || error) } }) } catch { /* response already sent */ }
+      })
+      return
+    }
     if (pathname.startsWith(`${base}/desktop/`)) {
       if (!authorized) {
         sendJson(res, 401, { ok: false, code: 'unauthorized' })
@@ -4027,6 +5783,7 @@ export function createDesktopApp(options = {}) {
     disposing = true
     try { uiActionBridge.dispose() } catch { /* ignore */ }
     try { runner.dispose() } catch { /* ignore */ }
+    try { sessionManager.closeAll().catch(() => { /* ignore */ }) } catch { /* ignore */ }
     try { windowDocker.disposeTimers() } catch { /* ignore */ }
     // 退出路径：先还原仍贴合的外部窗口，再回收 Win32 桥梁，避免 restoreAll 被 dispose 抢先截断。
     if (windowDocker.attachedAgentIds().length > 0) {
@@ -4067,6 +5824,24 @@ export function createDesktopApp(options = {}) {
     triggerEngine,
     win32Bridge,
     mcpHub,
+    sessionManager,
+    readSession: readDesktopSession,
+    // 项目页按 desk-* 入口会话读取团队快照；测试与深链复用同一条恢复逻辑。
+    sessionInfo,
+    // 固定版本正文的受管读取：与 HTTP `/view-objects/read` 使用同一把权限锁。
+    readViewObject,
+    // 项目级对外指挥 MCP：工具调用与授权管理共用同一份 Runtime 事实。
+    externalCommander,
+    confirmProjectBinding,
+    continueDelegation,
+    // 受管资源授权与派发的测试/深链入口：仍走同一条权限与 Runtime 链路。
+    resolveResourceAccess: (projectId, memberId, roleKind = '') => resourceAccessOf(workspaceStore.getProject(projectId), memberId, roleKind),
+    dispatchTask: (input, caller) => tasks.dispatch(input, caller),
+    // 原消息卡取消入口的测试/深链复用同一个受管取消服务。
+    cancelTask: (input) => tasks.cancel(input),
+    dispatchReview: (input, caller) => tasks.dispatchReview(input, caller),
+    // 与暂停恢复/审批后使用同一接力入口，便于回归验证点名成员不被替换。
+    cascadePendingTasks: triggerAutoCascade,
     // Phase 5：自定义端 Manifest（`<stateDir>/agents/*.json`）与只读联调体检。
     agentManifests,
     customAgents: customAgentRecords,
@@ -4076,6 +5851,7 @@ export function createDesktopApp(options = {}) {
     skillJunctions: junctions,
     mcpGateway,
     scanDiscovery,
+    findDiscoveredAgent,
     runner,
     // 测试与深链客户端用：直接拿到路由表与成员工具调用入口，避免再起一层 HTTP。
     routeMap: httpRoutes,
@@ -4134,6 +5910,7 @@ export async function createDesktopServer(options = {}) {
    * 全部落在 stateDir 下（`CONCERTO_STATE_DIR` 或自定义 stateDir），不硬编码 ~/.concerto。
    */
   const hubFile = join(app.stateDir, 'hub.json')
+  const externalHubFile = join(app.stateDir, 'external-hub.json')
   const stableProxyPath = join(app.stateDir, 'bin', 'concerto-mcp-proxy.mjs')
   const proxySource = app.mcpHub.hubInfo(app.apiBase).proxyPath
   try {
@@ -4165,6 +5942,20 @@ export async function createDesktopServer(options = {}) {
   } catch { /* 同上：不阻断启动 */ }
   app.mcpHub.setEndpoints({ hubFile, stableProxyPath })
 
+  const externalMcpUrl = `http://127.0.0.1:${port}${app.apiBase}/external-mcp`
+  app.externalCommander.setEndpoints({ url: externalMcpUrl, hubFile: externalHubFile, stableProxyPath })
+  try {
+    const payload = {
+      version: 1,
+      url: externalMcpUrl,
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+    }
+    const tmpHub = `${externalHubFile}.${process.pid}.tmp`
+    writeFileSync(tmpHub, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 })
+    renameSync(tmpHub, externalHubFile)
+  } catch { /* 外部端点同样是增强能力：不阻断成员 Hub */ }
+
   let closed = false
   const close = async () => {
     if (closed) return
@@ -4174,6 +5965,19 @@ export async function createDesktopServer(options = {}) {
       const current = JSON.parse(readFileSync(hubFile, 'utf8'))
       if (current?.pid === process.pid) rmSync(hubFile, { force: true })
     } catch { /* 文件不存在或已被替换 */ }
+    try {
+      const current = JSON.parse(readFileSync(externalHubFile, 'utf8'))
+      if (current?.pid === process.pid) rmSync(externalHubFile, { force: true })
+    } catch { /* 文件不存在或已被替换 */ }
+    try {
+      await Promise.race([
+        app.sessionManager.closeAll({ timeoutMs: 3000 }),
+        new Promise((resolveTimeout) => {
+          const timer = setTimeout(resolveTimeout, 3500)
+          timer.unref?.()
+        }),
+      ])
+    } catch { /* 退出路径尽力而为 */ }
     try {
       await Promise.race([
         app.windowDocker.restoreAll(),
@@ -4185,17 +5989,22 @@ export async function createDesktopServer(options = {}) {
     } catch { /* 退出路径尽力而为 */ }
     app.dispose()
     await new Promise((resolveClose) => {
-      server.close(() => resolveClose())
-      setTimeout(() => resolveClose(), 1500).unref?.()
+      const timer = setTimeout(() => resolveClose(), 1500)
+      timer.unref?.()
+      server.close(() => { clearTimeout(timer); resolveClose() })
+      try { server.closeIdleConnections?.() } catch { /* ignore */ }
+      try { server.closeAllConnections?.() } catch { /* ignore */ }
     })
   }
 
   return {
     ...app,
+    app,
     server,
     port,
     url: `http://127.0.0.1:${port}`,
     hubFile,
+    externalHubFile,
     stableProxyPath,
     close,
   }

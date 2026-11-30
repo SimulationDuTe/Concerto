@@ -2,17 +2,17 @@
  * 本机桌面端只读扫描器（Phase 2）。
  *
  * 只做三件事，全部零副作用、绝不拉起目标软件：
- * 1. 安装态：PATH 探测（Windows `where` / POSIX `which`）+ 常见安装目录；
- * 2. 运行态：一次性进程快照（`tasklist` / `ps`）后与目录里的 processNames 大小写无关匹配；
+ * 1. 安装态：PATH、常见安装目录与 Windows 应用注册记录；
+ * 2. 运行态：Windows 内置桌面端匹配可执行文件路径或应用 ID，自定义端沿用进程名探测；
  * 3. MCP 配置态：展开 `~` / `%APPDATA%` / `%USERPROFILE%` 后判断配置文件是否存在、是否已含 concerto 条目。
  *
  * 所有外部依赖（homeDir / env / platform / execCommand / fileExists / readText）都可注入，
  * 单测因此可以完全离线；任何单端异常只落在该端记录的 `error` 上，不影响整次扫描。
  */
 import { spawnSync } from 'node:child_process'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import os from 'node:os'
-import { join } from 'node:path'
+import { dirname, join, win32 } from 'node:path'
 import { buildAgentCatalog } from './agent_catalog.mjs'
 
 export const DISCOVERY_CACHE_TTL_MS = 15_000
@@ -92,6 +92,81 @@ function installDirCandidates(agent, { platform, env, homeDir }) {
   return dirs
 }
 
+const CMD_SHIM_RE = /\.(cmd|bat)$/i
+const EXE_RE = /\.exe$/i
+
+function processExeNames(agent) {
+  const names = new Set()
+  for (const raw of agent?.processNames ?? []) {
+    const base = String(raw).trim().toLowerCase().replace(/\.exe$/i, '')
+    if (base) names.add(`${base}.exe`)
+  }
+  return names
+}
+
+function safeIsDir(target, isDirectory) {
+  try { return Boolean(isDirectory(target)) } catch { return false }
+}
+
+function safeListDir(target, readDir) {
+  try { return readDir(target).map((name) => String(name)) } catch { return [] }
+}
+
+function findGuiExeInDir(dir, wanted, { isDirectory, readDir, depth }) {
+  const entries = safeListDir(dir, readDir)
+  for (const name of entries) {
+    if (wanted.has(name.toLowerCase())) return join(dir, name)
+  }
+  if (depth <= 0) return ''
+  for (const name of entries) {
+    const full = join(dir, name)
+    if (!safeIsDir(full, isDirectory)) continue
+    const hit = findGuiExeInDir(full, wanted, { isDirectory, readDir, depth: depth - 1 })
+    if (hit) return hit
+  }
+  return ''
+}
+
+/**
+ * 把「目录」或「`.cmd` / `.bat` 包装脚本」解析成真正的 GUI `.exe`。
+ *
+ * 背景：`where dsh` 命中的是 `...\cli\bin\dsh.cmd`，点「启动并贴合」若直接 spawn `.cmd`
+ * 会拉起 CLI 包装器而非桌面 GUI 进程。这里按目录声明的 `processNames` 在安装目录及其上级
+ * 根目录查找真实 `.exe`（如 `DeepSeek Harness.exe`、`Doubao.exe`）；找不到就返回空串，
+ * 由调用方诚实报错，绝不盲目 spawn 目录或 `.cmd`。
+ */
+export function resolveGuiExecutable(candidate, agent, {
+  platform = 'win32',
+  isDirectory = (target) => {
+    try { return statSync(target).isDirectory() } catch { return false }
+  },
+  readDir = (target) => readdirSync(target),
+  maxParentLevels = 6,
+} = {}) {
+  const path = typeof candidate === 'string' ? candidate.trim() : ''
+  if (!path) return ''
+  if (platform !== 'win32') return path
+  const wanted = processExeNames(agent)
+  if (wanted.size === 0) return ''
+  const asDir = safeIsDir(path, isDirectory)
+  const asShim = CMD_SHIM_RE.test(path)
+  if (!asDir && !asShim) return EXE_RE.test(path) ? path : ''
+  let dir = asDir ? path : dirname(path)
+  const maxLevels = asDir ? 1 : maxParentLevels
+  for (let level = 0; level <= maxLevels; level += 1) {
+    const hit = findGuiExeInDir(dir, wanted, {
+      isDirectory,
+      readDir,
+      depth: level === 0 ? 1 : 0,
+    })
+    if (hit) return hit
+    const parent = dirname(dir)
+    if (!parent || parent === dir) break
+    dir = parent
+  }
+  return ''
+}
+
 function parseProcessList(stdout, platform) {
   const rows = []
   if (platform === 'win32') {
@@ -150,6 +225,76 @@ function mcpConfigStatus(agent, { fileExists, readText, homeDir, env }) {
   }
 }
 
+function probeWindowsApp(appId, execCommand) {
+  const script = `
+$appId = '${appId.replaceAll("'", "''")}'
+$family = ($appId -split '!')[0]
+$packageName, $publisher = $family -split '_', 2
+$package = Get-AppxPackage -Name $packageName -ErrorAction SilentlyContinue | Where-Object PackageFamilyName -eq $family
+$desktop = @(Get-Process -Name Codex,ChatGPT -ErrorAction SilentlyContinue | Where-Object {
+  $_.Path -like "*\\WindowsApps\\$($packageName)_*_$publisher\\app\\*.exe"
+})
+$installed = [bool]$package -or $desktop.Count -gt 0 -or ($appId -in (Get-StartApps).AppID)
+$pids = @($desktop | Where-Object MainWindowHandle -ne 0 | Select-Object -ExpandProperty Id)
+@{ installed = $installed; pids = $pids } | ConvertTo-Json -Compress
+`
+  const probe = execCommand('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { timeoutMs: PROBE_TIMEOUT_MS })
+  if (!probe?.ok || !probe.stdout.trim()) return { installed: false, pids: [] }
+  return JSON.parse(probe.stdout)
+}
+
+const windowsPathKey = (file) => file ? win32.normalize(file).toLowerCase() : ''
+
+function probeWindowsDesktop(execCommand) {
+  const script = [
+    '[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)',
+    '$shell = New-Object -ComObject WScript.Shell',
+    "$startMenus = @([Environment]::GetFolderPath('StartMenu'), [Environment]::GetFolderPath('CommonStartMenu'))",
+    "$shortcuts = @(Get-ChildItem -LiteralPath $startMenus -Filter *.lnk -File -Recurse -ErrorAction SilentlyContinue | ForEach-Object {",
+    '  $shell.CreateShortcut($_.FullName).TargetPath',
+    '})',
+    "$uninstallRoots = @('HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*', 'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*', 'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*')",
+    '$registered = @(Get-ItemProperty -Path $uninstallRoots -ErrorAction SilentlyContinue | ForEach-Object {',
+    '  if ($_.DisplayIcon) { [Environment]::ExpandEnvironmentVariables(($_.DisplayIcon -replace \x27,\\s*-?\\d+$\x27, \x27\x27).Trim().Trim(\x27"\x27)) }',
+    '})',
+    '$windows = @(Get-Process | Where-Object MainWindowHandle -ne 0 | ForEach-Object {',
+    '  if ($_.Path) { @{ pid = $_.Id; path = $_.Path } }',
+    '})',
+    '@{ candidates = @($shortcuts + $registered); windows = $windows } | ConvertTo-Json -Compress',
+  ].join('\n')
+  const probe = execCommand('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { timeoutMs: PROBE_TIMEOUT_MS })
+  if (!probe?.ok || !probe.stdout?.trim()) return { candidates: [], windows: [] }
+  try {
+    const { candidates = [], windows = [] } = JSON.parse(probe.stdout)
+    return { candidates, windows }
+  } catch {
+    return { candidates: [], windows: [] }
+  }
+}
+
+function findWindowsDesktopExecutable(agent, exeHint, deps) {
+  const names = agent.processNames.filter((name) => EXE_RE.test(name))
+  const matches = (file) => names.some((name) => name.toLowerCase() === win32.basename(file).toLowerCase())
+  // Directory hints identify the actual desktop install, including binaries whose names
+  // are shared with a CLI. A Start Menu shortcut also covers non-default install drives.
+  for (const dir of installDirCandidates(agent, deps)) {
+    for (const name of names) {
+      const file = win32.join(dir, name)
+      if (deps.fileExists(file) && !safeIsDir(file, deps.isDirectory)) return file
+    }
+  }
+  const registered = deps.windowsDesktop.candidates.find((file) => (
+    typeof file === 'string' && win32.isAbsolute(file) && matches(file) && deps.fileExists(file) && !safeIsDir(file, deps.isDirectory)
+  ))
+  if (registered) return win32.normalize(registered)
+  // A bundled CLI shim can point to its desktop package, as in DeepSeek Harness.
+  // Resolve only distinct GUI binary names, since OpenCode shares its CLI's name.
+  if (!CMD_SHIM_RE.test(exeHint)) return ''
+  const desktopNames = names.filter((name) => name.replace(EXE_RE, '').toLowerCase() !== agent.id)
+  const guessed = resolveGuiExecutable(exeHint, { processNames: desktopNames }, deps)
+  return guessed && deps.fileExists(guessed) ? guessed : ''
+}
+
 function probeOne(agent, deps) {
   const { platform, execCommand, fileExists, homeDir, env, processes, processError } = deps
 
@@ -167,15 +312,32 @@ function probeOne(agent, deps) {
     executablePath = installDirCandidates(agent, { platform, env, homeDir }).find((dir) => fileExists(dir)) ?? ''
   }
 
+  const windowsApp = agent.windowsAppId
+    ? (platform === 'win32' ? probeWindowsApp(agent.windowsAppId, execCommand) : { installed: false, pids: [] })
+    : null
+  const nativeExecutable = platform === 'win32' && agent.nativeEmbedding && !windowsApp
+  const launchPath = nativeExecutable
+    ? findWindowsDesktopExecutable(agent, executablePath, deps)
+    : resolveGuiExecutable(executablePath, agent, deps)
   const wanted = new Set(candidateBinNames(agent).map((name) => name.toLowerCase()))
-  const pids = processes
+  let pids = windowsApp?.pids
+  if (nativeExecutable) {
+    const launchKey = windowsPathKey(launchPath)
+    pids = launchKey
+      ? deps.windowsDesktop.windows.filter((item) => windowsPathKey(item.path) === launchKey).map((item) => item.pid)
+      : []
+  }
+  pids ??= processes
     .filter((item) => wanted.has(String(item.name).replace(/\.exe$/i, '').toLowerCase()))
     .map((item) => item.pid)
-    .sort((a, b) => a - b)
+  pids.sort((a, b) => a - b)
 
   return {
-    installed: Boolean(executablePath),
-    executablePath: executablePath || null,
+    installed: Boolean(executablePath || launchPath || windowsApp?.installed),
+    executablePath: executablePath || launchPath || null,
+    launchPath: windowsApp ? null : (launchPath || null),
+    launchable: windowsApp ? windowsApp.installed : Boolean(launchPath),
+    ...(windowsApp ? { windowsAppInstalled: windowsApp.installed } : {}),
     running: pids.length > 0,
     pids,
     ...mcpConfigStatus(agent, { fileExists, readText: deps.readText, homeDir, env }),
@@ -193,7 +355,7 @@ export function invalidateDiscoveryCache() {
 }
 
 /**
- * 扫描本机 7+2 桌面端。
+ * 扫描本机桌面端。
  *
  * @param {object} [options]
  * @param {string} [options.homeDir] 家目录（测试注入临时目录）
@@ -205,7 +367,7 @@ export function invalidateDiscoveryCache() {
  * @param {boolean} [options.forceRefresh] 忽略 15s 缓存
  * @param {number} [options.cacheTtlMs]
  * @param {() => number} [options.now]
- * @param {Array<object>} [options.catalog] 端目录（默认内置 7+2；可注入含自定义 Manifest 的合并目录）
+ * @param {Array<object>} [options.catalog] 端目录（可注入含自定义 Manifest 的合并目录）
  */
 export function discoverDesktopAgents(options = {}) {
   const now = typeof options.now === 'function' ? options.now : Date.now
@@ -220,6 +382,10 @@ export function discoverDesktopAgents(options = {}) {
   const execCommand = typeof options.execCommand === 'function' ? options.execCommand : defaultExec
   const fileExists = typeof options.fileExists === 'function' ? options.fileExists : (path) => existsSync(path)
   const readText = typeof options.readText === 'function' ? options.readText : (path) => readFileSync(path, 'utf8')
+  const isDirectory = typeof options.isDirectory === 'function' ? options.isDirectory : (path) => {
+    try { return statSync(path).isDirectory() } catch { return false }
+  }
+  const readDir = typeof options.readDir === 'function' ? options.readDir : (path) => readdirSync(path)
 
   const processProbe = platform === 'win32'
     ? execCommand('tasklist', ['/FO', 'CSV', '/NH'], { timeoutMs: PROBE_TIMEOUT_MS })
@@ -227,7 +393,10 @@ export function discoverDesktopAgents(options = {}) {
   const processError = processProbe?.ok ? '' : String(processProbe?.error || processProbe?.stderr || 'process list unavailable')
   const processes = processProbe?.ok ? parseProcessList(processProbe.stdout, platform) : []
 
-  const deps = { platform, execCommand, fileExists, readText, homeDir, env, processes, processError }
+  const windowsDesktop = platform === 'win32' && catalog.some((agent) => agent.nativeEmbedding && !agent.windowsAppId)
+    ? probeWindowsDesktop(execCommand)
+    : null
+  const deps = { platform, execCommand, fileExists, readText, homeDir, env, processes, processError, isDirectory, readDir, windowsDesktop }
   const agents = []
   const errors = []
   for (const agent of catalog) {
@@ -248,7 +417,9 @@ export function discoverDesktopAgents(options = {}) {
     scannedAt: new Date(now()).toISOString(),
     platform,
     agents,
-    installedCount: agents.filter((agent) => agent.installed).length,
+    installedCount: agents.filter((agent, index) => (
+      platform === 'win32' && catalog[index].nativeEmbedding ? agent.launchable === true : agent.installed
+    )).length,
     runningCount: agents.filter((agent) => agent.running).length,
     mcpConfiguredCount: agents.filter((agent) => agent.mcpStatus === 'configured').length,
     ...(processError ? { processProbeError: processError } : {}),

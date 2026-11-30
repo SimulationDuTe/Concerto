@@ -260,10 +260,17 @@ export function createMcpGateway({
     scheduleIdle(session)
   }
 
+  const allowedSet = (value) => (Array.isArray(value) ? new Set(value) : null)
+  const serverAllowed = (entry, allowed) => !allowed || allowed.has(entry.id)
+
   /** 上游工具清单（带 60s 缓存，避免每次都拉起一轮). */
-  const listTools = async (id, { force = false } = {}) => {
+  const listTools = async (id, { force = false, allowedServers = null } = {}) => {
+    const allowed = allowedSet(allowedServers)
     const session = sessionOf(id)
     if (!session.entry) return { ok: false, code: 'not_found', detail: `上游 "${id}" 不存在` }
+    if (allowed && !allowed.has(id)) {
+      return { ok: false, code: 'unauthorized', server: id, detail: `当前项目席位未获准访问上游 "${id}"` }
+    }
     if (isSelfReferential(session.entry, { hubUrl: liveHubUrl, env })) {
       return { ok: false, code: 'recursive', detail: `上游 "${id}" 指向 Concerto 自身，已拒绝接入` }
     }
@@ -289,12 +296,17 @@ export function createMcpGateway({
   }
 
   /** 懒发现：按关键词 / 服务器名检索上游工具摘要。 */
-  const searchTools = async ({ query = '', server = '', limit = 12 } = {}) => {
+  const searchTools = async ({ query = '', server = '', limit = 12, allowedServers = null } = {}) => {
     const q = String(query ?? '').trim().toLowerCase()
     const only = String(server ?? '').trim()
+    const allowed = allowedSet(allowedServers)
+    if (only && allowed && !allowed.has(only)) {
+      return { ok: false, code: 'unauthorized', detail: `当前项目席位未获准访问上游 "${only}"` }
+    }
     const cap = Math.max(1, Math.min(MAX_SEARCH_RESULTS, Number(limit) || 12))
     const servers = (registry?.listMcpServers?.() ?? []).filter((entry) => {
       if (entry.enabled === false) return false
+      if (!serverAllowed(entry, allowed)) return false
       if (only && entry.id !== only) return false
       return !isSelfReferential(entry, { hubUrl: liveHubUrl, env })
     })
@@ -322,10 +334,14 @@ export function createMcpGateway({
   }
 
   /** 按需代理调用：透明回填密库里的 env / header，密钥永不出现在返回值里。 */
-  const callTool = async ({ server, tool, arguments: args = {} } = {}) => {
+  const callTool = async ({ server, tool, arguments: args = {}, allowedServers = null } = {}) => {
     const id = String(server ?? '').trim()
     const name = String(tool ?? '').trim()
     if (!id || !name) return { ok: false, code: 'invalid', detail: 'server 与 tool 必填' }
+    const allowed = allowedSet(allowedServers)
+    if (allowed && !allowed.has(id)) {
+      return { ok: false, code: 'unauthorized', server: id, detail: `当前项目席位未获准访问上游 "${id}"` }
+    }
     const session = sessionOf(id)
     if (!session.entry) return { ok: false, code: 'not_found', detail: `上游 "${id}" 不存在` }
     if (isSelfReferential(session.entry, { hubUrl: liveHubUrl, env })) {
@@ -346,10 +362,12 @@ export function createMcpGateway({
   }
 
   /** `direct` 模式：把勾选上游的工具直出给某个 Agent（工具名加 `<server>__` 前缀）。 */
-  const directTools = async (serverIds = []) => {
+  const directTools = async (serverIds = [], { allowedServers = null } = {}) => {
     const out = []
+    const allowed = allowedSet(allowedServers)
     for (const id of Array.isArray(serverIds) ? serverIds : []) {
-      const listed = await listTools(id)
+      if (allowed && !allowed.has(id)) continue
+      const listed = await listTools(id, { allowedServers })
       if (!listed.ok) continue
       for (const tool of listed.tools) {
         out.push({
@@ -412,11 +430,25 @@ export function createMcpGateway({
  * 向 MCP Hub 注册的轻量元工具 + 分层 Skill 读取工具。
  * 全部是「按需读取」：默认只回摘要，绝不一次性把全部 Skill / 上游工具塞进上下文。
  */
-export function buildGatewayTools(gateway, registry) {
+export function buildGatewayTools(gateway, registry, { resolveAccess = null } = {}) {
+  const accessOf = async (agentId) => {
+    if (typeof resolveAccess !== 'function') {
+      return { ok: true, legacy: true, skillCategories: null, allowedServers: null, directServers: [] }
+    }
+    try {
+      return await resolveAccess(agentId)
+    } catch (error) {
+      return { ok: false, code: 'unauthorized', detail: String(error?.message || error) }
+    }
+  }
+  const categoryVisible = (access, category) => {
+    if (!Array.isArray(access?.skillCategories)) return true
+    return access.skillCategories.includes(category)
+  }
   return [
     {
       name: 'concerto_search_global_tools',
-      description: '按关键词或服务器名检索本机全局 MCP（唯一真源）里的上游工具摘要，返回 {server, tool, description, inputSchema} 列表；不会一次性注入全部工具，避免上下文爆炸。',
+      description: '按关键词或服务器名检索当前项目席位获准使用的上游 MCP 工具摘要，返回 {server, tool, description, inputSchema} 列表；不会一次性注入全部工具。未获准上游不会启动，也不会出现在结果里。',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -426,15 +458,20 @@ export function buildGatewayTools(gateway, registry) {
           limit: { type: 'number', description: '最多返回条数（默认 12，上限 40）' },
         },
       },
-      handler: (_agentId, args = {}) => gateway.searchTools({
-        query: args.query ?? '',
-        server: args.server ?? '',
-        limit: args.limit ?? 12,
-      }),
+      handler: async (agentId, args = {}) => {
+        const access = await accessOf(agentId)
+        if (!access.ok) return access
+        return gateway.searchTools({
+          query: args.query ?? '',
+          server: args.server ?? '',
+          limit: args.limit ?? 12,
+          allowedServers: access.allowedServers ?? null,
+        })
+      },
     },
     {
       name: 'concerto_call_global_tool',
-      description: '按需代理调用一个上游 MCP 工具：Concerto 在本地用隔离密库回填 env/header 后再调用，密钥永远不会出现在返回内容里。',
+      description: '按需代理调用一个当前项目席位获准使用的上游 MCP 工具；Concerto 在本地用隔离密库回填 env/header 后再调用。调用时再次检查授权，密钥永远不会出现在返回内容里。',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -445,15 +482,20 @@ export function buildGatewayTools(gateway, registry) {
           arguments: { type: 'object', description: '透传给上游工具的参数' },
         },
       },
-      handler: (_agentId, args = {}) => gateway.callTool({
-        server: args.server,
-        tool: args.tool,
-        arguments: args.arguments && typeof args.arguments === 'object' ? args.arguments : {},
-      }),
+      handler: async (agentId, args = {}) => {
+        const access = await accessOf(agentId)
+        if (!access.ok) return access
+        return gateway.callTool({
+          server: args.server,
+          tool: args.tool,
+          arguments: args.arguments && typeof args.arguments === 'object' ? args.arguments : {},
+          allowedServers: access.allowedServers ?? null,
+        })
+      },
     },
     {
       name: 'concerto_list_skills',
-      description: '列出全局 Skill 中央库的分类与极简摘要（默认不含正文）。可用 category 过滤，真正需要时再用 concerto_read_skill 读取正文。',
+      description: '列出当前项目席位获准的全局 Skill 分类与极简摘要（默认不含正文）。可用 category 过滤，真正需要时再用 concerto_read_skill 读取正文。',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -462,15 +504,22 @@ export function buildGatewayTools(gateway, registry) {
           keyword: { type: 'string' },
         },
       },
-      handler: (_agentId, args = {}) => ({
-        ok: true,
-        categories: registry.listCategories(),
-        skills: registry.listSkills({ category: args.category ?? '', keyword: args.keyword ?? '' }),
-      }),
+      handler: async (agentId, args = {}) => {
+        const access = await accessOf(agentId)
+        if (!access.ok) return access
+        const wantedCategory = String(args.category ?? '').trim()
+        if (wantedCategory && !categoryVisible(access, wantedCategory)) {
+          return { ok: false, code: 'unauthorized', detail: `当前席位未获准读取分类 "${wantedCategory}"` }
+        }
+        const categories = registry.listCategories().filter((item) => categoryVisible(access, item.id))
+        const skills = registry.listSkills({ category: wantedCategory, keyword: args.keyword ?? '' })
+          .filter((skill) => categoryVisible(access, skill.category))
+        return { ok: true, categories, skills }
+      },
     },
     {
       name: 'concerto_read_skill',
-      description: '按 skillId 按需读取 Skill 正文（SKILL.md）；可选 referencePath 读取 references/ 下的单个参考文件，路径穿越会被拒绝。',
+      description: '按 skillId 按需读取当前席位获准的全局 Skill 正文（SKILL.md）；可选 referencePath 读取 references/ 下的单个参考文件。读取时再次检查分类授权，路径穿越会被拒绝。',
       inputSchema: {
         type: 'object',
         additionalProperties: false,
@@ -480,12 +529,17 @@ export function buildGatewayTools(gateway, registry) {
           referencePath: { type: 'string', description: '相对 Skill 目录的路径，例如 references/checklist.md' },
         },
       },
-      handler: (_agentId, args = {}) => {
+      handler: async (agentId, args = {}) => {
         const skillId = String(args.skillId ?? '').trim()
         if (!skillId) return { ok: false, code: 'invalid', detail: 'skillId 必填' }
-        if (args.referencePath) return registry.readSkillReference(skillId, args.referencePath)
+        const access = await accessOf(agentId)
+        if (!access.ok) return access
         const out = registry.getSkill(skillId)
         if (!out.ok) return out
+        if (!categoryVisible(access, out.skill.category)) {
+          return { ok: false, code: 'unauthorized', detail: `当前席位未获准读取 Skill "${skillId}"` }
+        }
+        if (args.referencePath) return registry.readSkillReference(skillId, args.referencePath)
         return {
           ok: true,
           skillId,
@@ -508,7 +562,9 @@ export function buildGatewayTools(gateway, registry) {
           converge: { type: 'array', description: '各桌面端分类映射与 MCP 收敛计划' },
         },
       },
-      handler: (_agentId, args = {}) => {
+      handler: async (agentId, args = {}) => {
+        const access = await accessOf(agentId)
+        if (!access.ok) return access
         const parsed = parseHarvestProposal(args)
         if (!parsed.ok) return parsed
         return {

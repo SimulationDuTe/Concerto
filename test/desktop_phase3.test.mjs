@@ -108,6 +108,36 @@ test('win32_bridge degrades honestly on non-windows platforms', async () => {
   assert.equal((await bridge.pasteAndSubmit({ hwnd: 1, expectedProcessNames: ['cursor'], text: 'hi' })).code, 'unsupported')
 })
 
+test('a packaged app uses its Windows identity for initial and subsequent docking', async () => {
+  const appUserModelId = 'OpenAI.Codex_2p2nqsd0c76g0!App'
+  const calls = []
+  const bridge = createWin32Bridge({
+    platform: 'win32',
+    transport: {
+      async request(method, params) {
+        if (method === 'findWindow') {
+          calls.push(params)
+          if (calls.length > 1) return { ok: false, code: 'window_not_found' }
+          return { ok: true, window: { hwnd: 500, pid: 200, processName: 'chatgpt' } }
+        }
+        assert.equal(method, 'positionWindow')
+        return { ok: true }
+      },
+    },
+  })
+  const docker = createWindowDocker({ bridge })
+  const request = {
+    agentId: 'codex', appUserModelId, pids: [100], processNames: ['codex.exe'],
+    rect: { x: 0, y: 40, width: 800, height: 600 },
+  }
+  assert.equal((await docker.attachAgent(request)).ok, true)
+  assert.equal((await docker.attachAgent(request)).code, 'window_not_found')
+  assert.deepEqual(calls, [
+    { appUserModelId, previousHwnd: null },
+    { appUserModelId, previousHwnd: 500 },
+  ])
+})
+
 test('win32_bridge pasteAndSubmit verifies identity, respects idle, and restores clipboard in order', async () => {
   const transport = createFakeTransport()
   const bridge = createWin32Bridge({
@@ -227,7 +257,7 @@ test('window_docker converts CSS rect to physical pixels with scaleFactor and ne
     { x: position.params.x, y: position.params.y, width: position.params.width, height: position.params.height },
     { x: 165, y: 105, width: 450, height: 300 },
   )
-  assert.equal(position.params.topMost, true)
+  assert.notEqual(position.params.topMost, true, '绝不使用全系统 HWND_TOPMOST；改由宿主联动 Z-order')
   assert.equal(position.params.restore, true)
 })
 
@@ -285,9 +315,148 @@ test('window_docker reports unsupported without a win32 bridge', async () => {
   assert.equal(out.code, 'unsupported')
 })
 
+test('native app attachment uses child coordinates and releases the window before requesting close', async () => {
+  const calls = []
+  const bridge = {
+    supported: true,
+    async findWindow() { return { ok: true, window: { hwnd: 73, pid: 26, processName: 'chatgpt' } } },
+    async embedWindow(options) { calls.push(['embed', options]); return { ok: true } },
+    async restoreWindow(options) { calls.push(['restore', options]); return { ok: true } },
+    async closeWindow(options) { calls.push(['close', options]); return { ok: true } },
+  }
+  const docker = createWindowDocker({ bridge, throttleMs: 0 })
+  const appUserModelId = 'OpenAI.Codex_2p2nqsd0c76g0!App'
+  const attached = await docker.attachAgent({
+    agentId: 'codex', appUserModelId, embedded: true, hostHwnd: 45, hostPid: 16, scaleFactor: 1.5,
+    rect: { x: 100, y: 80, width: 600, height: 400 },
+    hostScreenRect: { x: 700, y: 20, width: 960, height: 640 },
+  })
+  assert.equal(attached.embedded, true)
+  assert.deepEqual(calls[0], ['embed', {
+    hwnd: 73, pid: 26, appUserModelId, hostHwnd: 45, hostPid: 16,
+    x: 150, y: 120, width: 900, height: 600,
+  }])
+  await docker.syncHostBounds({ hostBounds: { x: 30, y: 500, width: 960, height: 640 }, scaleFactor: 1 })
+  assert.equal(calls[1][1].x, 100)
+  assert.equal(calls[1][1].y, 80)
+  bridge.restoreWindow = async () => ({ ok: false, code: 'detach_failed' })
+  assert.deepEqual(await docker.closeManagedWindows(), { blocked: true, agentId: 'codex' })
+  assert.equal(calls.length, 2)
+  bridge.restoreWindow = async (options) => { calls.push(['restore', options]); return { ok: true } }
+  assert.deepEqual(await docker.closeManagedWindows(), { requested: 1, failed: 0 })
+  assert.deepEqual(calls.slice(2).map(([method]) => method), ['restore', 'close'])
+})
+
+test('window_docker drops an outstanding lookup when selection changes', async () => {
+  const lookup = Promise.withResolvers()
+  const { bridge, calls } = createDockerBridge()
+  bridge.findWindow = () => lookup.promise
+  const docker = createWindowDocker({ bridge })
+  await docker.hideAllExcept('codex')
+  const pending = docker.attachAgent({ agentId: 'codex', rect: { x: 0, y: 0, width: 400, height: 300 } })
+  await docker.hideAllExcept('dsh')
+  lookup.resolve({ ok: true, window: { hwnd: 501, pid: 10 } })
+  assert.equal((await pending).code, 'inactive_canvas')
+  assert.deepEqual(calls, [])
+})
+
+test('window_docker hides an old window if native placement was already in flight', async () => {
+  const started = Promise.withResolvers()
+  const release = Promise.withResolvers()
+  const { bridge } = createDockerBridge()
+  bridge.positionWindow = async () => {
+    started.resolve()
+    return release.promise
+  }
+  const docker = createWindowDocker({ bridge })
+  await docker.hideAllExcept('a')
+  const pending = docker.attachAgent({ agentId: 'a', processNames: ['A'], rect: { x: 0, y: 0, width: 400, height: 300 } })
+  await started.promise
+  const switched = docker.hideAllExcept('b')
+  release.resolve({ ok: true })
+  assert.equal((await pending).code, 'inactive_canvas')
+  await switched
+  assert.equal(docker.attachedOf('a').hidden, true)
+})
+
+test('window_docker minimizes and restores only the currently selected canvas', async () => {
+  const { bridge, calls } = createDockerBridge()
+  const docker = createWindowDocker({ bridge })
+  const rect = { x: 0, y: 0, width: 400, height: 300 }
+  await docker.attachAgent({ agentId: 'a', processNames: ['A'], rect })
+  await docker.attachAgent({ agentId: 'b', processNames: ['B'], rect })
+  await docker.hideAllExcept('a')
+  await docker.setHostSuspended(true)
+  calls.length = 0
+  await docker.setHostSuspended(false)
+  assert.equal(docker.attachedOf('a').hidden, false)
+  assert.equal(docker.attachedOf('b').hidden, true)
+  assert.deepEqual(calls.map(({ method, params }) => [method, params.hwnd]), [['positionWindow', 501]])
+
+  await docker.hideAllExcept(null)
+  await docker.setHostSuspended(true)
+  await docker.setHostSuspended(false)
+  assert.equal(docker.attachedOf('a').hidden, true, 'an open overlay keeps docked windows hidden')
+})
+
+test('window_docker requests graceful close for hidden, visible and just-launched managed windows', async () => {
+  const { bridge, calls } = createDockerBridge()
+  const findWindow = bridge.findWindow
+  bridge.findWindow = async (target) => target.pids?.[0] === 20
+    ? { ok: true, window: { hwnd: 503, pid: 20, processName: 'launched' } }
+    : findWindow(target)
+  bridge.closeWindow = async (params) => {
+    calls.push({ method: 'closeWindow', params })
+    return { ok: true }
+  }
+  const docker = createWindowDocker({ bridge })
+  const rect = { x: 0, y: 0, width: 400, height: 300 }
+  await docker.attachAgent({ agentId: 'a', processNames: ['A'], rect })
+  await docker.attachAgent({ agentId: 'b', processNames: ['B'], rect })
+  await docker.hideAllExcept('a')
+  const current = docker.attachedOf('a')
+  const result = await docker.closeManagedWindows([
+    { pid: current.pid, isRunning: () => true, launchedAt: Date.now() },
+    { pid: 20, executablePath: 'C:\\Apps\\launched.exe', isRunning: () => true, launchedAt: Date.now() },
+  ])
+  assert.deepEqual(result, { requested: 3, failed: 0 })
+  assert.deepEqual(calls.filter(({ method }) => method === 'closeWindow').map(({ params }) => params.hwnd), [501, 502, 503])
+  assert.deepEqual(await docker.restoreAll(), { ok: true, restored: 0 })
+  assert.equal((await docker.attachAgent({ agentId: 'a', rect })).code, 'inactive_canvas')
+})
+
 /* ------------------------------------------------------------------ */
 /* trigger_engine：熔断、协议优先、CDP 无焦点、UIA 安全门               */
 /* ------------------------------------------------------------------ */
+
+test('window_docker confirms tray exit and still finds a window that starts after 12 seconds', async () => {
+  const started = '134000000000000000'
+  const launcherStart = Date.now() - 15_000
+  let lookups = 0
+  let quitAttempts = 0
+  const docker = createWindowDocker({
+    now: () => launcherStart + 16_000,
+    bridge: {
+      supported: true,
+      async findWindow() {
+        lookups += 1
+        if (lookups === 1) return { ok: false, code: 'window_not_found' }
+        return { ok: true, window: { hwnd: 73, pid: 26 } }
+      },
+      async closeWindow() { return { ok: true, process: { pid: 26, started } } },
+      async quitProcess(identity) {
+        assert.deepEqual(identity, { pid: 26, started })
+        quitAttempts += 1
+        return { ok: quitAttempts > 1 }
+      },
+    },
+  })
+  const launch = { pid: 26, executablePath: 'C:\\Apps\\Desktop.exe', isRunning: () => true, launchedAt: launcherStart }
+  assert.deepEqual(await docker.closeManagedWindows([launch]), { requested: 1, failed: 1 })
+  docker.cancelClose()
+  assert.deepEqual(await docker.closeManagedWindows([]), { requested: 0, failed: 0 })
+  assert.equal(lookups, 2)
+})
 
 test('trigger_engine short wake prompts stay under the hard limit', () => {
   const prompts = [
@@ -565,10 +734,12 @@ test('window_docker re-attaches a hidden window by previous hwnd and updates liv
   await docker.hideAllExcept(null)
   assert.equal(visible, false)
 
-  // Window is now hidden so findWindow misses it; re-attaching reuses previous hwnd and restores visibility.
+  // Selection and attachment can arrive together. A hidden window still reuses its previous hwnd.
+  const selected = docker.hideAllExcept('cursor')
   const redocked = await docker.attachAgent({
     agentId: 'cursor', processNames: ['Cursor.exe'], hostScreenRect: { x: 0, y: 0, width: 1200, height: 800 }, rect: { x: 20, y: 30, width: 400, height: 260 }, scaleFactor: 1,
   })
+  await selected
   assert.equal(redocked.ok, true)
   assert.equal(visible, true)
 

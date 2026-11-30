@@ -13,11 +13,36 @@ import http from 'node:http'
 import { randomBytes } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
-import { writeFileSync, rmSync, mkdtempSync } from 'node:fs'
+import { existsSync, writeFileSync, rmSync, mkdtempSync } from 'node:fs'
 import os from 'node:os'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
-export const MCP_STDIO_PROXY_PATH = join(HERE, 'mcp-stdio-proxy.mjs')
+
+export function resolveMcpBridgeProxyPath(baseDir = HERE, fileExists = existsSync) {
+  const raw = join(baseDir, 'mcp-stdio-proxy.mjs')
+  const unpacked = raw.replace(/app\.asar([\\/])/i, 'app.asar.unpacked$1')
+  if (unpacked !== raw && fileExists(unpacked)) return unpacked
+  return raw
+}
+
+export function resolveMcpBridgeRuntime({
+  execPath = process.execPath,
+  isElectron = Boolean(process.versions?.electron),
+  platform = process.platform,
+  pathEnv = process.env.PATH || process.env.Path || '',
+  fileExists = existsSync,
+} = {}) {
+  if (!isElectron) return { command: execPath, extraEnv: {} }
+  const sep = platform === 'win32' ? ';' : ':'
+  const binName = platform === 'win32' ? 'node.exe' : 'node'
+  for (const dir of String(pathEnv).split(sep).filter(Boolean)) {
+    const candidate = join(dir, binName)
+    if (fileExists(candidate)) return { command: candidate, extraEnv: {} }
+  }
+  return { command: execPath, extraEnv: { ELECTRON_RUN_AS_NODE: '1' } }
+}
+
+export const MCP_STDIO_PROXY_PATH = resolveMcpBridgeProxyPath()
 
 const SUPPORTED_PROTOCOL_VERSION = '2024-11-05'
 
@@ -186,6 +211,9 @@ export async function startExecutionMcpBridge({ dynamicTools = [], onToolCall, s
   const addr = server.address()
   const url = `http://127.0.0.1:${addr.port}/mcp`
 
+  const runtimeExec = resolveMcpBridgeRuntime()
+  const proxyPath = resolveMcpBridgeProxyPath()
+
   return {
     url,
     token,
@@ -194,9 +222,10 @@ export async function startExecutionMcpBridge({ dynamicTools = [], onToolCall, s
     toAcpServerConfig() {
       return {
         name: serverName,
-        command: process.execPath,
-        args: [MCP_STDIO_PROXY_PATH],
+        command: runtimeExec.command,
+        args: [proxyPath],
         env: [
+          ...Object.entries(runtimeExec.extraEnv).map(([name, value]) => ({ name, value })),
           { name: 'CONCERTO_MCP_URL', value: url },
           { name: 'CONCERTO_MCP_TOKEN', value: token },
         ],
@@ -212,9 +241,10 @@ export async function startExecutionMcpBridge({ dynamicTools = [], onToolCall, s
         mcpServers: {
           [serverName]: {
             type: 'stdio',
-            command: process.execPath,
-            args: [MCP_STDIO_PROXY_PATH],
+            command: runtimeExec.command,
+            args: [proxyPath],
             env: {
+              ...runtimeExec.extraEnv,
               CONCERTO_MCP_URL: url,
               CONCERTO_MCP_TOKEN: token,
             },

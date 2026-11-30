@@ -1,7 +1,7 @@
 #AOCI-ROOT-MANIFEST: 1
 #Format-Version: cognition-volumes/v1
 #Locale: en-US
-#Project: Concerto
-#Global-Invariants: -
+#Project: Concerto is a Windows Electron workbench that orchestrates desktop AI agents as a project team with durable Runtime tasks, protocol sessions, MCP tools, artifacts and reviews.
+#Global-Invariants: Runtime owns task, execution, review and delegation facts; models never authorize roles or bypass approval and review floors; project tools require an active seat and bound turn; user-facing claims stay within executed evidence.
 #Volume: id=meta kind=meta path=aoci.meta.txt format=meta-v1 depends=- state=enabled
 #Volume: id=code kind=code path=aoci.code.txt format=object-fras-v2 depends=meta state=enabled

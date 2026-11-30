@@ -13,8 +13,91 @@ export function scopesOverlap(a, b) {
   return contains(a, b) || contains(b, a)
 }
 
+/**
+ * 解析 Git 可执行文件。
+ *
+ * 安装版由 Explorer / 快捷方式启动，进程 PATH 可能缺少用户自定义 Git 目录
+ * （本机 Git 装在 `F:\Git\cmd`，不在 Program Files）。此前只查 Program Files
+ * 三个固定目录后回退裸 `git`，一旦 PATH 不含 Git 就报 `git_unavailable`，
+ * 写入型任务会静默退化成共享目录执行。这里按“显式配置 → PATH → 常见安装位
+ * → Git for Windows 注册表 → 裸 git”的顺序解析，保证安装版仍能建立独立 Worktree。
+ *
+ * @param {object} [options]
+ * @param {object} [options.env] 环境变量（测试注入）
+ * @param {string} [options.pathValue] 额外 PATH（默认取 env.PATH / env.Path）
+ * @param {(path:string)=>boolean} [options.fileExists] 文件存在判断（测试注入）
+ * @param {string} [options.platform] 平台（测试注入）
+ * @param {(args:string[])=>string} [options.readRegistry] 注册表读取（测试注入）
+ */
+export function resolveGitBinary(options = {}) {
+  const env = options.env ?? process.env
+  const platform = options.platform ?? process.platform
+  const fileExists = options.fileExists ?? ((path) => { try { return existsSync(path) } catch { return false } })
+  const explicit = typeof env.CONCERTO_GIT_BIN === 'string' ? env.CONCERTO_GIT_BIN.trim() : ''
+  if (explicit) return explicit
+
+  // 1) 按 PATH 逐目录查找真实 git.exe（进程 PATH 有 Git 时最直接）。
+  const pathValue = options.pathValue ?? env.PATH ?? env.Path ?? ''
+  const exeNames = platform === 'win32' ? ['git.exe'] : ['git']
+  for (const rawDir of String(pathValue).split(platform === 'win32' ? ';' : ':')) {
+    const dir = rawDir.trim().replace(/^"(.*)"$/, '$1')
+    if (!dir) continue
+    for (const name of exeNames) {
+      const candidate = join(dir, name)
+      if (fileExists(candidate)) return candidate
+    }
+  }
+
+  // 2) 常见安装位置。
+  const candidates = [
+    join(env.ProgramFiles || '', 'Git', 'cmd', 'git.exe'),
+    join(env['ProgramFiles(x86)'] || '', 'Git', 'cmd', 'git.exe'),
+    join(env.LOCALAPPDATA || '', 'Programs', 'Git', 'cmd', 'git.exe'),
+  ]
+  for (const candidate of candidates) {
+    if (fileExists(candidate)) return candidate
+  }
+
+  // 3) Git for Windows 注册表 InstallPath（PATH 被裁剪时仍能定位自定义安装盘符）。
+  if (platform === 'win32') {
+    const readRegistry = options.readRegistry ?? defaultReadGitRegistry
+    try {
+      const installPath = String(readRegistry() || '').trim()
+      if (installPath) {
+        for (const sub of [['cmd', 'git.exe'], ['bin', 'git.exe']]) {
+          const candidate = join(installPath, ...sub)
+          if (fileExists(candidate)) return candidate
+        }
+      }
+    } catch { /* 注册表不可用时继续回退 */ }
+  }
+
+  return 'git'
+}
+
+/** 读取 `HKLM\SOFTWARE\GitForWindows` 的 InstallPath；用绝对路径 reg.exe，避免 PATH 为空时无法执行。 */
+function defaultReadGitRegistry() {
+  if (process.platform !== 'win32') return ''
+  const regExe = join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'reg.exe')
+  try {
+    const out = execFileSync(regExe, ['query', 'HKLM\\SOFTWARE\\GitForWindows', '/v', 'InstallPath'], {
+      encoding: 'utf8',
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    const match = String(out).match(/InstallPath\s+REG_SZ\s+(.+)/i)
+    return match ? match[1].trim() : ''
+  } catch {
+    return ''
+  }
+}
+
+function gitBinary() {
+  return resolveGitBinary()
+}
+
 function runGit(cwd, args) {
-  return execFileSync('git', ['-C', cwd, ...args], {
+  return execFileSync(gitBinary(), ['-C', cwd, ...args], {
     encoding: 'utf8',
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],

@@ -87,13 +87,20 @@ function readJsonSafe(path, fallback, { readOnly = false } = {}) {
   }
 }
 
-/** 归一化席位挂载：每席位一组分类 id，加一个全局 MCP 聚合模式。纯函数。 */
+/**
+ * 归一化席位挂载：每席位一组分类 id，加 MCP 聚合模式、允许的上游与直出上游。
+ * `allowedServers` 保留 null / [] 的区别：null = 旧配置沿用全部启用上游，
+ * [] = 用户明确撤销全部上游。纯函数。
+ */
 export function normalizeMounts(raw) {
   const cats = raw?.skillCategories ?? {}
   const list = (value) => [...new Set((Array.isArray(value) ? value : [])
     .map((item) => (typeof item === 'string' ? item.trim() : ''))
     .filter(Boolean))]
   const mode = MCP_MODES.includes(raw?.mcpMode) ? raw.mcpMode : 'lazy'
+  const allowedServers = raw?.allowedServers === undefined || raw?.allowedServers === null
+    ? null
+    : list(raw.allowedServers)
   return {
     skillCategories: {
       commander: list(cats.commander),
@@ -101,6 +108,7 @@ export function normalizeMounts(raw) {
       reviewer: list(cats.reviewer),
     },
     mcpMode: mode,
+    allowedServers,
     directServers: list(raw?.directServers),
   }
 }

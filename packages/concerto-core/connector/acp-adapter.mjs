@@ -54,7 +54,16 @@ export function spawnCrossPlatform(bin, args, options) {
       return spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', bin, ...args], options)
     }
     if (ext === '.cmd' || ext === '.bat') {
-      return spawn('cmd.exe', ['/d', '/s', '/c', bin, ...args], options)
+      // cmd /c treats the first token as the executable; quote a path containing spaces
+      // and pass the whole command verbatim so Node does not re-quote the outer wrapper.
+      // Arguments are quoted individually: cmd would otherwise split a value containing
+      // spaces into multiple argv entries before the child sees it.
+      const quoteArg = (value) => {
+        const text = String(value)
+        return /\s/.test(text) ? `"${text.replace(/"/g, '\\"')}"` : text
+      }
+      const command = `""${bin}"${args.length ? ` ${args.map(quoteArg).join(' ')}` : ''}"`
+      return spawn('cmd.exe', ['/d', '/s', '/c', command], { ...options, windowsVerbatimArguments: true })
     }
   }
   return spawn(bin, args, options)
@@ -83,6 +92,8 @@ function defaultExtraCandidates(id) {
   }
   if (id === 'opencode') {
     return [
+      join(localApp, 'Programs', 'ai.opencode.desktop', 'resources', 'opencode-cli.exe'),
+      join(localApp, 'Programs', 'ai.opencode.desktop', 'resources', 'opencode.exe'),
       join(home, '.opencode', 'bin', 'opencode.exe'),
       join(home, '.opencode', 'bin', 'opencode'),
       join(home, '.local', 'bin', 'opencode'),
@@ -341,6 +352,139 @@ export function createAcpAdapter({
       }
     },
 
+    async listSessions({ cwd = '' } = {}) {
+      const resolved = resolveBin()
+      if (!resolved) {
+        return { ok: false, supported: false, code: 'binary_missing', detail: `未找到 ${displayName || id} 可执行文件`, sessions: [] }
+      }
+      const workdir = cwd || defaultCwd || os.tmpdir()
+      const client = startAcpClient(resolved, args, workdir)
+      try {
+        const init = await client.call('initialize', {
+          protocolVersion: 1,
+          clientInfo: { name: 'concerto', version: '0.0.6' },
+          clientCapabilities: {},
+        }, probeTimeoutMs)
+        if (!init?.agentCapabilities?.sessionCapabilities?.list) {
+          return { ok: true, supported: false, sessions: [] }
+        }
+        const res = await client.call('session/list', {}, 10000)
+        const rawList = Array.isArray(res?.sessions) ? res.sessions : (Array.isArray(res?.data) ? res.data : [])
+        const sessions = rawList
+          .filter((s) => s && typeof s.sessionId === 'string' && s.sessionId.trim())
+          .map((s) => ({
+            nativeSessionId: s.sessionId.trim(),
+            title: (typeof s.title === 'string' && s.title.trim()) ? s.title.trim() : `${displayName || id} 会话 ${s.sessionId.slice(0, 8)}`,
+            preview: typeof s.title === 'string' ? s.title.trim().slice(0, 160) : '',
+            cwd: typeof s.cwd === 'string' ? s.cwd : '',
+            createdAt: typeof s.createdAt === 'string' ? s.createdAt : (typeof s.updatedAt === 'string' ? s.updatedAt : new Date().toISOString()),
+            updatedAt: typeof s.updatedAt === 'string' ? s.updatedAt : new Date().toISOString(),
+            source: id,
+          }))
+        return { ok: true, supported: true, sessions }
+      } catch (error) {
+        return { ok: false, supported: true, code: 'list_failed', detail: String(error?.message || error), sessions: [] }
+      } finally {
+        client.close()
+        await Promise.race([client.exitPromise, new Promise((r) => setTimeout(r, 150))])
+      }
+    },
+
+    async readSession(sessionId, { cwd = '' } = {}) {
+      const sid = typeof sessionId === 'string' ? sessionId.trim() : ''
+      if (!sid) return { ok: false, code: 'invalid', detail: 'sessionId required' }
+      const resolved = resolveBin()
+      if (!resolved) return { ok: false, code: 'binary_missing', detail: `未找到 ${displayName || id} 可执行文件` }
+      const workdir = (typeof cwd === 'string' && cwd.trim() && existsSync(cwd.trim()))
+        ? cwd.trim()
+        : (defaultCwd || os.tmpdir())
+      const client = startAcpClient(resolved, args, workdir)
+      const messages = []
+      const at = new Date().toISOString()
+      let lastMsg = null
+      const pushChunk = (role, text) => {
+        if (!text) return
+        if (lastMsg && lastMsg.role === role) {
+          lastMsg.text += text
+        } else {
+          lastMsg = {
+            id: `native-${role[0]}-${messages.length + 1}`,
+            role,
+            text,
+            turnId: null,
+            status: 'completed',
+            error: '',
+            toolEvents: [],
+            createdAt: at,
+            updatedAt: at,
+          }
+          messages.push(lastMsg)
+        }
+      }
+      client.onNotification((msg) => {
+        if (msg.method !== 'session/update') return
+        const update = msg.params?.update
+        if (!update || typeof update !== 'object') return
+        const kind = update.sessionUpdate || update.type || ''
+        if (kind === 'user_message_chunk') {
+          pushChunk('user', extractTextFromContent(update.content))
+        } else if (kind === 'agent_message_chunk') {
+          pushChunk('assistant', extractTextFromContent(update.content))
+        } else if ((kind === 'tool_call' || kind === 'tool_call_update') && (update.status === 'completed' || update.status === 'failed')) {
+          if (!lastMsg || lastMsg.role !== 'assistant') pushChunk('assistant', '')
+          if (!lastMsg) {
+            lastMsg = {
+              id: `native-a-${messages.length + 1}`,
+              role: 'assistant',
+              text: '',
+              turnId: null,
+              status: 'completed',
+              error: '',
+              toolEvents: [],
+              createdAt: at,
+              updatedAt: at,
+            }
+            messages.push(lastMsg)
+          }
+          lastMsg.toolEvents.push({
+            id: `te-${update.toolCallId || lastMsg.toolEvents.length + 1}`,
+            at,
+            kind: update.kind || 'tool',
+            title: String(update.title || update.toolCallId || 'tool'),
+            status: update.status === 'completed' ? 'completed' : 'failed',
+            output: extractTextFromContent(update.content).slice(0, 1200),
+          })
+        }
+      })
+      try {
+        const init = await client.call('initialize', {
+          protocolVersion: 1,
+          clientInfo: { name: 'concerto', version: '0.0.6' },
+          clientCapabilities: {},
+        }, probeTimeoutMs)
+        if (init?.agentCapabilities?.loadSession === false) {
+          return { ok: false, code: 'resume_unsupported', detail: 'Agent 未声明 loadSession 能力' }
+        }
+        await client.call('session/load', { sessionId: sid, cwd: workdir, mcpServers: [] }, 20000)
+        return {
+          ok: true,
+          session: {
+            nativeSessionId: sid,
+            title: `${displayName || id} 会话 ${sid.slice(0, 8)}`,
+            cwd: cwd || workdir,
+            updatedAt: at,
+            source: id,
+          },
+          messages,
+        }
+      } catch (error) {
+        return { ok: false, code: 'read_failed', detail: String(error?.message || error) }
+      } finally {
+        client.close()
+        await Promise.race([client.exitPromise, new Promise((r) => setTimeout(r, 150))])
+      }
+    },
+
     async reconcile(nativeSessionRef, { sameHostBoot = false } = {}) {
       const pid = Number.isInteger(nativeSessionRef?.pid) ? nativeSessionRef.pid : null
       if (pid !== null && sameHostBoot) {
@@ -376,7 +520,7 @@ export function createAcpAdapter({
       }
     },
 
-    start({ cwd, prompt, sandbox = 'read-only', approvals = 'ask', dynamicTools, onToolCall, onEvent, afterTurn, resumeSessionId = null } = {}) {
+    start({ cwd, prompt, sandbox = 'read-only', approvals = 'ask', dynamicTools, onToolCall, onEvent, afterTurn, resumeSessionId = null, strictResume = false } = {}) {
       const resolved = resolveBin()
       if (!resolved) {
         throw new Error(`未找到 ${displayName || id} 可执行文件，请先安装或在插件配置中指定路径`)
@@ -394,11 +538,14 @@ export function createAcpAdapter({
       let cancelRequested = false
       let accumulatedText = ''
       let disposed = false
+      let promptActive = false
 
       const pendingPermissions = new Map()
 
       client.onNotification((msg) => {
         if (msg.method !== 'session/update') return
+        // Ignore historical replay notifications emitted during session/load before session/prompt starts
+        if (!promptActive) return
         const update = msg.params?.update
         if (!update || typeof update !== 'object') return
         const kind = update.sessionUpdate || update.type || ''
@@ -409,6 +556,25 @@ export function createAcpAdapter({
             accumulatedText += delta
             emit({ type: CONNECTOR_EVENT.outputDelta, delta })
           }
+          return
+        }
+
+        if (kind === 'agent_thought_chunk') {
+          const thought = extractTextFromContent(update.content)
+          if (thought) {
+            emit({ type: 'execution.thought', delta: thought })
+          }
+          return
+        }
+
+        if (kind === 'plan' && Array.isArray(update.entries)) {
+          emit({
+            type: 'execution.progress',
+            kind: 'plan',
+            title: update.entries.map((e) => e?.content || e?.title).filter(Boolean).slice(0, 3).join(' · ') || 'plan',
+            entries: update.entries,
+            status: 'in_progress',
+          })
           return
         }
 
@@ -423,6 +589,7 @@ export function createAcpAdapter({
               toolCallId: update.toolCallId ?? null,
               kind: toolKind || 'tool',
               exitCode: status === 'completed' ? 0 : 1,
+              output: extractTextFromContent(update.content).slice(0, 2000),
             })
             if (Array.isArray(update.locations) && update.locations.length > 0) {
               for (const loc of update.locations) {
@@ -431,6 +598,14 @@ export function createAcpAdapter({
                 }
               }
             }
+          } else {
+            emit({
+              type: 'execution.progress',
+              toolCallId: update.toolCallId ?? null,
+              kind: toolKind || 'tool',
+              title,
+              status: status || 'in_progress',
+            })
           }
         }
       })
@@ -493,19 +668,33 @@ export function createAcpAdapter({
 
           const mcpServers = mcpBridge ? [mcpBridge.toAcpServerConfig()] : []
           let resumed = false
-          if (typeof resumeSessionId === 'string' && resumeSessionId.trim() && initRes?.agentCapabilities?.loadSession !== false) {
-            try {
-              emit({ type: 'execution.phase', phase: 'session.load' })
-              await client.call('session/load', {
-                sessionId: resumeSessionId.trim(),
-                cwd: workdir,
-                mcpServers,
-              }, 20000)
-              acpSessionId = resumeSessionId.trim()
-              resumed = true
-              emit({ type: 'execution.phase', phase: 'session.resumed' })
-            } catch {
-              resumed = false
+          const wantedResume = typeof resumeSessionId === 'string' && resumeSessionId.trim() ? resumeSessionId.trim() : ''
+          if (wantedResume) {
+            if (initRes?.agentCapabilities?.loadSession === false) {
+              emit({ type: 'session.resume_failed', previousSessionId: wantedResume, detail: 'Agent 未声明 loadSession 恢复能力' })
+              if (strictResume) {
+                return { ok: false, status: 'failed', code: 'resume_unsupported', detail: 'Agent 未声明 loadSession 恢复能力', text: '' }
+              }
+            } else {
+              try {
+                emit({ type: 'execution.phase', phase: 'session.load' })
+                await client.call('session/load', {
+                  sessionId: wantedResume,
+                  cwd: workdir,
+                  mcpServers,
+                }, 20000)
+                acpSessionId = wantedResume
+                resumed = true
+                emit({ type: 'execution.phase', phase: 'session.resumed' })
+                emit({ type: 'session.resumed', sessionId: acpSessionId })
+              } catch (resumeErr) {
+                resumed = false
+                const detail = String(resumeErr?.message || resumeErr)
+                emit({ type: 'session.resume_failed', previousSessionId: wantedResume, detail })
+                if (strictResume) {
+                  return { ok: false, status: 'failed', code: 'resume_failed', detail, text: '' }
+                }
+              }
             }
           }
           if (!resumed) {
@@ -519,6 +708,7 @@ export function createAcpAdapter({
 
           emit({
             type: CONNECTOR_EVENT.started,
+            resumed,
             nativeSessionRef: {
               backend: id,
               sessionId: acpSessionId,
@@ -529,11 +719,17 @@ export function createAcpAdapter({
           let currentPrompt = prompt
           while (true) {
             accumulatedText = ''
+            promptActive = true
             emit({ type: 'execution.phase', phase: 'session.prompt' })
-            const turnRes = await client.call('session/prompt', {
-              sessionId: acpSessionId,
-              prompt: [{ type: 'text', text: currentPrompt }],
-            }, 600000)
+            let turnRes
+            try {
+              turnRes = await client.call('session/prompt', {
+                sessionId: acpSessionId,
+                prompt: [{ type: 'text', text: currentPrompt }],
+              }, 600000)
+            } finally {
+              promptActive = false
+            }
 
             if (accumulatedText.trim()) {
               emit({ type: CONNECTOR_EVENT.outputMessage, text: accumulatedText })
@@ -541,11 +737,11 @@ export function createAcpAdapter({
 
             const stopReason = String(turnRes?.stopReason || 'end_turn')
             if (cancelRequested || stopReason === 'cancelled') {
-              return { ok: false, status: 'interrupted', text: accumulatedText, detail: 'cancelled' }
+              return { ok: false, status: 'interrupted', text: accumulatedText, detail: 'cancelled', sessionId: acpSessionId }
             }
 
             if (typeof afterTurn === 'function') {
-              const next = await afterTurn({ backend: id, sessionId: acpSessionId })
+              const next = await afterTurn({ backend: id, sessionId: acpSessionId, text: accumulatedText, stopReason })
               if (next?.prompt) {
                 next.accepted?.()
                 currentPrompt = next.prompt
@@ -554,15 +750,15 @@ export function createAcpAdapter({
             }
 
             emit({ type: CONNECTOR_EVENT.completed, text: accumulatedText, stopReason })
-            return { ok: true, status: 'completed', text: accumulatedText }
+            return { ok: true, status: 'completed', text: accumulatedText, sessionId: acpSessionId }
           }
         } catch (error) {
           if (cancelRequested || disposed) {
-            return { ok: false, status: 'interrupted', text: accumulatedText, detail: 'cancelled' }
+            return { ok: false, status: 'interrupted', text: accumulatedText, detail: 'cancelled', sessionId: acpSessionId }
           }
           const detail = String(error?.message || error)
           emit({ type: CONNECTOR_EVENT.failed, detail })
-          return { ok: false, status: 'failed', detail, text: accumulatedText }
+          return { ok: false, status: 'failed', detail, text: accumulatedText, sessionId: acpSessionId }
         } finally {
           client.close()
           if (mcpBridge) mcpBridge.close()
@@ -572,13 +768,17 @@ export function createAcpAdapter({
 
       return {
         completion,
+        pid: client.child.pid ?? null,
         async respond(requestId, answer) {
           const key = String(requestId)
           const options = pendingPermissions.get(key)
           if (!options) throw new Error('ACP permission request is no longer pending')
           pendingPermissions.delete(key)
+          const explicitOption = typeof answer === 'object' && typeof answer?.optionId === 'string' && options.some((o) => o?.optionId === answer.optionId)
+            ? answer.optionId
+            : null
           const decision = typeof answer === 'string' ? answer : (answer?.decision ?? 'decline')
-          const optionId = selectPermissionOption(options, decision)
+          const optionId = explicitOption || selectPermissionOption(options, decision)
           await client.respond(requestId, optionId
             ? { outcome: { outcome: 'selected', optionId } }
             : { outcome: { outcome: 'cancelled' } })

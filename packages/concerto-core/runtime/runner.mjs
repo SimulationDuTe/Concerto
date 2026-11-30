@@ -477,9 +477,29 @@ export function createTaskRunner({ runtime, registry, defaultCwd = '', hostedSta
     }
   }
 
+  /**
+   * 取消请求的受管投递：
+   * - MCP 工作端没有宿主子进程句柄，Runtime 已原子写入取消记录；成员下一次
+   *   pull/工具返回会看到取消通知，并由 concerto_confirm_stop 回传停止证据。
+   * - 原生连接器仍走 handle.cancel()，写成功不等于停止，只进入 interrupting。
+   */
+  function mcpCancellationDelivery(outcome) {
+    const cancellation = outcome?.cancellation
+    if (cancellation?.channel !== 'mcp') return null
+    if (cancellation.state === 'cancelled') {
+      return { state: 'not_required', detail: '执行尚未领取，Runtime 已原子取消，无需后端停止确认' }
+    }
+    return {
+      state: 'delivered_mcp',
+      detail: '取消请求已记录；等待成员通过 MCP 通道确认停止（concerto_confirm_stop）',
+    }
+  }
+
   async function submitDecision(input, scope, actor) {
     const outcome = runtime.submit(input, scope, actor, (executionId) => Boolean(running.get(executionId)?.cancel))
     if (!outcome.ok || outcome.replayed || input.action !== DECISION_ACTION.requestCancel || !outcome.result.executionId) return outcome
+    const mcpDelivery = mcpCancellationDelivery(outcome.result)
+    if (mcpDelivery) return { ...outcome, delivery: mcpDelivery }
     const { taskId, executionId } = outcome.result
     const delivery = await signalCancellation(scope, taskId, executionId, running.get(executionId))
     return delivery.ok ? outcome : { ...outcome, delivery: { state: 'unknown', detail: delivery.detail } }
@@ -488,6 +508,8 @@ export function createTaskRunner({ runtime, registry, defaultCwd = '', hostedSta
   async function cancel(scope, taskId, actor, input = {}) {
     const out = runtime.requestCancel(scope, taskId, actor, input, (executionId) => Boolean(running.get(executionId)?.cancel))
     if (!out.ok || out.replayed || !out.executionId) return out
+    const mcpDelivery = mcpCancellationDelivery(out)
+    if (mcpDelivery) return { ...out, delivery: mcpDelivery }
     return signalCancellation(scope, taskId, out.executionId, running.get(out.executionId))
   }
   async function answer(scope, input, actor) {

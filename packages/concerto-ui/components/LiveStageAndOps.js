@@ -483,10 +483,12 @@ function LiveNowExecutionCard({
     if (expanded && preRef.current) preRef.current.scrollTop = preRef.current.scrollHeight
   }, [text, expanded])
 
-  const stateKey = exec.state === 'waiting_approval' ? 'waiting_approval'
-    : exec.state === 'waiting_input' ? 'waiting_input'
-    : exec.state === 'interrupting' ? 'interrupting'
-    : 'running'
+  const waitingClaim = task?.claimState === 'awaiting_claim'
+  const stateKey = waitingClaim ? 'awaiting_claim'
+    : exec.state === 'waiting_approval' ? 'waiting_approval'
+      : exec.state === 'waiting_input' ? 'waiting_input'
+        : exec.state === 'interrupting' ? 'interrupting'
+          : 'running'
   const stateLabel = STATE_META[stateKey]?.label || '运行中'
   const lines = String(text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
   const previewLines = lines.slice(-4).join('\n')
@@ -621,8 +623,8 @@ function LiveNowExecutionCard({
     ref: preRef,
     className: `concerto-live-now-log${expanded ? ' concerto-live-now-log--expanded' : ''}`,
   }, expanded
-    ? (text || latestProgress || '等待成员输出…')
-    : (previewLines || latestProgress || '正在思考与调用工具，等待实时输出…')))
+    ? (text || latestProgress || (waitingClaim ? '等待成员通过 /concerto/mcp 领取…' : '等待成员输出…'))
+    : (previewLines || latestProgress || (waitingClaim ? '等待成员通过 /concerto/mcp 领取…' : '正在思考与调用工具，等待实时输出…'))))
 }
 
 export function CommanderLiveBar({

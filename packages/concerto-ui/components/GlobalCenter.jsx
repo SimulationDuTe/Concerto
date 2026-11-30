@@ -532,7 +532,7 @@ export default function GlobalCenter({ agents = [], boot = null, initialTab = 's
         <div style={{ display: 'grid', gap: 'var(--cc-space-4)' }} data-cc-diagnostics>
           <div style={card}>
             <div style={rowBetween}>
-              <strong style={{ fontSize: 'var(--cc-fs-title)' }}>本机 7+2 端联调体检（只读）</strong>
+              <strong style={{ fontSize: 'var(--cc-fs-title)' }}>本机 Agent 联调体检（只读）</strong>
               <div style={{ display: 'flex', gap: 'var(--cc-space-2)', flexWrap: 'wrap' }}>
                 <button type="button" className="cc-ghost-btn" onClick={() => run(() => loadDiagnostics({ refresh: true }))}>重新体检</button>
                 <button type="button" className="cc-primary-btn" onClick={() => run(() => loadDiagnostics({ probe: true, refresh: true }))}>探测 Win32 桥梁</button>

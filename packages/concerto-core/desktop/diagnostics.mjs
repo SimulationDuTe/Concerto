@@ -119,9 +119,10 @@ export function buildDesktopDiagnostics({
     const id = text(agent.id)
     const scan = byId.get(id) ?? {}
     const running = scan.running === true
+    const native = agent.nativeEmbedding === true && discovery.platform === 'win32'
     // 进程在跑但安装路径探测未命中（绿色版 / 自定义目录 / PATH 不可见）时，按进程判定已安装，避免误报「未接入」。
-    const inferredFromProcess = running && scan.installed !== true
-    const installed = scan.installed === true || inferredFromProcess
+    const inferredFromProcess = !native && running && scan.installed !== true
+    const installed = native ? scan.launchable === true : scan.installed === true || inferredFromProcess
     const capabilities = agent.capabilities ?? scan.capabilities ?? {}
     const mcpRequired = capabilities.mcp === true
     const mcpStatus = scan.mcpStatus ?? (mcpRequired ? 'not_configured' : 'unsupported')
@@ -151,7 +152,7 @@ export function buildDesktopDiagnostics({
       source: agent.source ?? 'builtin',
       dispatchable: agent.dispatchable !== false,
       installed,
-      executablePath: scan.executablePath ?? null,
+      executablePath: (native ? scan.launchPath : scan.executablePath) ?? null,
       running,
       pids: Array.isArray(scan.pids) ? scan.pids : [],
       mcp: {

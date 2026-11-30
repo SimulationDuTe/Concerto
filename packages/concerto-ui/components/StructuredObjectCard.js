@@ -112,6 +112,7 @@ export function StructuredObjectCard({
   isApprovedPlan = false,
   goalCompleted = false,
   onJumpMap = null,
+  embedded = false,
 }) {
   const [modalOpen, setModalOpen] = React.useState(false)
   const [infoOpen, setInfoOpen] = React.useState(false)
@@ -124,7 +125,7 @@ export function StructuredObjectCard({
   const [checklistView, setChecklistView] = React.useState('list')
   const [allDetailsOpen, setAllDetailsOpen] = React.useState(false)
 
-  const handleSelectDiagramNode = sessionId
+  const handleSelectDiagramNode = sessionId && !embedded
     ? (nodeInfo) => {
         setPointedNode(nodeInfo)
         setPointOpen(true)
@@ -441,7 +442,7 @@ export function StructuredObjectCard({
 
   return h('article', {
     ref: cardRef,
-    className: 'concerto-card' + (highlighted ? ' concerto-card-highlight' : ''),
+    className: 'concerto-card' + (highlighted ? ' concerto-card-highlight' : '') + (embedded ? ' concerto-card--embedded' : ''),
     'data-concerto-object-id': object.id,
     'data-concerto-object-version': object.version,
     'data-concerto-renderer': renderer,

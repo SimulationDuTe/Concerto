@@ -1,6 +1,6 @@
 import React from 'react'
 import AgentGlyph from './AgentGlyph.jsx'
-import { hasNativeBridge, pickDirectory } from '../desktop.js'
+import { hasNativeBridge, pickDirectory, fetchExternalCommanders, createExternalCommander, revokeExternalCommander, fetchExternalCommanderConfig } from '../desktop.js'
 import { capabilityBadge, isLiteReflowAgent } from '../../concerto-core/desktop/agent_catalog.mjs'
 
 const SLOT_DEFS = [
@@ -32,7 +32,8 @@ function canSeat(agent, slotKey) {
  * - 同一桌面端只能坐一个席位（跨项目单实例约束的前置校验）
  * - 全键盘可用：卡片/席位都是 button，Enter/Space 触发
  */
-export default function ProjectRoleStage({ mode, agents, categories = [], initial, busy, error, onSubmit, onCancel }) {
+export default function ProjectRoleStage({ mode, agents, categories = [], servers = [], skills = [], initial, busy, error, onSubmit, onCancel }) {
+  const projectId = initial?.projectId || ''
   const [name, setName] = React.useState(initial?.name ?? '')
   const [cwd, setCwd] = React.useState(initial?.cwd ?? '')
   const [roster, setRoster] = React.useState({
@@ -48,9 +49,85 @@ export default function ProjectRoleStage({ mode, agents, categories = [], initia
       reviewer: Array.isArray(initial?.mounts?.skillCategories?.reviewer) ? [...initial.mounts.skillCategories.reviewer] : [],
     },
     mcpMode: initial?.mounts?.mcpMode === 'direct' ? 'direct' : 'lazy',
+    // null = 旧配置/全部启用上游；[] = 用户明确撤销全部上游。
+    allowedServers: Array.isArray(initial?.mounts?.allowedServers) ? [...initial.mounts.allowedServers] : null,
+    directServers: Array.isArray(initial?.mounts?.directServers) ? [...initial.mounts.directServers] : [],
   })
   const [overSlot, setOverSlot] = React.useState('')
   const [localError, setLocalError] = React.useState('')
+  const [externalGrants, setExternalGrants] = React.useState([])
+  const [externalName, setExternalName] = React.useState('')
+  const [externalBusy, setExternalBusy] = React.useState('')
+  const [externalError, setExternalError] = React.useState('')
+  const [externalConfig, setExternalConfig] = React.useState('')
+
+  const loadExternalGrants = React.useCallback(async () => {
+    if (mode !== 'edit' || !projectId) return
+    const out = await fetchExternalCommanders(projectId)
+    if (out?.ok) setExternalGrants(Array.isArray(out.grants) ? out.grants : [])
+  }, [mode, projectId])
+
+  React.useEffect(() => {
+    loadExternalGrants().catch(() => setExternalError('外部指挥授权读取失败'))
+  }, [loadExternalGrants])
+
+  const createExternal = async () => {
+    const displayName = externalName.trim()
+    if (!displayName) {
+      setExternalError('请填写外部客户端名称')
+      return
+    }
+    setExternalBusy('create')
+    setExternalError('')
+    try {
+      const out = await createExternalCommander(projectId, displayName)
+      if (!out?.ok) throw new Error(out?.detail || '创建授权失败')
+      setExternalName('')
+      setExternalConfig(out.config ? `${JSON.stringify(out.config, null, 2)}\n` : '')
+      await loadExternalGrants()
+    } catch (err) {
+      setExternalError(String(err?.message || err))
+    } finally {
+      setExternalBusy('')
+    }
+  }
+
+  const revokeExternal = async (grantId) => {
+    setExternalBusy(grantId)
+    setExternalError('')
+    try {
+      const out = await revokeExternalCommander(projectId, grantId)
+      if (!out?.ok) throw new Error(out?.detail || '撤销失败')
+      setExternalConfig('')
+      await loadExternalGrants()
+    } catch (err) {
+      setExternalError(String(err?.message || err))
+    } finally {
+      setExternalBusy('')
+    }
+  }
+
+  const loadExternalConfig = async (grantId) => {
+    setExternalBusy(`config:${grantId}`)
+    setExternalError('')
+    try {
+      const out = await fetchExternalCommanderConfig(projectId, grantId)
+      if (!out?.ok) throw new Error(out?.detail || '读取配置失败')
+      setExternalConfig(out.config ? `${JSON.stringify(out.config, null, 2)}\n` : '')
+    } catch (err) {
+      setExternalError(String(err?.message || err))
+    } finally {
+      setExternalBusy('')
+    }
+  }
+
+  const copyExternalConfig = async () => {
+    try {
+      await navigator.clipboard.writeText(externalConfig)
+    } catch {
+      setExternalError('复制失败，请手动选择配置文本')
+    }
+  }
 
   const toggleCategory = (seat, categoryId) => {
     setMounts((prev) => {
@@ -60,6 +137,31 @@ export default function ProjectRoleStage({ mode, agents, categories = [], initia
         : [...current, categoryId]
       return { ...prev, skillCategories: { ...prev.skillCategories, [seat]: next } }
     })
+  }
+
+  const allServersAllowed = mounts.allowedServers === null
+  const effectiveAllowedServers = allServersAllowed ? servers.map((server) => server.id) : mounts.allowedServers
+  const toggleAllowedServer = (serverId) => {
+    setMounts((prev) => {
+      const base = prev.allowedServers === null ? servers.map((server) => server.id) : prev.allowedServers
+      const next = base.includes(serverId) ? base.filter((id) => id !== serverId) : [...base, serverId]
+      return {
+        ...prev,
+        allowedServers: next,
+        directServers: prev.directServers.filter((id) => next.includes(id)),
+      }
+    })
+  }
+  const toggleDirectServer = (serverId) => {
+    setMounts((prev) => {
+      const current = prev.directServers
+      const next = current.includes(serverId) ? current.filter((id) => id !== serverId) : [...current, serverId]
+      return { ...prev, directServers: next }
+    })
+  }
+  const seatVisibleSkills = (seat) => {
+    const cats = new Set(mounts.skillCategories[seat] ?? [])
+    return skills.filter((skill) => cats.has(skill.category))
   }
 
   const agentById = React.useMemo(() => new Map(agents.map((agent) => [agent.id, agent])), [agents])
@@ -309,6 +411,162 @@ export default function ProjectRoleStage({ mode, agents, categories = [], initia
             直出（少量高频上游，工具直接可见）
           </label>
         </div>
+        <div style={{ display: 'grid', gap: 'var(--cc-space-2)', padding: 'var(--cc-space-3)', border: '1px solid var(--cc-border-subtle)', borderRadius: 'var(--cc-radius-card)' }} data-concerto-resource-grants="true">
+          <strong style={{ fontSize: 'var(--cc-fs-title)' }}>资源授权预览</strong>
+          <p className="cc-stage-sub" style={{ margin: 0 }}>
+            项目保存后，这些范围就是席位可见与可调用的上限；重新打开项目仍按同一配置生效。
+          </p>
+          {SLOT_DEFS.map((def) => {
+            const visible = seatVisibleSkills(def.key)
+            return (
+              <div key={`grant-${def.key}`} style={{ fontSize: 'var(--cc-fs-meta)', color: 'var(--cc-text-secondary)' }} data-concerto-seat-grant={def.key}>
+                <strong>{def.title}</strong>：Skill {visible.length} 个
+                {visible.length ? `（${visible.slice(0, 3).map((skill) => skill.name || skill.id).join('、')}${visible.length > 3 ? '…' : ''}）` : '（未挂载）'}
+                {' · '}上游 {allServersAllowed ? `全部启用（${servers.length}）` : `${effectiveAllowedServers.length} 个`}
+                {mounts.mcpMode === 'direct' ? ` · 直出 ${mounts.directServers.length || effectiveAllowedServers.length} 个` : ' · 懒发现'}
+              </div>
+            )
+          })}
+          <div style={{ display: 'grid', gap: 'var(--cc-space-2)', marginTop: 'var(--cc-space-2)' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: 'var(--cc-space-2)', fontSize: 'var(--cc-fs-meta)' }}>
+              <input
+                type="checkbox"
+                checked={allServersAllowed}
+                data-concerto-allow-all-servers="true"
+                onChange={() => setMounts((prev) => ({ ...prev, allowedServers: allServersAllowed ? [] : null }))}
+              />
+              全部启用上游（旧配置默认；取消后可逐项限制）
+            </label>
+            {servers.map((server) => (
+              <label key={server.id} style={{ display: 'flex', alignItems: 'center', gap: 'var(--cc-space-2)', fontSize: 'var(--cc-fs-meta)' }}>
+                <input
+                  type="checkbox"
+                  checked={effectiveAllowedServers.includes(server.id)}
+                  disabled={allServersAllowed}
+                  data-concerto-allowed-server={server.id}
+                  onChange={() => toggleAllowedServer(server.id)}
+                />
+                {server.name || server.id}（{server.id}）
+              </label>
+            ))}
+            {servers.length === 0 ? <span className="cc-inline-hint">全局中心还没有启用的 MCP 上游；显式空授权表示没有可用上游。</span> : null}
+          </div>
+          {mounts.mcpMode === 'direct' ? (
+            <div style={{ display: 'grid', gap: 'var(--cc-space-2)', marginTop: 'var(--cc-space-2)' }} data-concerto-direct-servers="true">
+              <span className="cc-field-label">直出上游（不勾选 = 全部获准上游直出）</span>
+              {servers.filter((server) => effectiveAllowedServers.includes(server.id)).map((server) => (
+                <label key={`direct-${server.id}`} style={{ display: 'flex', alignItems: 'center', gap: 'var(--cc-space-2)', fontSize: 'var(--cc-fs-meta)' }}>
+                  <input
+                    type="checkbox"
+                    checked={mounts.directServers.includes(server.id)}
+                    data-concerto-direct-server={server.id}
+                    onChange={() => toggleDirectServer(server.id)}
+                  />
+                  {server.name || server.id}
+                </label>
+              ))}
+            </div>
+          ) : null}
+        </div>
+        {mode === 'edit' && projectId ? (
+          <div
+            className="cc-external-commanders"
+            data-concerto-external-commanders="true"
+            style={{
+              display: 'grid',
+              gap: 'var(--cc-space-3)',
+              padding: 'var(--cc-space-3)',
+              border: '1px solid var(--cc-border-subtle)',
+              borderRadius: 'var(--cc-radius-card)',
+            }}
+          >
+            <div>
+              <strong style={{ fontSize: 'var(--cc-fs-title)' }}>外部指挥 MCP</strong>
+              <p className="cc-stage-sub" style={{ margin: 'var(--cc-space-1) 0 0' }}>
+                仅本机。授权绑定本项目与指挥官席位；外部客户端不能指定其他项目或修改角色。成员 Hub 仍使用原来的 /concerto/mcp。
+              </p>
+            </div>
+            <div style={{ display: 'flex', gap: 'var(--cc-space-2)', alignItems: 'center', flexWrap: 'wrap' }}>
+              <input
+                value={externalName}
+                onChange={(event) => setExternalName(event.target.value)}
+                placeholder="外部客户端显示名，例如 Muse Code"
+                aria-label="外部客户端显示名"
+                data-concerto-external-commanders-name="true"
+                style={{ minWidth: '14rem', flex: '1 1 14rem' }}
+              />
+              <button type="button" className="cc-ghost-btn" onClick={createExternal} disabled={externalBusy === 'create'}>
+                {externalBusy === 'create' ? '生成中…' : '生成授权'}
+              </button>
+            </div>
+            {externalError ? <div className="cc-inline-error" role="alert" data-concerto-external-commanders-error="true">{externalError}</div> : null}
+            <div style={{ display: 'grid', gap: 'var(--cc-space-2)' }} aria-live="polite">
+              {externalGrants.length === 0 ? <span className="cc-inline-hint">尚未授权外部指挥者。</span> : null}
+              {externalGrants.map((grant) => (
+                <div
+                  key={grant.grantId}
+                  data-concerto-external-commanders-grant={grant.grantId}
+                  style={{
+                    display: 'flex',
+                    gap: 'var(--cc-space-2)',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    padding: 'var(--cc-space-2)',
+                    border: '1px solid var(--cc-border-subtle)',
+                    borderRadius: 'var(--cc-radius-control, var(--cc-radius-card))',
+                  }}
+                >
+                  <div style={{ display: 'flex', gap: 'var(--cc-space-2)', alignItems: 'baseline', flexWrap: 'wrap' }}>
+                    <strong>{grant.displayName}</strong>
+                    <code>{grant.grantId}</code>
+                    <span className="cc-inline-hint">{grant.status === 'active' ? '有效' : '已撤销'}</span>
+                  </div>
+                  <div style={{ display: 'flex', gap: 'var(--cc-space-2)', flexWrap: 'wrap' }}>
+                    {grant.status === 'active' ? (
+                      <button
+                        type="button"
+                        className="cc-ghost-btn"
+                        onClick={() => loadExternalConfig(grant.grantId)}
+                        disabled={externalBusy === `config:${grant.grantId}`}
+                        data-concerto-external-commanders-config-action={grant.grantId}
+                      >
+                        {externalBusy === `config:${grant.grantId}` ? '读取中…' : '连接配置'}
+                      </button>
+                    ) : null}
+                    {grant.status === 'active' ? (
+                      <button
+                        type="button"
+                        className="cc-ghost-btn"
+                        onClick={() => revokeExternal(grant.grantId)}
+                        disabled={externalBusy === grant.grantId}
+                        data-concerto-external-commanders-revoke={grant.grantId}
+                      >
+                        {externalBusy === grant.grantId ? '撤销中…' : '撤销'}
+                      </button>
+                    ) : null}
+                  </div>
+                </div>
+              ))}
+            </div>
+            {externalConfig ? (
+              <div style={{ display: 'grid', gap: 'var(--cc-space-2)' }}>
+                <span className="cc-field-label">Muse / 通用 MCP 客户端的 stdio 配置（不含明文凭证）</span>
+                <textarea
+                  readOnly
+                  value={externalConfig}
+                  aria-label="外部指挥 MCP stdio 配置"
+                  data-concerto-external-commanders-config="true"
+                  rows={8}
+                  style={{ width: '100%', resize: 'vertical', fontFamily: 'monospace', fontSize: 'var(--cc-fs-meta)' }}
+                />
+                <div style={{ display: 'flex', gap: 'var(--cc-space-2)' }}>
+                  <button type="button" className="cc-ghost-btn" onClick={copyExternalConfig}>复制到剪贴板</button>
+                </div>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
       </div>
 
       <div className="cc-pool" aria-label="可选桌面端">

@@ -20,10 +20,22 @@ function stateOfAgent(agent) {
  */
 export function presenceLine(agent) {
   if (!agent) return '未知'
+  if (agent.protocolBinding?.mode === 'api' || (agent.customConnector && agent.customMode === 'api')) {
+    return 'API 统一会话'
+  }
+  if (agent.customConnector && agent.connectorReady) {
+    return agent.customMode === 'cli' ? '自定义 CLI 会话' : '自定义 ACP 会话'
+  }
+  if (agent.protocolBinding && agent.connectorReady) {
+    return agent.protocolBinding.mode === 'cli' ? '已绑 CLI 会话' : '已绑 ACP 会话'
+  }
+  if (agent.unifiedSession && agent.connectorReady) return '统一协议会话'
+  if (agent.unifiedSession) return '统一会话 · 待绑协议'
   if (agent.lastMcpSeenAt) return 'MCP 活跃'
+  if (agent.nativeEmbedding && !agent.launchable) return '未检测到桌面 App'
   const lite = agent.capabilities?.mcp !== true
   const appManaged = agent.mcpConfigMode === 'app_managed'
-  const liteLabel = agent.capabilities?.codeWorkspace ? '工作端（无 MCP）' : '仅对话'
+  const liteLabel = agent.nativeEmbedding ? (agent.capabilities?.protocol ? '任务走协议' : '桌面应用') : (agent.capabilities?.codeWorkspace ? '工作端（无 MCP）' : '仅对话')
   const mcp = agent.mcpStatus === 'configured' ? 'MCP 已接入' : (agent.mcpStatus === 'invalid_config' ? 'MCP 配置损坏' : '待接入 MCP')
   if (appManaged) {
     if (agent.running) return '运行中 · 待应用内配 MCP'
@@ -37,7 +49,9 @@ export function presenceLine(agent) {
 
 export function presenceTone(agent) {
   if (!agent) return 'idle'
+  if (agent.unifiedSession && agent.connectorReady) return 'live'
   if (agent.lastMcpSeenAt) return 'live'
+  if (agent.nativeEmbedding && !agent.launchable) return 'absent'
   if (agent.running) return 'running'
   if (agent.installed) return 'installed'
   return agent.installed === null ? 'unknown' : 'absent'
@@ -45,7 +59,7 @@ export function presenceTone(agent) {
 
 /**
  * 左侧 Agent 光球轨：
- * - Hub：展示 7 款主力桌面端（可展开 2 款候选），点击进入「Agent 独立视图」。
+ * - Hub：展示主力与可展开的候选桌面端，点击进入「Agent 独立视图」。
  * - 项目：先展示「乐团总览」，再展示本项目的全部席位，点击切换独立视图。
  * 光球用颜色/光环表达在线、被占用、执行中三种边界；租约标签显示被哪个项目占用。
  */
@@ -58,6 +72,7 @@ export default function AgentBlobRail({
   onSelect,
   leases,
   projects,
+  onAddCustomAgent,
 }) {
   const [showCandidates, setShowCandidates] = React.useState(false)
   const leaseByAgent = React.useMemo(() => {
@@ -149,6 +164,16 @@ export default function AgentBlobRail({
           </button>
           {showCandidates ? <div className="cc-rail-group">{candidates.map(renderAgent)}</div> : null}
         </>
+      ) : null}
+      {typeof onAddCustomAgent === 'function' ? (
+        <button
+          type="button"
+          className="cc-rail-add-btn"
+          data-concerto-action="add-custom-agent"
+          onClick={onAddCustomAgent}
+        >
+          + 接入本地 Agent / API
+        </button>
       ) : null}
     </aside>
   )

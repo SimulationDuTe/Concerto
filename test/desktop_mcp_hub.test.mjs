@@ -11,6 +11,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import os from 'node:os'
 import { join } from 'node:path'
 import { createDesktopApp } from '../packages/concerto-core/desktop/desktop_server.mjs'
+import { getCatalogAgent } from '../packages/concerto-core/desktop/agent_catalog.mjs'
 import { discoverDesktopAgents, expandConfigPath, invalidateDiscoveryCache } from '../packages/concerto-core/desktop/discovery.mjs'
 import { injectMcpConfig, previewMcpInjection, removeMcpConfig, rollbackMcpConfig, PROXY_PATH } from '../packages/concerto-core/desktop/mcp_config_injector.mjs'
 import { executeMemberToolCall } from '../packages/concerto-core/runtime/tools.mjs'
@@ -63,6 +64,8 @@ test('discovery: install/running/MCP status per agent with injected probes and z
   writeFileSync(codexToml, '# keep me\nmodel = "gpt-5"\n\n[mcp_servers.concerto]\ncommand = "node"\n')
 
   const calls = []
+  const cursorExe = 'C:\\Apps\\Cursor\\Cursor.exe'
+  const doubaoExe = 'C:\\Apps\\Doubao\\Doubao.exe'
   const execCommand = (command, args) => {
     calls.push(`${command} ${args.join(' ')}`)
     if (command === 'where') {
@@ -81,6 +84,15 @@ test('discovery: install/running/MCP status per agent with injected probes and z
         ].join('\r\n'),
       }
     }
+    if (command === 'powershell.exe' && args.at(-1).includes('$uninstallRoots')) {
+      return {
+        ok: true,
+        stdout: JSON.stringify({
+          candidates: [cursorExe, doubaoExe],
+          windows: [{ pid: 4242, path: cursorExe.toLowerCase() }, { pid: 777, path: doubaoExe }],
+        }),
+      }
+    }
     return { ok: false, stdout: '', stderr: 'unsupported' }
   }
 
@@ -89,13 +101,13 @@ test('discovery: install/running/MCP status per agent with injected probes and z
     env: {},
     platform: 'win32',
     execCommand,
-    fileExists: (path) => existsSync(path),
+    fileExists: (path) => path === cursorExe || path === doubaoExe || existsSync(path),
     readText: (path) => readFileSync(path, 'utf8'),
     forceRefresh: true,
   })
 
   assert.equal(out.ok, true)
-  assert.equal(out.agents.length, 9)
+  assert.equal(out.agents.length, 11)
   const byId = Object.fromEntries(out.agents.map((agent) => [agent.id, agent]))
 
   assert.equal(byId.cursor.installed, true)
@@ -108,7 +120,7 @@ test('discovery: install/running/MCP status per agent with injected probes and z
   assert.equal(byId.codex.running, false)
   assert.equal(byId.codex.mcpStatus, 'configured')
 
-  assert.equal(byId.doubao.running, true, 'process match is case-insensitive across .exe')
+  assert.equal(byId.doubao.running, true)
   assert.deepEqual(byId.doubao.pids, [777])
   assert.equal(byId.doubao.mcpStatus, 'app_managed', '豆包是应用内配置型：无本地 mcp.json，但支持 stdio MCP')
 
@@ -122,10 +134,72 @@ test('discovery: install/running/MCP status per agent with injected probes and z
   // 15s 缓存：同参数（无注入）第二次不再执行探测
   const cachedCalls = calls.length
   const again = discoverDesktopAgents()
-  assert.equal(again.agents.length, 9)
+  assert.equal(again.agents.length, 11)
   assert.equal(calls.length, cachedCalls, 'cache hit must not re-run probes')
   invalidateDiscoveryCache()
   rmSync(dir, { recursive: true, force: true })
+})
+
+test('discovery distinguishes the OpenCode desktop executable from a same-name CLI and recognizes registered WorkBuddy', () => {
+  const cli = 'C:\\Tools\\opencode.exe'
+  const openCode = 'C:\\Apps\\OpenCode\\OpenCode.exe'
+  const workBuddy = 'F:\\WorkBuddy\\WorkBuddyAI\\WorkBuddyAI.exe'
+  const scan = (candidates) => discoverDesktopAgents({
+    homeDir: 'C:\\FakeUser',
+    platform: 'win32',
+    env: {},
+    catalog: [getCatalogAgent('opencode'), getCatalogAgent('workbuddy')],
+    fileExists: (path) => [cli, openCode, workBuddy].includes(path),
+    execCommand(command, args) {
+      if (command === 'where' && args[0].toLowerCase() === 'opencode') return { ok: true, stdout: cli }
+      if (command === 'powershell.exe') return {
+        ok: true,
+        stdout: JSON.stringify({
+          candidates,
+          windows: [{ pid: 42, path: cli }, { pid: 43, path: openCode }, { pid: 44, path: workBuddy }],
+        }),
+      }
+      return { ok: true, stdout: '' }
+    },
+  }).agents
+  const [cliOnly] = scan([])
+  assert.equal(cliOnly.launchable, false)
+  assert.equal(cliOnly.running, false)
+  const [desktop, buddy] = scan([openCode, workBuddy])
+  assert.equal(desktop.launchPath, openCode)
+  assert.deepEqual(desktop.pids, [43])
+  assert.equal(buddy.launchPath, workBuddy)
+  assert.deepEqual(buddy.pids, [44])
+  invalidateDiscoveryCache()
+})
+
+test('discovery keeps the Codex CLI path separate from the Windows desktop app', () => {
+  const codex = getCatalogAgent('codex')
+  const cliPath = 'C:\\Tools\\codex.exe'
+  const discover = (installed, pids) => discoverDesktopAgents({
+    platform: 'win32',
+    catalog: [codex],
+    fileExists: () => false,
+    execCommand(command, args) {
+      if (command === 'tasklist') return { ok: true, stdout: '"codex.exe","100","Console","1","200 K"' }
+      if (command === 'where') return { ok: true, stdout: cliPath }
+      assert.equal(command, 'powershell.exe')
+      assert.ok(args.at(-1).includes(codex.windowsAppId))
+      return { ok: true, stdout: JSON.stringify({ installed, pids }) }
+    },
+  }).agents[0]
+
+  const cliOnly = discover(false, [])
+  assert.equal(cliOnly.executablePath, cliPath)
+  assert.equal(cliOnly.launchable, false)
+  assert.deepEqual(cliOnly.pids, [])
+  assert.equal(cliOnly.running, false)
+
+  const desktop = discover(true, [200])
+  assert.equal(desktop.launchable, true)
+  assert.equal(desktop.launchPath, null)
+  assert.equal(desktop.windowsAppInstalled, true)
+  assert.deepEqual(desktop.pids, [200])
 })
 
 test('discovery: expand home and env placeholders, doubao stays unsupported, invalid JSON is reported', () => {
@@ -337,6 +411,10 @@ test('MCP hub: auth, initialize/tools/list, pull contract, steer piggyback, HTTP
   const submitted = await executeMemberToolCall(app.runtime, { sessionId: 'desk-hub', teamSessionId: 'run-hub', memberId: 'claude-desktop', roleKind: 'worker', taskId: 'task-1', executionId: ex1.executionId }, 'submit_result', { summary: 'upstream delivered', checksPassed: true }, {})
   assert.equal(submitted.ok, true)
   assert.equal(app.runtime.settleExecution('run-hub', 'task-1', ex1.executionId, { status: 'completed' }).ok, true)
+  const acceptedUpstream = app.runtime.submitReview({
+    taskId: 'task-1', verdict: 'pass', reason: '上游产物已验收',
+  }, 'run-hub', { kind: 'user', id: 'local-owner' })
+  assert.equal(acceptedUpstream.ok, true, acceptedUpstream.detail)
 
   const worktreePath = join(dir, 'wt-task-2')
   const ex2 = app.runtime.startExecution('run-hub', 'task-2', {
@@ -426,7 +504,7 @@ test('MCP hub: auth, initialize/tools/list, pull contract, steer piggyback, HTTP
 
   const discovery = await api(base, token, 'GET', '/concerto/desktop/discovery?refresh=1')
   assert.equal(discovery.status, 200)
-  assert.equal(discovery.body.agents.length, 9)
+  assert.equal(discovery.body.agents.length, 11)
   const boot = await api(base, token, 'GET', '/concerto/desktop/bootstrap')
   assert.equal(boot.status, 200)
   assert.equal(boot.body.desktop.mcpHub.url, `${base}/concerto/mcp`)

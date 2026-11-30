@@ -170,6 +170,34 @@ export function createAgentLeaseManager({ catalog = [], now = nowIso } = {}) {
       return { ok: true, released: true, previous, handedOff, state: slot.state }
     },
 
+    /**
+     * 项目结束时回收其全部席位痕迹：释放仍由它持有的租约，并移除它在其它席位上的排队项。
+     * 仅按持有者释放不够：项目 B 可能排在项目 A 的队列里，删除 B 时 A 的队列也必须同步移除，
+     * 否则队首会指向已不存在的项目，FIFO 交接被幽灵项阻塞。
+     */
+    releaseProject(projectId) {
+      const project = typeof projectId === 'string' ? projectId.trim() : ''
+      if (!project) return { ok: false, code: 'invalid', detail: 'projectId required' }
+      const released = []
+      const dequeued = []
+      for (const slot of slots.values()) {
+        const queuedBefore = slot.queue.length
+        slot.queue = slot.queue.filter((item) => item.projectId !== project)
+        if (slot.queue.length !== queuedBefore) dequeued.push(slot.agentId)
+        if (slot.lease?.projectId === project) {
+          const previous = publicLease(slot.lease)
+          slot.lease = null
+          slot.state = IDLE
+          touch(slot)
+          const handedOff = grantNext(slot, 'project_released')
+          released.push({ agentId: slot.agentId, previous, handedOff })
+          continue
+        }
+        if (slot.queue.length !== queuedBefore) touch(slot)
+      }
+      return { ok: true, projectId: project, released, dequeued }
+    },
+
     /** 强制回收：无视当前占用直接拿回，并把队首交给下一个项目。 */
     forceReclaim(agentId, reason = 'force_reclaim') {
       const slot = ensureSlot(agentId)

@@ -20,16 +20,19 @@ import { createAgentLeaseManager } from '../packages/concerto-core/desktop/agent
 import { createWorkspaceStore, WORKSPACE_HUB_TAB } from '../packages/concerto-core/desktop/workspace_store.mjs'
 import { createDesktopServer } from '../packages/concerto-core/desktop/desktop_server.mjs'
 
-test('agent_catalog exposes 7 primary + 2 candidate desktop agents with honest doubao work_mcp capability', () => {
+test('agent_catalog exposes 9 primary + 2 candidate desktop agents with honest doubao work_mcp capability', () => {
   const catalog = buildAgentCatalog()
-  assert.equal(catalog.length, 9)
+  assert.equal(catalog.length, 11)
   assert.deepEqual(
     PRIMARY_AGENT_IDS,
-    ['antigravity', 'cursor', 'dsh', 'codex', 'doubao', 'claude-desktop', 'trae'],
+    ['antigravity', 'cursor', 'dsh', 'codex', 'doubao', 'claude-desktop', 'trae', 'workbuddy', 'opencode'],
   )
   assert.deepEqual(CANDIDATE_AGENT_IDS, ['huawei-madao', 'kiro'])
-  assert.equal(primaryAgents(catalog).length, 7)
+  assert.equal(primaryAgents(catalog).length, 9)
   assert.equal(candidateAgents(catalog).length, 2)
+  assert.ok(catalog.every((agent) => agent.nativeEmbedding))
+  assert.equal(getCatalogAgent('workbuddy', catalog).dispatchable, false)
+  assert.equal(getCatalogAgent('opencode', catalog).connectorId, 'opencode')
 
   // 豆包工作端（Agent Mode）：支持本地 stdio MCP，但连接器定义保存在账号侧 → 应用内配置型（app_managed）。
   const doubao = getCatalogAgent('doubao', catalog)
@@ -45,7 +48,7 @@ test('agent_catalog exposes 7 primary + 2 candidate desktop agents with honest d
   assert.equal(capabilityBadge(doubao).key, 'mcp')
   assert.match(capabilityBadge(doubao).label, /应用内配置/)
   assert.equal(categoryLabel('work_mcp'), '本地工作端 · 应用内 MCP')
-  assert.equal(doubao.installHints[0], '%LOCALAPPDATA%/Doubao/Application')
+  assert.ok(doubao.installHints.includes('%LOCALAPPDATA%/Doubao/Application/app'))
   assert.ok(doubao.installHints.includes('%LOCALAPPDATA%/Programs/Doubao'), '保留旧版安装目录兜底')
   assert.deepEqual(doubao.mcpConfigPaths, [], '应用内配置型不虚构本地配置文件')
   assert.equal(doubao.skillTargets.length, 1)
@@ -167,7 +170,7 @@ test('desktop_server enforces auth, manages cross-project single-instance leases
     assert.equal(bootRes.status, 200)
     const boot = await bootRes.json()
     assert.equal(boot.ok, true)
-    assert.equal(boot.agents.length, 9)
+    assert.equal(boot.agents.length, 11)
 
     // Create Project 1 seating antigravity + cursor
     const p1Res = await fetch(`${srv.url}/concerto/desktop/projects`, {

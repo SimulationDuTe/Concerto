@@ -90,6 +90,7 @@ export function toTeamId(name) {
 
 export const STATUS_LABEL = {
   pending: '待派发',
+  awaiting_claim: '待领取',
   running: '执行中',
   review: '待验收',
   completed: '已验收',
@@ -99,7 +100,7 @@ export const STATUS_LABEL = {
   cancelled: '已取消',
   waiting_input: '等待回答',
   waiting_approval: '等待审批',
-  cancelling: '取消中',
+  cancelling: '等待停止确认',
   unknown: '状态未知',
   finished: '本轮已结束',
   stopped: '已停止',
@@ -166,11 +167,14 @@ export const EVENT_LABEL = {
 
 export const STATE_META = {
   running: { cls: 'concerto-state-running', icon: '⟳', label: '执行中' },
+  awaiting_claim: { cls: 'concerto-state-idle', icon: '○', label: '待领取' },
   in_progress: { cls: 'concerto-state-running', icon: '⟳', label: '进行中' },
   waiting_input: { cls: 'concerto-state-attention', icon: '●', label: '等待回答' },
   waiting_approval: { cls: 'concerto-state-attention', icon: '●', label: '等待审批' },
   attention: { cls: 'concerto-state-attention', icon: '●', label: '等你处理' },
   review: { cls: 'concerto-state-review', icon: '◐', label: '待验收' },
+  cancelling: { cls: 'concerto-state-attention', icon: '●', label: '等待停止确认' },
+  interrupting: { cls: 'concerto-state-attention', icon: '●', label: '等待停止确认' },
   completed: { cls: 'concerto-state-done', icon: '✓', label: '已验收' },
   done: { cls: 'concerto-state-done', icon: '✓', label: '已验收' },
   blocked: { cls: 'concerto-state-blocked', icon: '!', label: '阻塞' },
@@ -182,6 +186,12 @@ export const STATE_META = {
 }
 
 export const label = (state) => STATUS_LABEL[state] || state
+
+// A managed MCP execution stays running so its lease and Worktree survive, but
+// until the member claims it the user-facing state is "awaiting claim".
+export const taskDisplayState = (task) => (
+  task?.claimState === 'awaiting_claim' ? 'awaiting_claim' : (task?.viewState || task?.state)
+)
 
 export const styles = {
   wrap: {
@@ -795,6 +805,8 @@ function defaultViewState() {
   return {
     activeTab: 'overview',
     selectedTaskId: '',
+    detailTab: 'overview',
+    mapTaskId: '',
     artifactFilters: { taskId: 'all', memberId: 'all', type: 'all' },
     scrollTop: 0,
     canvasViewports: {},
@@ -1107,6 +1119,7 @@ export function memberState(snapshot, member) {
   const execution = (snapshot.executions || []).filter((e) => e.memberId === member.id).at(-1)
   const task = execution && (snapshot.tasks || []).find((t) => t.executionId === execution.executionId)
   if (execution?.state === 'unknown') return 'unknown'
+  if (execution?.workerChannel === 'mcp' && task?.claimState === 'awaiting_claim') return 'awaiting_claim'
   if (execution?.kind === 'review') {
     if (execution.state === 'running' || execution.state === 'waiting_input' || execution.state === 'waiting_approval') {
       return execution.state

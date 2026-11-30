@@ -184,6 +184,8 @@ export function checkStaleSubmissions({
     for (const task of snapshot.tasks ?? []) {
       if (!['running', 'review'].includes(task.state)) continue
       if (!task.memberId) continue
+      // An MCP execution that no member has claimed cannot owe a submission yet.
+      if (task.claimState === 'awaiting_claim') continue
       const lastSeenAt = typeof mcpHub?.lastSeenOf === 'function' ? mcpHub.lastSeenOf(task.memberId) : null
       const silentMs = lastSeenAt ? Math.max(0, at - Date.parse(lastSeenAt)) : null
       const mcpSilent = !lastSeenAt || (Number.isFinite(silentMs) && silentMs > staleAfterMs)

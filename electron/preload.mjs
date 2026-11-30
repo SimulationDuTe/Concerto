@@ -14,5 +14,6 @@ contextBridge.exposeInMainWorld('concertoDesktop', {
   dockAgent: (payload) => ipcRenderer.invoke('concerto:dock-agent', payload),
   hideDocked: () => ipcRenderer.invoke('concerto:hide-docked'),
   launchAgent: (payload) => ipcRenderer.invoke('concerto:launch-agent', payload),
+  setTitleBarTheme: (payload) => ipcRenderer.invoke('concerto:set-titlebar-theme', payload),
   desktopInfo: () => ipcRenderer.invoke('concerto:desktop-info'),
 })

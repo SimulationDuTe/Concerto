@@ -185,7 +185,7 @@ export function registerConcertoRoutes(webServer, base, deps) {
     let body
     try { body = await readJsonBody(req) } catch (err) { return replyError(res, 400, 'invalid', String(err && err.message ? err.message : err)) }
 
-    if (typeof body?.command === 'string' && body.command.trim() && typeof deps.connectors.probeDraft === 'function') {
+    if (((typeof body?.command === 'string' && body.command.trim()) || body?.mode === 'api') && typeof deps.connectors.probeDraft === 'function') {
       const out = await deps.connectors.probeDraft(body)
       return sendJson(res, out.ok ? 200 : (out.code === 'invalid' ? 400 : 503), out)
     }

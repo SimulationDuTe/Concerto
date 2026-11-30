@@ -14,12 +14,19 @@ import {
   previewAgentMcp,
   removeAgentMcp,
   rollbackAgentMcp,
+  launchDesktopAgent,
 } from '../desktop.js'
 import AgentGlyph from './AgentGlyph.jsx'
-import { capabilityBadge, categoryLabel } from '../../concerto-core/desktop/agent_catalog.mjs'
+import UnifiedSessionPane from './UnifiedSessionPane.jsx'
+import ProjectPanel from './ProjectPanel.jsx'
+import { capabilityBadge, categoryLabel, DESKTOP_WINDOW_WAIT_MS } from '../../concerto-core/desktop/agent_catalog.mjs'
+import { shouldAttemptDock, agentRunState, needsConfigHint } from '../desktop_canvas.js'
 
 const ACTIVE_STATES = new Set(['queued', 'running', 'waiting_input', 'waiting_approval', 'review', 'interrupting'])
 const LITE_ACTIONABLE_STATES = new Set(['pending', 'blocked', ...ACTIVE_STATES])
+const DOCK_POLL_MS = 600
+
+const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 
 function activeTaskOf(snapshot, memberId) {
   const tasks = Array.isArray(snapshot?.tasks) ? snapshot.tasks : []
@@ -92,6 +99,16 @@ function shotTime(value) {
   return date.toLocaleTimeString('zh-CN', { hour12: false })
 }
 
+/** 把主进程/IPC 的技术错误收敛成一句人话，避免把调试堆栈摊在用户面前。 */
+function dockErrorText(error) {
+  const raw = error instanceof Error ? error.message : String(error ?? '')
+  if (/bridge exited|win32 bridge/i.test(raw)) return '窗口贴合桥未就绪，请重启 Concerto 后再试'
+  if (/unsupported/i.test(raw)) return '当前环境不支持窗口贴合（需要 Electron 桌面）'
+  if (/window_not_found/i.test(raw)) return '未找到可贴合窗口，请先打开该桌面端'
+  if (/gui_not_found/i.test(raw)) return '只找到目录或命令行包装脚本，未解析到 GUI .exe'
+  return raw.length > 120 ? `${raw.slice(0, 120)}…` : raw
+}
+
 /**
  * Hub 态「本机实况」：只读扫描结果 + MCP 接线闭环。
  * 全部动作走 /desktop/mcp/*，写盘由服务端做备份与原子写；这里只负责展示与二次确认预览。
@@ -121,7 +138,7 @@ function AgentLocalPanel({ agent, hub, onNotice, onChanged }) {
   const pids = Array.isArray(agent?.pids) ? agent.pids : []
   const installedText = agent?.installed === null || agent?.installed === undefined
     ? '未扫描'
-    : (agent.installed ? (agent.executablePath || '已安装') : '未检测到')
+    : (agent.nativeEmbedding && !agent.launchable ? '未检测到桌面 App' : (agent.launchPath || agent.executablePath || (agent.installed ? '已安装' : '未检测到')))
   const runningText = pids.length > 0 ? `运行中 · PID ${pids.join(', ')}` : (agent?.running ? '运行中（PID 未知）' : '未运行')
   const mcpText = lite ? '无本地 MCP 通道' : (MCP_STATUS_LABEL[agent?.mcpStatus] ?? '未检测')
 
@@ -356,9 +373,9 @@ function AgentLocalPanel({ agent, hub, onNotice, onChanged }) {
 /**
  * Agent 独立视图（Hub 与项目共用）。
  *
- * 项目态：顶部身份与状态、中部承载区（Phase 3 窗口贴合的目标矩形）、
- * 底部实时协作条（当前任务 / 产物 chips / 最新事件 / 插话输入）。
- * Hub 态：身份、能力边界、被哪些项目占用、后续接入通道说明。
+ * 布局：顶部 44px 极简工具条 + 100% 填满剩余高度的真实窗口承载区（`flex:1; min-height:0`）；
+ * 项目态底部仅保留一条默认可折叠的实时协作/轻回流条，不压缩承载区。
+ * 「本机实况 / MCP 接入与预览 / 豆包一键复制 / Skill 挂载 / 占用项目」全部收进右上角滑出抽屉。
  */
 export default function AgentWorkspaceView({
   mode,
@@ -368,35 +385,80 @@ export default function AgentWorkspaceView({
   project,
   sessionId,
   snapshot,
+  members = [],
   lease,
   projects = [],
   hub = null,
+  projectPanel = null,
+  onCloseProjectPanel,
   onEditRoster,
   onOpenProject,
+  onOpenProjectTask,
+  onOpenProjectMap,
+  onOpenProjectPlan,
+  onOpenArtifact,
+  onOpenProjectSession,
+  onCreateProject,
   onNotice,
   onDiscoveryChanged,
+  canvasActive = false,
+  surfaceMode = 'native',
+  onChangeSurfaceMode,
+  modalOpen = false,
+  configOpen = false,
+  onToggleConfig,
+  onConfigureProtocol,
+  onDeleteCustomAgent,
 }) {
   const dockRef = React.useRef(null)
-  const [rect, setRect] = React.useState(null)
+  const rectRef = React.useRef(null)
+  const canvasActiveRef = React.useRef(false)
+  const launchBusyRef = React.useRef(false)
+  const manualDetachedRef = React.useRef(false)
+  const [rectReady, setRectReady] = React.useState(false)
+  const [dockStatus, setDockStatus] = React.useState('idle')
+  const [dockMessage, setDockMessage] = React.useState('')
+  const [dockBusy, setDockBusy] = React.useState('')
+  const [launchBusy, setLaunchBusy] = React.useState(false)
+  const [launchNote, setLaunchNote] = React.useState('')
+  const [collabOpen, setCollabOpen] = React.useState(false)
   const [steerText, setSteerText] = React.useState('')
   const [steerBusy, setSteerBusy] = React.useState(false)
   const [steerResult, setSteerResult] = React.useState('')
-  const [dockBusy, setDockBusy] = React.useState('')
-  const [dockMessage, setDockMessage] = React.useState('')
   const [wakeBusy, setWakeBusy] = React.useState(false)
   const [liteText, setLiteText] = React.useState('')
   const [litePrompt, setLitePrompt] = React.useState('')
   const [liteBusy, setLiteBusy] = React.useState('')
   const [liteMessage, setLiteMessage] = React.useState('')
   const [liteConfirmRaw, setLiteConfirmRaw] = React.useState(false)
+  const workspaceRef = React.useRef(null)
+  const [splitWide, setSplitWide] = React.useState(false)
 
+  // 宽窗并排、窄窗抽屉：按工作区实际可用宽度判断，不依赖整屏宽度。
+  React.useEffect(() => {
+    const node = workspaceRef.current
+    if (!node || typeof ResizeObserver === 'undefined') return undefined
+    const measure = () => setSplitWide(node.getBoundingClientRect().width >= 1000)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [surfaceMode])
+
+  React.useLayoutEffect(() => {
+    canvasActiveRef.current = canvasActive
+    return () => { canvasActiveRef.current = false }
+  }, [canvasActive])
+
+  // 承载区矩形上报：渲染页 CSS 像素 → 主进程换算物理像素，实时跟随窗口缩放。
   React.useEffect(() => {
     const node = dockRef.current
     if (!node || typeof ResizeObserver === 'undefined') return undefined
     const report = () => {
       const box = node.getBoundingClientRect()
       const next = { x: Math.round(box.x), y: Math.round(box.y), width: Math.round(box.width), height: Math.round(box.height) }
-      setRect(next)
+      rectRef.current = next
+      setRectReady(true)
       try {
         globalThis.concertoDesktop?.reportDockRect?.({ agentId: agent?.id, rect: next })
       } catch { /* 原生桥可选 */ }
@@ -406,6 +468,48 @@ export default function AgentWorkspaceView({
     observer.observe(node)
     return () => observer.disconnect()
   }, [agent?.id])
+
+  React.useEffect(() => {
+    manualDetachedRef.current = false
+  }, [agent?.id])
+
+  const nativeBridge = hasNativeBridge()
+  const pidsKey = Array.isArray(agent?.pids) ? agent.pids.join(',') : ''
+  const canAttempt = shouldAttemptDock({ canvasActive, hasBridge: nativeBridge, agent })
+
+  // 自动贴合：具体 Agent 工作区就绪后，把该 Agent 的真实窗口填满右侧画布。
+  React.useEffect(() => {
+    if (launchBusyRef.current || manualDetachedRef.current) return undefined
+    if (!canvasActive) return undefined
+    if (!nativeBridge) { setDockStatus('unsupported'); return undefined }
+    if (!canAttempt) { setDockStatus('idle'); return undefined }
+    const current = rectRef.current
+    if (!current || current.width <= 0 || current.height <= 0) return undefined
+    let cancelled = false
+    setDockStatus('docking')
+    dockDesktopAgent({
+      agentId: agent.id,
+      action: 'dock',
+      rect: current,
+      pids: Array.isArray(agent.pids) ? agent.pids : [],
+      processNames: Array.isArray(agent.processNames) ? agent.processNames : [],
+      scaleFactor: globalThis.devicePixelRatio || 1,
+    }).then((out) => {
+      if (cancelled) return
+      if (out?.ok) {
+        setDockStatus('docked')
+        setDockMessage('')
+      } else {
+        setDockStatus(out?.code === 'unsupported' ? 'unsupported' : 'not_found')
+        setDockMessage(dockErrorText(out?.detail || out?.code || ''))
+      }
+    }).catch((error) => {
+      if (cancelled) return
+      setDockStatus('error')
+      setDockMessage(dockErrorText(error))
+    })
+    return () => { cancelled = true }
+  }, [canvasActive, nativeBridge, canAttempt, agent?.id, agent?.running, pidsKey, rectReady])
 
   const isLiteAgent = Boolean(agent && agent.capabilities && agent.capabilities.mcp !== true && agent.capabilities.protocol !== true)
   const roleKind = member?.roleKind
@@ -420,6 +524,15 @@ export default function AgentWorkspaceView({
     if (!member) return false
     return event.memberId === member.id || event.data?.memberId === member.id
   }).slice(-8).reverse()
+
+  const launchTarget = agent?.launchPath || agent?.executablePath || ''
+  const nativePane = agent?.nativeEmbedding === true
+  const canLaunch = agent?.windowsAppId
+    ? agent.windowsAppInstalled === true
+    : nativePane ? agent.launchable === true : Boolean(launchTarget) && agent?.launchable !== false
+  const desktopAppMissing = nativePane && !canLaunch
+  const run = agentRunState(agent)
+  const hint = needsConfigHint(agent)
 
   const sendSteer = async () => {
     if (!task || !steerText.trim() || steerBusy) return
@@ -450,36 +563,103 @@ export default function AgentWorkspaceView({
     }
   }
 
+  const dockPayload = () => ({
+    agentId: agent?.id,
+    action: 'dock',
+    rect: rectRef.current ?? { x: 0, y: 0, width: 0, height: 0 },
+    pids: Array.isArray(agent?.pids) ? agent.pids : [],
+    processNames: Array.isArray(agent?.processNames) ? agent.processNames : [],
+    scaleFactor: globalThis.devicePixelRatio || 1,
+  })
+
   const runDock = async (action) => {
     if (!agent?.id || dockBusy) return
-    if (!hasNativeBridge()) {
+    if (!nativeBridge) {
       setDockMessage('窗口贴合需要 Electron 桌面运行；浏览器调试不会操作任何系统窗口')
       return
     }
     setDockBusy(action)
     setDockMessage('')
     try {
-      const out = action === 'undock'
-        ? await undockDesktopAgent(agent.id)
-        : await dockDesktopAgent({
-            agentId: agent.id,
-            action: 'dock',
-            rect: rect ?? { x: 0, y: 0, width: 0, height: 0 },
-            pids: Array.isArray(agent.pids) ? agent.pids : [],
-            processNames: Array.isArray(agent.processNames) ? agent.processNames : [],
-            scaleFactor: globalThis.devicePixelRatio || 1,
-          })
+      if (action === 'undock') {
+        manualDetachedRef.current = true
+        const out = await undockDesktopAgent(agent.id)
+        if (!out?.ok) throw new Error(out?.detail || out?.code || '脱离失败')
+        setDockStatus('detached')
+        setDockMessage('已脱离贴合并还原原窗口位置')
+        onNotice?.('已脱离贴合')
+        return
+      }
+      manualDetachedRef.current = false
+      const out = await dockDesktopAgent(dockPayload())
       if (!out?.ok) throw new Error(out?.detail || out?.code || '窗口贴合失败')
-      const message = action === 'undock'
-        ? '已脱离贴合并还原原窗口位置'
-        : `已贴合 ${out.window?.processName ?? agent.id} · ${out.rect?.width ?? 0}×${out.rect?.height ?? 0}`
+      setDockStatus('docked')
+      const message = `已贴合 ${out.window?.processName ?? agent.id}`
       setDockMessage(message)
       onNotice?.(message)
     } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      setDockMessage(message)
+      setDockStatus('error')
+      setDockMessage(dockErrorText(error))
     } finally {
       setDockBusy('')
+    }
+  }
+
+  const launchAndDock = async () => {
+    if (!agent?.id || launchBusy) return
+    if (!nativeBridge) {
+      setLaunchNote('窗口贴合需要 Electron 桌面运行；浏览器调试无法拉起或贴合系统窗口')
+      return
+    }
+    if (!canLaunch) {
+      setLaunchNote('未找到可启动的桌面端可执行文件')
+      return
+    }
+    launchBusyRef.current = true
+    manualDetachedRef.current = false
+    setLaunchBusy(true)
+    setDockStatus('launching')
+    setLaunchNote(`正在启动 ${agent.name ?? agent.id}…`)
+    try {
+      const out = await launchDesktopAgent({
+        agentId: agent.id,
+        ...(nativePane ? {} : { executablePath: launchTarget, processNames: agent.processNames }),
+      })
+      if (!out?.ok) {
+        setDockStatus('error')
+        setLaunchNote(dockErrorText(out?.detail || out?.code || '启动失败'))
+        return
+      }
+      if (!canvasActiveRef.current) return
+      setLaunchNote(`已启动 ${agent.name ?? agent.id}，等待窗口出现…`)
+      const deadline = Date.now() + DESKTOP_WINDOW_WAIT_MS
+      while (canvasActiveRef.current) {
+        const docked = await dockDesktopAgent(dockPayload())
+        if (!canvasActiveRef.current) return
+        if (docked?.ok) {
+          setDockStatus('docked')
+          setLaunchNote('')
+          onNotice?.(`已打开 ${agent.name ?? agent.id}`)
+          return
+        }
+        if (nativePane && docked?.code === 'embed_failed') {
+          setDockStatus('error')
+          setLaunchNote(docked.detail || '桌面窗口无法在工作台中打开')
+          return
+        }
+        if (Date.now() >= deadline) {
+          setDockStatus('not_found')
+          setLaunchNote('桌面应用还没显示窗口。窗口出现后可点「重试打开」。')
+          return
+        }
+        await delay(DOCK_POLL_MS)
+      }
+    } catch (error) {
+      setDockStatus('error')
+      setLaunchNote(dockErrorText(error))
+    } finally {
+      launchBusyRef.current = false
+      setLaunchBusy(false)
     }
   }
 
@@ -572,189 +752,325 @@ export default function AgentWorkspaceView({
     return roster.commander === agent?.id || (roster.workers ?? []).includes(agent?.id) || (roster.reviewers ?? []).includes(agent?.id)
   })
 
+  const dockEmptyTitle = desktopAppMissing
+    ? '未检测到桌面 App'
+    : dockStatus === 'docking'
+    ? '正在打开窗口…'
+    : dockStatus === 'launching'
+      ? '正在启动桌面端…'
+      : '等待桌面窗口'
+
   return (
     <section className="cc-agentview" data-concerto-agent-view={`${mode}:${agent?.id ?? ''}`} aria-label={`${agent?.name ?? agent?.id} 工作区`}>
-      <div className="cc-agentview-main">
-        <div className="cc-agentview-head">
-          <AgentGlyph agentId={agent?.id} connector={agent?.connectorId} roleKind={roleKind} size={44} state={state} />
-          <div>
-            <h2 className="cc-agentview-name">{agent?.name ?? agent?.id}</h2>
-            <div className="cc-badge-row">
-              <span className="cc-badge">{state || 'idle'}</span>
-              <span className="cc-badge" data-kind={capabilityBadge(agent).key}>
-                {capabilityBadge(agent).label}
-              </span>
-              {mode === 'project' && roleKind ? <span className="cc-badge">{roleKind === 'commander' ? '指挥者' : (roleKind === 'reviewer' ? '审查者' : '工作者')}</span> : null}
-              {lease ? <span className="cc-badge">占用：{lease.projectId}</span> : null}
-              {agent?.staleWarning ? (
-                <span
-                  className="cc-badge cc-stale"
-                  title={`${agent.staleWarning.taskTitle || agent.staleWarning.taskId} 处于 ${agent.staleWarning.state}`}
-                >
-                  待交卷{agent.staleWarning.reason === 'uncommitted_worktree' ? ' · 有未提交变更' : ''}
-                </span>
-              ) : null}
-            </div>
-          </div>
+      <div className="cc-agentview-toolbar" data-concerto-agent-toolbar="true">
+        <div className="cc-agentview-identity">
+          <AgentGlyph agentId={agent?.id} connector={agent?.connectorId} roleKind={roleKind} size={28} state={state} />
+          <strong className="cc-agentview-name">{agent?.name ?? agent?.id}</strong>
+          <span className="cc-run-state" data-state={run.key} data-concerto-run-state="true">
+            <span className="cc-run-dot" aria-hidden="true" />
+            {run.label}
+          </span>
+          {mode === 'project' && roleKind ? (
+            <span className="cc-badge">{roleKind === 'commander' ? '指挥者' : (roleKind === 'reviewer' ? '审查者' : '工作者')}</span>
+          ) : null}
+          {lease ? <span className="cc-badge">占用：{lease.projectId}</span> : null}
+          {agent?.staleWarning ? (
+            <span
+              className="cc-badge cc-stale"
+              title={`${agent.staleWarning.taskTitle || agent.staleWarning.taskId} 处于 ${agent.staleWarning.state}`}
+            >
+              待交卷{agent.staleWarning.reason === 'uncommitted_worktree' ? ' · 有未提交变更' : ''}
+            </span>
+          ) : null}
+        </div>
+        <div className="cc-agentview-actions">
+          {surfaceMode === 'session' && !agent?.customConnector && typeof onConfigureProtocol === 'function' ? (
+            <button
+              type="button"
+              className="cc-ghost-btn"
+              data-concerto-action="toolbar-configure-protocol"
+              title="配置或切换此 Agent 的本地 ACP / CLI / OpenAI 兼容 API 协议入口"
+              onClick={() => onConfigureProtocol(agent)}
+            >
+              {agent?.protocolBinding ? '已绑协议' : '配置协议'}
+            </button>
+          ) : null}
+          {agent?.unifiedSession && agent?.nativeEmbedding !== false ? (
+            surfaceMode === 'session' ? (
+              <button
+                type="button"
+                className="cc-ghost-btn"
+                data-concerto-action="switch-native-app"
+                title="可选切换到原厂桌面应用窗口（默认始终停留在统一协议会话）"
+                onClick={() => onChangeSurfaceMode?.('native')}
+              >
+                原厂应用
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="cc-primary-btn"
+                data-concerto-action="switch-unified-session"
+                title="返回 Concerto 统一协议会话"
+                onClick={() => onChangeSurfaceMode?.('session')}
+              >
+                返回统一会话
+              </button>
+            )
+          ) : null}
+          {agent?.customConnector && mode === 'hub' && typeof onDeleteCustomAgent === 'function' ? (
+            <button
+              type="button"
+              className="cc-ghost-btn"
+              data-concerto-action="delete-custom-agent"
+              title="删除此自定义 ACP / CLI 接入"
+              onClick={() => onDeleteCustomAgent(agent)}
+            >
+              移除接入
+            </button>
+          ) : null}
+          {surfaceMode !== 'session' ? (
+            <>
+              <button type="button" className="cc-ghost-btn" data-concerto-action="dock" disabled={Boolean(dockBusy) || !nativeBridge} title={nativeBridge ? '把真实窗口重新贴合到承载区（保持原生焦点与输入法）' : '仅 Electron 桌面可用'} onClick={() => runDock('dock')}>
+                {dockBusy === 'dock' ? '贴合中…' : '重新贴合'}
+              </button>
+              <button type="button" className="cc-ghost-btn" data-concerto-action="undock" disabled={Boolean(dockBusy) || !nativeBridge} onClick={() => runDock('undock')}>
+                脱离
+              </button>
+            </>
+          ) : null}
+          {surfaceMode !== 'session' && mode === 'hub' ? (
+            <button type="button" className="cc-primary-btn" data-concerto-action="launch-and-dock" disabled={launchBusy || !canLaunch} title={canLaunch ? '打开桌面 App' : '未找到可启动的桌面 App'} onClick={launchAndDock}>
+              {launchBusy ? '启动中…' : '启动'}
+            </button>
+          ) : null}
           {mode === 'project' && onEditRoster ? (
             <button type="button" className="cc-ghost-btn" onClick={onEditRoster}>调整编队</button>
           ) : null}
+          {surfaceMode !== 'session' && mode === 'project' ? (
+            <button type="button" className="cc-ghost-btn" data-concerto-action="wake" disabled={wakeBusy} onClick={wakeAgent}>
+              {wakeBusy ? '唤醒中…' : '轻唤醒'}
+            </button>
+          ) : null}
         </div>
+        <button
+          type="button"
+          className="cc-drawer-toggle"
+          data-concerto-action="toggle-config"
+          aria-expanded={configOpen}
+          onClick={onToggleConfig}
+        >
+          配置与连接
+          {hint ? <span className="cc-drawer-dot" aria-hidden="true" data-concerto-config-hint="true" /> : null}
+        </button>
+      </div>
 
-        <div className="cc-dock" ref={dockRef} data-concerto-dock="agent" data-empty={mode === 'project' ? 'false' : 'true'}>
-          <div className="cc-dock-label">
-            <span>承载区 · Phase 3 窗口贴合目标</span>
-            {mode === 'project' ? (
-              <span className="cc-dock-actions">
-                <button type="button" className="cc-ghost-btn" data-concerto-action="dock" disabled={Boolean(dockBusy)} onClick={() => runDock('dock')}>
-                  {dockBusy === 'dock' ? '贴合中…' : '贴合窗口'}
-                </button>
-                <button type="button" className="cc-ghost-btn" data-concerto-action="undock" disabled={Boolean(dockBusy)} onClick={() => runDock('undock')}>
-                  脱离
-                </button>
-                <button type="button" className="cc-ghost-btn" data-concerto-action="wake" disabled={wakeBusy} onClick={wakeAgent}>
-                  {wakeBusy ? '唤醒中…' : '轻唤醒'}
-                </button>
-              </span>
+      <div className="cc-agentview-canvas">
+        {surfaceMode === 'session' ? (
+          <div
+            ref={workspaceRef}
+            className="cc-session-workspace"
+            data-concerto-session-workspace={mode}
+            data-panel-open={projectPanel?.open ? 'true' : 'false'}
+            data-panel-mode={projectPanel?.open ? (splitWide ? 'split' : 'drawer') : 'closed'}
+          >
+            <div className="cc-session-main">
+              <UnifiedSessionPane
+                mode={mode}
+                agent={agent}
+                project={project}
+                roleKind={roleKind}
+                configOpen={configOpen}
+                modalOpen={modalOpen}
+                onConfigureProtocol={onConfigureProtocol}
+                onOpenNativeApp={agent?.nativeEmbedding !== false ? () => onChangeSurfaceMode?.('native') : null}
+                onOpenProjectTask={onOpenProjectTask}
+                onOpenProjectMap={onOpenProjectMap}
+                onOpenProjectPlan={onOpenProjectPlan}
+                onOpenArtifact={onOpenArtifact}
+                onOpenProjectSession={onOpenProjectSession}
+                onCreateProject={onCreateProject}
+                snapshot={snapshot}
+                members={members}
+                projectPanelOpen={Boolean(projectPanel?.open)}
+                onNotice={onNotice}
+              />
+            </div>
+            {mode === 'project' && projectPanel?.open ? (
+              <ProjectPanel
+                project={project}
+                sessionId={sessionId}
+                sessionInfo={projectPanel.sessionInfo || null}
+                requestKey={projectPanel.requestKey || 0}
+                wide={splitWide}
+                onClose={onCloseProjectPanel}
+              />
             ) : null}
           </div>
-          <div className="cc-dock-body">
-            {mode === 'project' ? (
-              <>
-                <div className="cc-kv">
-                  <dt>项目</dt><dd>{project?.name}</dd>
-                  <dt>目录</dt><dd>{project?.cwd || '（未绑定，使用服务端默认工作目录）'}</dd>
-                  <dt>任务</dt><dd>{task ? `${task.title ?? task.taskId ?? '进行中'} · ${task.viewState || task.state}` : '暂无进行中的任务'}</dd>
+        ) : (
+        <div className="cc-dock" ref={dockRef} data-concerto-dock="agent" data-docked={dockStatus === 'docked' ? 'true' : 'false'}>
+          {dockStatus === 'docked' ? null : (
+            <div className="cc-dock-empty" data-concerto-dock-empty="true">
+              <p className="cc-dock-empty-title">{dockEmptyTitle}</p>
+              <p className="cc-empty-note">
+                {desktopAppMissing
+                  ? '安装该 Agent 的 Windows 桌面版后，从「配置与连接」重新扫描。'
+                  : dockStatus === 'unsupported'
+                  ? '当前是浏览器调试壳：真实窗口贴合仅在打包后的 Electron 桌面可用。'
+                  : (dockStatus === 'docking' || dockStatus === 'launching'
+                    ? '承载区布局就绪后会自动把真实窗口填满这块画布。'
+                    : '选中这个 Agent 后，若它正在运行，Concerto 会自动把它的真实窗口填满右侧画布。')}
+              </p>
+              <div className="cc-chips">
+                {canLaunch ? (
+                  <button type="button" className="cc-primary-btn" data-concerto-action="launch-and-dock" disabled={launchBusy} onClick={launchAndDock}>
+                    {launchBusy ? '正在打开…' : `打开 ${agent?.name ?? agent?.id ?? ''}`}
+                  </button>
+                ) : null}
+                {nativeBridge && !desktopAppMissing ? (
+                  <button type="button" className="cc-ghost-btn" data-concerto-action="dock" disabled={Boolean(dockBusy)} onClick={() => runDock('dock')}>
+                    {dockBusy === 'dock' ? '正在打开…' : (nativePane ? '重试打开' : '重新贴合')}
+                  </button>
+                ) : null}
+              </div>
+              {launchNote ? <span className="cc-inline-hint" role="status" data-concerto-launch-note="true">{launchNote}</span> : null}
+              {dockMessage ? <span className="cc-inline-hint" role="status" data-concerto-dock-message="true">{dockMessage}</span> : null}
+            </div>
+          )}
+        </div>
+        )}
+      </div>
+
+      {mode === 'project' ? (
+        <div className="cc-collab" data-concerto-collab-bar="true" data-collapsed={collabOpen ? 'false' : 'true'}>
+          <div className="cc-collab-head">
+            <span className="cc-collab-title">实时协作</span>
+            <span className="cc-collab-task">{task ? `${task.title ?? task.taskId ?? ''} · ${task.viewState || task.state}` : '等待指挥者分派'}</span>
+            {isLiteAgent ? <span className="cc-badge" data-kind="lite">轻回流</span> : null}
+            <button type="button" className="cc-ghost-btn cc-collab-toggle" onClick={() => setCollabOpen((prev) => !prev)}>
+              {collabOpen ? '收起' : '展开'}
+            </button>
+          </div>
+          {collabOpen ? (
+            <>
+              {artifacts.length > 0 ? (
+                <div className="cc-chips">
+                  {artifacts.map((item) => (
+                    <span key={item.taskId ?? item.id ?? item.title} className="cc-chip" title={item.title}>
+                      {item.title ?? item.taskId ?? '产物'}
+                    </span>
+                  ))}
                 </div>
-                <p className="cc-empty-note">
-                  {isLiteAgent
-                    ? '这位成员没有 MCP 通道：用上方「轻唤醒」配合底部轻量回流条完成一轮协作。'
-                    : '外部窗口可通过「贴合窗口」对齐到这块矩形；切走时自动隐藏，关闭时还原原位置。'}
-                </p>
-              </>
-            ) : (
-              <>
+              ) : <span className="cc-empty-note">还没有产物；成员提交结果后会在这里出现。</span>}
+              {events.length > 0 ? (
+                <div className="cc-stream" aria-label="最新事件">
+                  {events.map((event, index) => <span key={event.eventId ?? index}>{eventLine(event)}</span>)}
+                </div>
+              ) : null}
+              {isLiteAgent ? (
+                <div className="cc-lite" data-concerto-lite-bar="true">
+                  <div className="cc-chips">
+                    <button type="button" className="cc-ghost-btn" data-concerto-action="lite-prompt" disabled={Boolean(liteBusy)} onClick={copyLitePrompt}>
+                      {liteBusy === 'prompt' ? '生成中…' : '复制任务提示词'}
+                    </button>
+                    <button type="button" className="cc-ghost-btn" data-concerto-action="lite-clipboard" disabled={Boolean(liteBusy)} onClick={readLiteClipboard}>
+                      读取剪贴板
+                    </button>
+                  </div>
+                  {litePrompt ? (
+                    <textarea
+                      className="cc-input cc-lite-prompt"
+                      readOnly
+                      value={litePrompt}
+                      aria-label="轻量任务提示词"
+                    />
+                  ) : null}
+                  <textarea
+                    className="cc-input cc-lite-reply"
+                    value={liteText}
+                    data-concerto-lite-reply="true"
+                    placeholder="粘贴对方的完整回复（末尾含 ```concerto-result 结构块）"
+                    onChange={(event) => setLiteText(event.target.value)}
+                  />
+                  <label className="cc-lite-confirm">
+                    <input
+                      type="checkbox"
+                      checked={liteConfirmRaw}
+                      onChange={(event) => setLiteConfirmRaw(event.target.checked)}
+                    />
+                    未含结构块时按纯摘要交卷（checksPassed=false）
+                  </label>
+                  <div className="cc-chips">
+                    <button
+                      type="button"
+                      className="cc-primary-btn"
+                      data-concerto-action="lite-submit"
+                      disabled={Boolean(liteBusy) || !liteText.trim()}
+                      onClick={submitLiteResult}
+                    >
+                      {liteBusy === 'submit' ? '交卷中…' : '解析并结构化交卷'}
+                    </button>
+                  </div>
+                  {liteMessage ? <span className="cc-inline-hint" role="status">{liteMessage}</span> : null}
+                </div>
+              ) : (
+                <>
+                  <div className="cc-steer">
+                    <input
+                      className="cc-input"
+                      value={steerText}
+                      placeholder={task ? '插话给这位成员（下一轮生效）' : '当前没有进行中的任务，暂不可插话'}
+                      disabled={!task || steerBusy}
+                      data-concerto-steer-input="true"
+                      onChange={(event) => setSteerText(event.target.value)}
+                      onKeyDown={(event) => { if (event.key === 'Enter') sendSteer() }}
+                    />
+                    <button type="button" className="cc-primary-btn" disabled={!task || steerBusy || !steerText.trim()} onClick={sendSteer}>
+                      发送
+                    </button>
+                  </div>
+                  {steerResult ? <span className="cc-inline-hint" role="status">{steerResult}</span> : null}
+                </>
+              )}
+            </>
+          ) : null}
+        </div>
+      ) : null}
+
+      {configOpen ? (
+        <aside className="cc-config-drawer" data-concerto-config-drawer="true" aria-label="配置与连接">
+          <div className="cc-config-drawer-head">
+            <strong>配置与连接</strong>
+            <button type="button" className="cc-ghost-btn" onClick={onToggleConfig}>关闭</button>
+          </div>
+          <div className="cc-config-drawer-body">
+            <AgentLocalPanel key={agent?.id ?? 'none'} agent={agent} hub={hub} onNotice={onNotice} onChanged={onDiscoveryChanged} />
+            <div className="cc-config-section">
+              <div className="cc-collab-head">
+                <span className="cc-collab-title">正在占用它的项目</span>
+              </div>
+              {occupiedProjects.length === 0 ? <span className="cc-empty-note">暂时没有项目占用，可直接拖入新项目。</span> : (
+                <div className="cc-chips">
+                  {occupiedProjects.map((item) => (
+                    <button key={item.projectId} type="button" className="cc-chip" onClick={() => onOpenProject?.(item.projectId)}>
+                      {item.name}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+            {mode === 'hub' && agent?.capabilities ? (
+              <div className="cc-config-section">
                 <div className="cc-kv">
                   <dt>类别</dt><dd>{categoryLabel(agent?.category)}</dd>
                   <dt>接口</dt><dd>{agent?.capabilities?.mcp ? 'MCP' : (agent?.capabilities?.protocol ? '协议' : (agent?.capabilities?.codeWorkspace ? '本地工作区 + 轻回流' : '仅对话'))}</dd>
                   <dt>连接器</dt><dd>{agent?.connectorId ? (agent.connectorReady ? `${agent.connectorId} 已接入` : `${agent.connectorId} 未就绪`) : (agent?.capabilities?.mcp ? '本地 MCP Hub' : '轻回流（提示词带入 + 结构化交卷）')}</dd>
                   <dt>触发顺序</dt><dd>{(agent?.triggerOrder ?? []).join(' → ') || '—'}</dd>
                 </div>
-              </>
-            )}
-            {rect ? <span className="cc-dock-rect">{rect.width}×{rect.height} @ ({rect.x},{rect.y})</span> : null}
-            {dockMessage ? <span className="cc-inline-hint" role="status" data-concerto-dock-message="true">{dockMessage}</span> : null}
+              </div>
+            ) : null}
           </div>
-        </div>
-
-        {mode === 'hub' ? (
-          <AgentLocalPanel key={agent?.id ?? 'none'} agent={agent} hub={hub} onNotice={onNotice} onChanged={onDiscoveryChanged} />
-        ) : null}
-
-        {mode === 'hub' ? (
-          <div className="cc-collab">
-            <div className="cc-collab-head">
-              <span className="cc-collab-title">正在占用它的项目</span>
-            </div>
-            {occupiedProjects.length === 0 ? <span className="cc-empty-note">暂时没有项目占用，可直接拖入新项目。</span> : (
-              <div className="cc-chips">
-                {occupiedProjects.map((item) => (
-                  <button key={item.projectId} type="button" className="cc-chip" onClick={() => onOpenProject?.(item.projectId)}>
-                    {item.name}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        ) : null}
-      </div>
-
-      {mode === 'project' ? (
-        <div className="cc-collab" data-concerto-collab-bar="true">
-          <div className="cc-collab-head">
-            <span className="cc-collab-title">实时协作</span>
-            <span className="cc-collab-task">{task ? `${task.title ?? task.taskId ?? ''} · ${task.viewState || task.state}` : '等待指挥者分派'}</span>
-          </div>
-          {artifacts.length > 0 ? (
-            <div className="cc-chips">
-              {artifacts.map((item) => (
-                <span key={item.taskId ?? item.id ?? item.title} className="cc-chip" title={item.title}>
-                  {item.title ?? item.taskId ?? '产物'}
-                </span>
-              ))}
-            </div>
-          ) : <span className="cc-empty-note">还没有产物；成员提交结果后会在这里出现。</span>}
-          {events.length > 0 ? (
-            <div className="cc-stream" aria-label="最新事件">
-              {events.map((event, index) => <span key={event.eventId ?? index}>{eventLine(event)}</span>)}
-            </div>
-          ) : null}
-          {isLiteAgent ? (
-            <div className="cc-lite" data-concerto-lite-bar="true">
-              <div className="cc-chips">
-                <button type="button" className="cc-ghost-btn" data-concerto-action="lite-prompt" disabled={Boolean(liteBusy)} onClick={copyLitePrompt}>
-                  {liteBusy === 'prompt' ? '生成中…' : '复制任务提示词'}
-                </button>
-                <button type="button" className="cc-ghost-btn" data-concerto-action="lite-clipboard" disabled={Boolean(liteBusy)} onClick={readLiteClipboard}>
-                  读取剪贴板
-                </button>
-              </div>
-              {litePrompt ? (
-                <textarea
-                  className="cc-input cc-lite-prompt"
-                  readOnly
-                  value={litePrompt}
-                  aria-label="轻量任务提示词"
-                />
-              ) : null}
-              <textarea
-                className="cc-input cc-lite-reply"
-                value={liteText}
-                data-concerto-lite-reply="true"
-                placeholder="粘贴对方的完整回复（末尾含 ```concerto-result 结构块）"
-                onChange={(event) => setLiteText(event.target.value)}
-              />
-              <label className="cc-lite-confirm">
-                <input
-                  type="checkbox"
-                  checked={liteConfirmRaw}
-                  onChange={(event) => setLiteConfirmRaw(event.target.checked)}
-                />
-                未含结构块时按纯摘要交卷（checksPassed=false）
-              </label>
-              <div className="cc-chips">
-                <button
-                  type="button"
-                  className="cc-primary-btn"
-                  data-concerto-action="lite-submit"
-                  disabled={Boolean(liteBusy) || !liteText.trim()}
-                  onClick={submitLiteResult}
-                >
-                  {liteBusy === 'submit' ? '交卷中…' : '解析并结构化交卷'}
-                </button>
-              </div>
-              {liteMessage ? <span className="cc-inline-hint" role="status">{liteMessage}</span> : null}
-            </div>
-          ) : (
-            <>
-              <div className="cc-steer">
-                <input
-                  className="cc-input"
-                  value={steerText}
-                  placeholder={task ? '插话给这位成员（下一轮生效）' : '当前没有进行中的任务，暂不可插话'}
-                  disabled={!task || steerBusy}
-                  data-concerto-steer-input="true"
-                  onChange={(event) => setSteerText(event.target.value)}
-                  onKeyDown={(event) => { if (event.key === 'Enter') sendSteer() }}
-                />
-                <button type="button" className="cc-primary-btn" disabled={!task || steerBusy || !steerText.trim()} onClick={sendSteer}>
-                  发送
-                </button>
-              </div>
-              {steerResult ? <span className="cc-inline-hint" role="status">{steerResult}</span> : null}
-            </>
-          )}
-        </div>
+        </aside>
       ) : null}
     </section>
   )

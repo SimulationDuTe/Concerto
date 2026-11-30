@@ -32,7 +32,7 @@ const FIELDS = Object.freeze({
   },
   [DECISION_ACTION.createTask]: {
     required: ['title', 'objective', 'constraints', 'acceptance', 'dependsOn', 'assigneeRole'],
-    optional: ['requiresReview', 'requiredViews'],
+    optional: ['requiresReview', 'requiredViews', 'preferredMemberId'],
   },
   [DECISION_ACTION.modifyTask]: {
     required: ['taskId', 'patch'],
@@ -195,6 +195,10 @@ export function validateDecisionPayload(action, payload) {
       // optional 字段：出现才校验类型
       if ('requiresReview' in payload && !isBool(payload.requiresReview)) {
         errors.push({ code: ERR.invalidType, field: 'requiresReview' })
+      }
+      // 点名成员：只用于把任务固定交给指定工作者，不改变角色授权；缺席时不得静默换人。
+      if ('preferredMemberId' in payload && !isString(payload.preferredMemberId)) {
+        errors.push({ code: ERR.invalidType, field: 'preferredMemberId' })
       }
       if ('requiredViews' in payload) {
         pushRequiredViewErrors(payload.requiredViews, 'requiredViews', errors)

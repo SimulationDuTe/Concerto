@@ -40,8 +40,9 @@ function steerView(steer) {
  * @param {Array} [options.catalog] Agent 目录
  * @param {string} [options.proxyPath] stdio 代理脚本路径（注入配置时使用）
  * @param {Array} [options.pluginTools] 额外注册的工具（`{ name, description, inputSchema, handler(agentId,args) }`）
- * @param {Function} [options.directTools] `(agentId) => Promise<[{ name, server, tool, description, inputSchema }]>`（直出模式）
+ * @param {Function} [options.directTools] `(agentId, access) => Promise<[{ name, server, tool, description, inputSchema }]>`（直出模式）
  * @param {Function} [options.callGlobalTool] `({ server, tool, arguments }) => Promise<object>`（直出工具调用）
+ * @param {Function} [options.resolveResourceAccess] `(project, { memberId, roleKind }) => access`（项目席位资源授权）
  * @param {() => number} [options.now]
  */
 export function createDesktopMcpHub({
@@ -55,6 +56,7 @@ export function createDesktopMcpHub({
   pluginTools = [],
   directTools = null,
   callGlobalTool = null,
+  resolveResourceAccess = null,
   now = () => Date.now(),
 } = {}) {
   const statuses = new Map()
@@ -79,6 +81,10 @@ export function createDesktopMcpHub({
     if (!roleKind) return { ok: false, code: 'unauthorized', agentId: id, detail: '该桌面端不在项目编队中' }
     const binding = runtime.getBinding(project.sessionId)
     if (!binding) return { ok: false, code: 'not_found', agentId: id, detail: '项目 run 绑定已失效' }
+    const resourceAccess = typeof resolveResourceAccess === 'function'
+      ? resolveResourceAccess(project, { memberId: id, roleKind })
+      : { ok: true, skillCategories: null, allowedServers: null, directServers: [], mcpMode: 'lazy' }
+    if (resourceAccess && resourceAccess.ok === false) return { ...resourceAccess, agentId: id }
     const snapshot = runtime.getStatus(binding.teamSessionId)
 
     const tasks = Array.isArray(snapshot?.tasks) ? snapshot.tasks : []
@@ -89,7 +95,7 @@ export function createDesktopMcpHub({
     const task = (taskId && tasks.find((item) => item.taskId === taskId)) || active
     const execution = task
       ? executions.find((item) => item.taskId === task.taskId && item.memberId === id
-        && ['running', 'waiting_input', 'waiting_approval', 'approval_requested', 'question_persisted'].includes(item.state))
+        && ['running', 'waiting_input', 'waiting_approval', 'approval_requested', 'question_persisted', 'interrupting', 'unknown'].includes(item.state))
       : null
 
     return {
@@ -100,8 +106,10 @@ export function createDesktopMcpHub({
       project,
       binding,
       snapshot,
+      resourceAccess,
       roleKind,
       task,
+      execution,
       executionId: execution?.executionId ?? task?.executionId ?? null,
       scope: {
         ...binding,
@@ -131,6 +139,19 @@ export function createDesktopMcpHub({
     return delivered
   }
 
+  function cancellationNotice(ctx) {
+    const request = ctx?.execution?.cancelRequest
+    if (!request || request.channel !== 'mcp' || request.state !== 'requested') return null
+    return {
+      state: 'waiting_stop_confirmation',
+      requestedAt: request.requestedAt ?? null,
+      reason: request.reason ?? null,
+      claimedAt: request.claimedAt ?? ctx.execution?.claimedAt ?? null,
+      confirmTool: 'concerto_confirm_stop',
+      detail: '用户已请求取消该任务。请停止当前工作、保留已完成内容，然后调用 concerto_confirm_stop 回传停止确认；不要继续提交成果。',
+    }
+  }
+
   function taskContract(ctx) {
     const { task, snapshot } = ctx
     if (!task) return null
@@ -151,19 +172,34 @@ export function createDesktopMcpHub({
           : null,
       }
     })
+    const worktree = task.worktree ?? ctx.execution?.worktree ?? null
+    const workerChannel = task.workerChannel ?? ctx.execution?.workerChannel ?? null
+    const claimState = workerChannel === 'mcp'
+      ? (task.claimedAt || ctx.execution?.claimedAt
+        ? 'claimed'
+        : (task.state === 'blocked' ? 'blocked' : (ctx.execution ? 'awaiting_claim' : 'not_dispatched')))
+      : null
+    const cancellation = cancellationNotice(ctx)
     return {
       taskId: task.taskId,
       executionId: ctx.executionId,
+      projectId: ctx.project.projectId,
+      memberId: ctx.agentId,
+      workerChannel,
+      claimState,
+      claimedAt: task.claimedAt ?? ctx.execution?.claimedAt ?? null,
       state: task.state,
       title: task.title,
       objective: task.objective ?? '',
       acceptance: Array.isArray(task.acceptance) ? task.acceptance : [],
       constraints: Array.isArray(task.constraints) ? task.constraints : [],
       dependsOn: Array.isArray(task.dependsOn) ? task.dependsOn : [],
-      worktreePath: task.worktree?.path ?? null,
+      worktreePath: worktree?.path ?? null,
+      worktree: worktree ? structuredClone(worktree) : null,
       writeScope: task.writeScope ?? null,
       requiresReview: task.requiresReview === true,
       dependencies,
+      ...(cancellation ? { cancellation } : {}),
     }
   }
 
@@ -175,13 +211,30 @@ export function createDesktopMcpHub({
         ok: true, idle: true, agentId: ctx.agentId, detail: ctx.detail, project: null, agent: catalogOf(agentId), task: null, pendingSteers: [],
       }
     }
+    let claim = null
+    if (ctx.task && ctx.execution && ctx.execution.workerChannel === 'mcp' && ctx.execution.state === 'running') {
+      claim = runtime.recordMcpClaim(ctx.binding.teamSessionId, {
+        taskId: ctx.task.taskId,
+        executionId: ctx.execution.executionId,
+        memberId: ctx.agentId,
+      })
+      if (!claim.ok) return claim
+    }
     const steers = pendingSteers(ctx)
+    const contract = taskContract(ctx)
+    const cancellation = cancellationNotice(ctx)
+    if (contract && claim) {
+      contract.claimState = 'claimed'
+      contract.claimedAt = claim.claimedAt
+    }
     return {
       ok: true,
       idle: !ctx.task,
       project: { projectId: ctx.project.projectId, name: ctx.project.name, cwd: ctx.project.cwd, runId: ctx.project.runId },
       agent: { agentId: ctx.agentId, roleKind: ctx.roleKind, name: ctx.agent?.name ?? ctx.agentId },
-      task: taskContract(ctx),
+      task: contract,
+      ...(claim ? { claim: { state: 'claimed', replayed: claim.replayed === true, claimedAt: claim.claimedAt } } : {}),
+      ...(cancellation ? { cancellation } : {}),
       pendingSteers: steers,
       ...(ctx.task ? {} : { detail: '当前没有待执行任务，等待指挥者派发' }),
     }
@@ -193,7 +246,8 @@ export function createDesktopMcpHub({
     if (!ctx.task) return { ok: true, agentId, taskId: null, steers: [], delivered: 0, detail: '当前没有活动任务' }
     const steers = pendingSteers(ctx)
     const delivered = shouldMark === false ? 0 : markDelivered(ctx, steers)
-    return { ok: true, agentId, taskId: ctx.task.taskId, steers, delivered }
+    const cancellation = cancellationNotice(ctx)
+    return { ok: true, agentId, taskId: ctx.task.taskId, steers, delivered, ...(cancellation ? { cancellation } : {}) }
   }
 
   const pluginByName = new Map(
@@ -204,23 +258,27 @@ export function createDesktopMcpHub({
   const directCache = new Map()
   const directCacheAt = new Map()
 
-  /** 直出模式解析：按 Agent 缓存 30s，避免每次 tools/call 都重拉上游清单。 */
-  async function directToolsOf(agentId) {
+  /** 直出模式解析：按 Agent + 当前授权缓存 30s，避免每次 tools/call 都重拉上游清单。 */
+  async function directToolsOf(agentId, access = null) {
     if (typeof directTools !== 'function' || !agentId) return []
-    const cachedAt = directCacheAt.get(agentId) ?? 0
-    if (now() - cachedAt < 30_000) return directCache.get(agentId) ?? []
+    const grantKey = access
+      ? `${Array.isArray(access.directServers) ? access.directServers.join(',') : '*'}|${access.mcpMode ?? ''}`
+      : '*'
+    const cacheKey = `${agentId}|${grantKey}`
+    const cachedAt = directCacheAt.get(cacheKey) ?? 0
+    if (now() - cachedAt < 30_000) return directCache.get(cacheKey) ?? []
     let list = []
     try {
-      list = await directTools(agentId)
+      list = await directTools(agentId, access)
     } catch {
       list = []
     }
-    directCache.set(agentId, Array.isArray(list) ? list : [])
-    directCacheAt.set(agentId, now())
-    return directCache.get(agentId)
+    directCache.set(cacheKey, Array.isArray(list) ? list : [])
+    directCacheAt.set(cacheKey, now())
+    return directCache.get(cacheKey)
   }
 
-  async function toolDescriptors(roleKind, agentId) {
+  async function toolDescriptors(roleKind, agentId, ctx = null) {
     const definitions = buildToolDefinitions(runtime, toolDeps)
       .filter((def) => def.roles.includes(roleKind))
       .map((def) => ({ name: def.name, description: def.description, inputSchema: def.parameters }))
@@ -242,17 +300,32 @@ export function createDesktopMcpHub({
           },
         },
       },
+      {
+        name: 'concerto_confirm_stop',
+        description: 'Confirm that you have actually stopped work on a task whose cancellation was requested. Only call after stopping; Runtime moves the execution to stopped and the task to cancelled. Use taskId/executionId from concerto_pull_task cancellation notice.',
+        inputSchema: {
+          type: 'object', additionalProperties: false,
+          properties: {
+            agentId: { type: 'string' },
+            taskId: { type: 'string' },
+            executionId: { type: 'string' },
+            note: { type: 'string' },
+          },
+        },
+      },
     ]
     const globals = [...pluginByName.values()].map((tool) => ({
       name: tool.name,
       description: tool.description ?? '',
       inputSchema: tool.inputSchema ?? { type: 'object', properties: {} },
     }))
-    const direct = (await directToolsOf(agentId)).map((tool) => ({
-      name: tool.name,
-      description: tool.description ?? '',
-      inputSchema: tool.inputSchema ?? { type: 'object', properties: {} },
-    }))
+    const direct = ctx?.ok
+      ? (await directToolsOf(agentId, ctx.resourceAccess)).map((tool) => ({
+          name: tool.name,
+          description: tool.description ?? '',
+          inputSchema: tool.inputSchema ?? { type: 'object', properties: {} },
+        }))
+      : []
     return [...desktopTools, ...globals, ...direct, ...definitions]
   }
 
@@ -269,29 +342,6 @@ export function createDesktopMcpHub({
 
   /** 任意工具成功后顺路带回插话：夹带 `_concertoSteers` 并标记为 MCP 已送达。 */
   async function callTool(agentId, toolName, args = {}) {
-    // 全局中心工具（懒发现元工具 + 分层 Skill 读取）不需要租约，先于任何项目上下文处理。
-    const plugin = pluginByName.get(toolName)
-    if (plugin) {
-      try {
-        const out = await plugin.handler(agentId, args)
-        remember(agentId, toolName, null)
-        return out === undefined ? { ok: true } : jsonish(out)
-      } catch (error) {
-        return { ok: false, code: 'internal_error', detail: String(error?.message || error) }
-      }
-    }
-    if (toolName.includes('__') && typeof callGlobalTool === 'function') {
-      const direct = (await directToolsOf(agentId)).find((tool) => tool.name === toolName)
-      if (direct) {
-        try {
-          const out = await callGlobalTool({ server: direct.server, tool: direct.tool, arguments: args })
-          remember(agentId, toolName, null)
-          return jsonish(out)
-        } catch (error) {
-          return { ok: false, code: 'upstream_error', detail: String(error?.message || error) }
-        }
-      }
-    }
     if (toolName === 'concerto_pull_task') {
       const out = pullTask(agentId)
       if (out.ok) remember(agentId, toolName, out.project?.projectId)
@@ -303,15 +353,90 @@ export function createDesktopMcpHub({
       return out
     }
 
+    // 受管资源工具也先解析租约、项目与席位；模型传入的 agentId 只是查询键。
     const ctx = resolveContext(agentId, { taskId: typeof args.taskId === 'string' ? args.taskId : null })
     if (!ctx.ok) return ctx
+
+    // 显式 projectId 必须与当前席位租约一致：租约是可信归属，模型参数不能跨项目越权。
+    const requestedProjectId = typeof args.projectId === 'string' ? args.projectId.trim() : ''
+    if (requestedProjectId && requestedProjectId !== ctx.project.projectId) {
+      return {
+        ok: false,
+        code: 'project_mismatch',
+        detail: `当前席位租约属于项目 "${ctx.project.projectId}"，与请求的 projectId "${requestedProjectId}" 不一致`,
+        projectId: ctx.project.projectId,
+      }
+    }
+
+    if (toolName === 'concerto_confirm_stop') {
+      const out = runtime.confirmMcpStop(ctx.binding.teamSessionId, {
+        taskId: typeof args.taskId === 'string' && args.taskId.trim() ? args.taskId.trim() : (ctx.task?.taskId ?? ''),
+        executionId: typeof args.executionId === 'string' && args.executionId.trim() ? args.executionId.trim() : (ctx.executionId ?? ''),
+        memberId: ctx.agentId,
+        note: args.note,
+      })
+      if (out?.ok) remember(agentId, toolName, ctx.project.projectId)
+      return jsonish(out)
+    }
+
+    const plugin = pluginByName.get(toolName)
+    if (plugin) {
+      try {
+        const out = await plugin.handler(agentId, args, ctx)
+        if (out?.ok !== false) remember(agentId, toolName, ctx.project.projectId)
+        return out === undefined ? { ok: true } : jsonish(out)
+      } catch (error) {
+        return { ok: false, code: 'internal_error', detail: String(error?.message || error) }
+      }
+    }
+    if (toolName.includes('__') && typeof callGlobalTool === 'function') {
+      const direct = (await directToolsOf(agentId, ctx.resourceAccess)).find((tool) => tool.name === toolName)
+      if (!direct) {
+        return { ok: false, code: 'unauthorized', detail: '该工具不在当前席位获准直出的上游工具中，授权可能已撤销' }
+      }
+      try {
+        const out = await callGlobalTool({ server: direct.server, tool: direct.tool, arguments: args })
+        if (out?.ok !== false) remember(agentId, toolName, ctx.project.projectId)
+        return jsonish(out)
+      } catch (error) {
+        return { ok: false, code: 'upstream_error', detail: String(error?.message || error) }
+      }
+    }
+
     if (!ctx.task && ['report_progress', 'submit_result', 'submit_review', 'ask_task_question', 'get_task'].includes(toolName)) {
       return { ok: false, code: 'no_active_task', detail: '当前没有活动任务；先调用 concerto_pull_task 或等待派发' }
     }
+    if (ctx.execution?.workerChannel === 'mcp' && !ctx.execution.claimedAt &&
+        ['report_progress', 'submit_result', 'ask_task_question', 'get_task'].includes(toolName)) {
+      return { ok: false, code: 'not_claimed', detail: '请先调用 concerto_pull_task 领取该任务和执行，再提交进度或成果' }
+    }
+    const pendingCancellation = cancellationNotice(ctx)
+    if (pendingCancellation && ['report_progress', 'submit_result', 'ask_task_question'].includes(toolName)) {
+      return {
+        ok: false, code: 'cancel_pending',
+        detail: '该任务已被请求取消：请停止工作并调用 concerto_confirm_stop 回传停止确认，而不是继续提交进度或成果',
+        cancellation: pendingCancellation,
+      }
+    }
     const result = await executeMemberToolCall(runtime, ctx.scope, toolName, args, toolDeps)
-    const payload = result === undefined ? null : jsonish(result)
+    let payload = result === undefined ? null : jsonish(result)
     if (payload?.ok === false) return payload
+    if (toolName === 'submit_result' && payload && typeof payload === 'object' && ctx.executionId) {
+      const finished = runtime.finishMcpExecution(ctx.binding.teamSessionId, {
+        taskId: ctx.task?.taskId ?? args.taskId,
+        executionId: ctx.executionId,
+        memberId: ctx.agentId,
+      })
+      payload = finished.ok
+        ? { ...payload, executionState: finished.state, executionFinished: true }
+        : { ...payload, executionFinished: false, executionFinishIssue: finished.detail || finished.code || 'execution_not_finished' }
+    }
     remember(agentId, toolName, ctx.project.projectId)
+    if (pendingCancellation) {
+      payload = payload && typeof payload === 'object' && !Array.isArray(payload)
+        ? { ...payload, _concertoCancellation: pendingCancellation }
+        : { ok: true, result: payload, _concertoCancellation: pendingCancellation }
+    }
     const steers = pendingSteers(ctx)
     if (steers.length === 0) return payload
     markDelivered(ctx, steers)
@@ -363,10 +488,20 @@ export function createDesktopMcpHub({
       const agentId = agentIdFrom(message, headers)
       const ctx = resolveContext(agentId)
       const roleKind = ctx.ok ? ctx.roleKind : 'worker'
-      const tools = await toolDescriptors(roleKind, agentId)
+      const tools = await toolDescriptors(roleKind, agentId, ctx)
       // 列工具同样证明这条 MCP 链路活着：让它点亮心跳，UI 的「MCP 活跃」不必等第一次取任务。
       if (agentId) remember(agentId, 'tools/list', ctx.ok ? ctx.projectId : null)
-      return { status: 200, body: { jsonrpc: '2.0', id, result: { tools } } }
+      return {
+        status: 200,
+        body: {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            tools,
+            ...(!ctx.ok ? { _meta: { concertoResourceAccess: { ok: false, code: ctx.code, detail: ctx.detail } } } : {}),
+          },
+        },
+      }
     }
 
     if (method === 'tools/call') {

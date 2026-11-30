@@ -28,7 +28,7 @@ console.log('url', srv.url, 'token', srv.token.slice(0, 6))
 const headers = { 'x-concerto-token': srv.token }
 const boot = srv.bootstrap()
 console.log('agents', boot.agents.length, boot.agents.map((a) => a.id).join(','))
-expect('bootstrap agents', boot.agents.length === 9)
+expect('bootstrap agents', boot.agents.length === 11)
 expect('desktop phase 5', boot.desktop?.phase === 5, JSON.stringify(boot.desktop))
 expect('mcp hub url', /\/concerto\/mcp$/.test(boot.desktop?.mcpHub?.url ?? ''), boot.desktop?.mcpHub?.url)
 expect('discovery summary', boot.discovery?.enabled === true && boot.discovery.installedCount === 0)

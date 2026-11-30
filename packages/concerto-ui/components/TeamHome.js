@@ -19,6 +19,7 @@ import {
   saveUserViewPreferences,
   fetchViewObjectVersion,
   formatCapabilitySummary,
+  taskDisplayState,
 } from '../api.js'
 import { useTeamCss } from '../styles.js'
 import { ExcalidrawImport } from './ExcalidrawImport.js'
@@ -323,9 +324,12 @@ function EmptyState({ icon, text, action = null }) {
     action)
 }
 
-export function ConcertoTeamView({ sessionId, openView }) {
+export function ConcertoTeamView({ sessionId, openView, sessionInfo = null, embedded = false }) {
   useTeamCss()
-  const { info, error, refresh } = useTeamSession(sessionId)
+  const localSession = useTeamSession(sessionId)
+  const info = sessionInfo ? sessionInfo.info : localSession.info
+  const error = sessionInfo ? sessionInfo.error : localSession.error
+  const refresh = sessionInfo ? sessionInfo.refresh : localSession.refresh
   const snapshot = info?.snapshot
   const initialView = React.useMemo(() => readSessionViewState(sessionId), [sessionId])
 
@@ -344,13 +348,29 @@ export function ConcertoTeamView({ sessionId, openView }) {
   const [activeTab, setActiveTab] = React.useState(initialView.activeTab || 'overview')
   const [selectedTaskId, setSelectedTaskId] = React.useState(initialView.selectedTaskId || '')
   // 概览页签的执行地图有独立的原地检查器：不影响 tasks 页签的看板选中态。
-  const [mapSelectedTaskId, setMapSelectedTaskId] = React.useState('')
+  const [mapSelectedTaskId, setMapSelectedTaskId] = React.useState(initialView.mapTaskId || '')
   // 任务详情子页签：概览与验收 / 终端与文件 / 审查与动态。
-  const [detailTab, setDetailTab] = React.useState('overview')
+  // 从会话卡片直达审批或审查时，允许首屏就落在指定子页签；之后切换任务仍回到概览。
+  const [detailTab, setDetailTab] = React.useState(initialView.detailTab || 'overview')
+  const detailInitRef = React.useRef(true)
   React.useEffect(() => {
+    if (detailInitRef.current) {
+      detailInitRef.current = false
+      return
+    }
     setDetailTab('overview')
   }, [selectedTaskId, mapSelectedTaskId])
+  // 从原消息「执行地图」进入时，首屏把对应节点滚进视野；不额外请求 Runtime。
+  React.useEffect(() => {
+    if (!initialView.mapTaskId) return undefined
+    const raf = requestAnimationFrame(() => {
+      containerRef.current?.querySelector('.concerto-exec-map')?.scrollIntoView({ block: 'center' })
+    })
+    return () => cancelAnimationFrame(raf)
+  }, [initialView.mapTaskId])
   const [inspectorWide, setInspectorWide] = React.useState(false)
+  // 嵌入项目面板时始终把任务详情放在面板内部，避免再开一层 modal 抽屉抢走焦点。
+  const inlineInspector = inspectorWide || embedded
   const [artifactFilters, setArtifactFilters] = React.useState(initialView.artifactFilters || { taskId: 'all', memberId: 'all', type: 'all' })
   const [savedFilterBeforeJump, setSavedFilterBeforeJump] = React.useState(null)
   const [jumpOrigin, setJumpOrigin] = React.useState(null)
@@ -595,6 +615,20 @@ export function ConcertoTeamView({ sessionId, openView }) {
     setRunLimitsError('')
     restoredScrollRef.current = false
     lastCommand.current = null
+  }, [sessionId])
+
+  React.useEffect(() => {
+    const requested = readSessionViewState(sessionId).artifactRef
+    if (!requested?.id || !Number.isInteger(requested.version)) return
+    writeSessionViewState(sessionId, { artifactRef: null })
+    openArtifactVersion(requested.id, requested.version, requested.ref || '', '委派成果')
+  }, [sessionId])
+
+  React.useEffect(() => {
+    const requested = readSessionViewState(sessionId).pendingFilePreview
+    if (!requested?.path) return
+    writeSessionViewState(sessionId, { pendingFilePreview: null })
+    openFilePreview(requested.path, requested.taskId || '')
   }, [sessionId])
 
   React.useEffect(() => {
@@ -1093,7 +1127,8 @@ export function ConcertoTeamView({ sessionId, openView }) {
   const renderCountTag = (count) => count > 0 ? h('span', { className: 'concerto-tag concerto-num' }, String(count)) : null
 
   function renderTaskDetailModule(task, isDialog = false) {
-    const meta = STATE_META[task.viewState] || STATE_META[task.state] || STATE_META.pending
+    const displayState = taskDisplayState(task)
+    const meta = STATE_META[displayState] || STATE_META.pending
     const taskObjects = viewObjects.filter((o) => o.taskId === task.taskId)
     const taskReqViews = requiredViews.filter((v) => v.taskId === task.taskId)
     const taskEvents = events.filter((e) => e.taskId === task.taskId)
@@ -1142,6 +1177,23 @@ export function ConcertoTeamView({ sessionId, openView }) {
         type: 'button', className: 'concerto-link', disabled: !canAct, onClick: openRunLimits,
       }, '调整本次运行的上限')),
     h('div', { className: 'concerto-acc-box' },
+      task.delegationSource?.externalClient?.name && h('div', {
+        className: 'concerto-task-meta-line',
+        'data-concerto-task-external-source': task.delegationSource.externalClient.id || 'true',
+      }, h('strong', null, '外部发起：'), task.delegationSource.externalClient.name),
+      task.workerChannel === 'mcp' && h('div', {
+        className: 'concerto-task-meta-line',
+        'data-concerto-task-claim-state': task.claimState || 'unknown',
+      }, h('strong', null, 'MCP 工作端：'),
+      task.claimState === 'claimed'
+        ? `已由 ${task.claimedBy || task.memberId || '成员'} 领取${task.claimedAt ? `（${task.claimedAt}）` : ''}`
+        : (task.claimState === 'awaiting_claim'
+          ? '等待成员通过 /concerto/mcp 领取'
+          : (task.claimState === 'blocked' ? '尚未建立可领取执行，请查看阻塞原因' : '尚未派发'))),
+      task.worktree && h('div', {
+        className: 'concerto-task-meta-line',
+        'data-concerto-task-worktree': task.worktree.path || 'true',
+      }, h('strong', null, '隔离 Worktree：'), h('code', null, task.worktree.path || '未记录')),
       task.objective && h('p', { className: 'concerto-task-objective' }, h('strong', null, '目标与边界：'), task.objective),
       Array.isArray(task.dependsOn) && task.dependsOn.length > 0 && h('div', { className: 'concerto-task-meta-line' },
         h('strong', null, '前置依赖：'), task.dependsOn.map((dep) => h('button', {
@@ -1321,7 +1373,7 @@ export function ConcertoTeamView({ sessionId, openView }) {
           onClick: goInspectorBack,
         }, `← ${previousInspector.id}`),
         h('h3', null, task.title),
-        h(StateChip, { status: task.viewState || task.state, text: meta.label }),
+        h(StateChip, { status: displayState, text: meta.label }),
         task.memberId && h('button', {
           type: 'button',
           className: 'concerto-chip',
@@ -1691,6 +1743,7 @@ export function ConcertoTeamView({ sessionId, openView }) {
     },
     className: 'concerto-surface concerto-team-view',
     'data-concerto-team-view': 'true',
+    'data-concerto-embedded': embedded ? 'true' : undefined,
     'data-conversation-composer-overlay': '',
     'data-concerto-theme': effectiveTheme,
     style: hostTheme.cssVars,
@@ -1810,13 +1863,13 @@ export function ConcertoTeamView({ sessionId, openView }) {
       const mapSelectedTask = mapSelectedTaskId ? tasks.find((task) => task.taskId === mapSelectedTaskId) : null
       return h('div', {
         className: 'concerto-map-workspace',
-        'data-has-inspector': mapSelectedTask && inspectorWide ? 'true' : undefined,
+        'data-has-inspector': mapSelectedTask && inlineInspector ? 'true' : undefined,
       },
       h(ExecutionMap, {
         sessionId,
         snapshot,
         selectedTaskId: mapSelectedTaskId,
-        inspectorWide,
+        inlineInspector,
         canAct,
         viewObjects,
         onSelectTask: (taskId) => setMapSelectedTaskId((prev) => (prev === taskId ? '' : taskId)),
@@ -1827,7 +1880,7 @@ export function ConcertoTeamView({ sessionId, openView }) {
         onApprove: (reqItem, decision) => command('/requests/respond', { requestId: reqItem.requestId, answer: { decision } }),
         onFailover: (node) => setMapSelectedTaskId(node.id),
       }),
-      mapSelectedTask && inspectorWide && h('aside', {
+      mapSelectedTask && inlineInspector && h('aside', {
         className: 'concerto-task-inspector concerto-task-inspector--inline',
         'aria-label': `任务详情：${mapSelectedTask.title}`,
         'data-concerto-section': 'execution-map-detail',
@@ -1838,7 +1891,7 @@ export function ConcertoTeamView({ sessionId, openView }) {
           }
         },
       }, renderTaskDetailModule(mapSelectedTask)),
-      mapSelectedTask && !inspectorWide && h(TaskInspectorDialog, {
+      mapSelectedTask && !inlineInspector && h(TaskInspectorDialog, {
         key: `map-${mapSelectedTask.taskId}`,
         title: mapSelectedTask.title,
         onClose: closeTaskInspector,
@@ -1936,7 +1989,8 @@ export function ConcertoTeamView({ sessionId, openView }) {
         ? h(EmptyState, { icon: '🧭', text: '暂无任务，点「💬 插话」即可向指挥者下达目标。' })
         : h('div', { className: 'concerto-key-tasks' },
             keyTasks.map((tk) => {
-              const meta = STATE_META[tk.viewState] || STATE_META[tk.state] || STATE_META.pending
+              const displayState = taskDisplayState(tk)
+              const meta = STATE_META[displayState] || STATE_META.pending
               return h('div', {
                 key: tk.taskId,
                 role: 'button',
@@ -1953,12 +2007,12 @@ export function ConcertoTeamView({ sessionId, openView }) {
               },
               h('span', { className: 'concerto-key-task-main' },
                 tk.memberId
-                  ? h(MemberGlyph, { member: members.find((m) => m.id === tk.memberId) || { id: tk.memberId, roleKind: 'worker' }, state: tk.viewState || tk.state, size: 18 })
+                  ? h(MemberGlyph, { member: members.find((m) => m.id === tk.memberId) || { id: tk.memberId, roleKind: 'worker' }, state: displayState, size: 18 })
                   : h('span', { className: 'concerto-empty-avatar', 'aria-hidden': 'true' }),
                 h('strong', null, tk.title)),
               h('span', { className: 'concerto-key-task-side' },
                 h('span', { className: 'concerto-id' }, tk.taskId),
-                h(StateChip, { status: tk.viewState || tk.state, text: meta.label }),
+                h(StateChip, { status: displayState, text: meta.label }),
                 h('button', {
                   type: 'button',
                   className: 'concerto-btn concerto-btn--ghost concerto-quick-ask-mini',
@@ -2083,7 +2137,7 @@ export function ConcertoTeamView({ sessionId, openView }) {
       : h(React.Fragment, null,
           h('div', {
             className: 'concerto-task-workspace',
-            'data-has-inspector': selectedTask && inspectorWide ? 'true' : undefined,
+            'data-has-inspector': selectedTask && inlineInspector ? 'true' : undefined,
           },
           h('section', { 'aria-label': '团队进度看板', 'data-concerto-section': 'kanban' },
             h('nav', { className: 'concerto-board-jump', 'aria-label': '看板列跳转' },
@@ -2101,7 +2155,7 @@ export function ConcertoTeamView({ sessionId, openView }) {
             h('div', {
               ref: boardScrollRef,
               className: 'concerto-board-cols',
-              style: !(selectedTask && inspectorWide) ? {
+              style: !(selectedTask && inlineInspector) ? {
                 gridTemplateColumns: KANBAN_COLUMNS.map((col) => kanbanMap[col.id].length === 0 ? 'minmax(104px, 120px)' : 'minmax(0, 1fr)').join(' '),
               } : undefined,
               tabIndex: 0,
@@ -2143,7 +2197,8 @@ export function ConcertoTeamView({ sessionId, openView }) {
                   const progressContext = [sourceLabel, timeLabel].filter(Boolean).join(' · ')
                   const member = members.find((m) => m.id === task.memberId)
                   const needsAttention = attentionItems.some((item) => item.taskId === task.taskId) || blocked || unknown
-                  const meta = STATE_META[task.viewState] || STATE_META[task.state] || STATE_META.pending
+                  const displayState = taskDisplayState(task)
+                  const meta = STATE_META[displayState] || STATE_META.pending
                   const canDragPending = col.id === 'pending' && task.state === 'pending'
                   return h('li', { key: task.taskId }, h('article', {
                     className: `concerto-kcard${draggingTaskId === task.taskId ? ' concerto-kcard--dragging' : ''}${dropOverTaskId === task.taskId ? ' concerto-kcard--drop-over' : ''}`,
@@ -2191,8 +2246,13 @@ export function ConcertoTeamView({ sessionId, openView }) {
                     }, task.title)),
                   line && col.id !== 'done' && h('p', { className: 'concerto-kcard-summary' }, line),
                   progressContext && col.id !== 'done' && h('span', { className: 'concerto-kcard-context' }, progressContext),
+                  task.delegationSource?.externalClient?.name && h('span', {
+                    className: 'concerto-kcard-source',
+                    'data-concerto-external-source': task.delegationSource.externalClient.id || 'true',
+                    title: '该任务由外部指挥 MCP 发起，不属于当前聊天消息',
+                  }, `外部 · ${task.delegationSource.externalClient.name}`),
                   needsAttention && h('div', { className: 'concerto-kcard-action' },
-                    h(StateChip, { status: task.viewState || task.state, text: meta.label }),
+                    h(StateChip, { status: displayState, text: meta.label }),
                     h('button', { type: 'button', className: 'concerto-link', onClick: () => jumpToTask(task.taskId) }, '去处理')),
                   task.dependsOn?.length > 0 && h('div', { className: 'concerto-kcard-deps', 'aria-label': '前置依赖' },
                     task.dependsOn.map((depId) => {
@@ -2211,7 +2271,7 @@ export function ConcertoTeamView({ sessionId, openView }) {
                       task.memberId
                         ? h(MemberGlyph, {
                             member: member || { id: task.memberId, roleKind: 'worker' },
-                            state: task.viewState || task.state,
+                            state: displayState,
                             size: 20,
                           })
                         : h('span', { className: 'concerto-empty-avatar', 'aria-hidden': 'true' }),
@@ -2230,7 +2290,7 @@ export function ConcertoTeamView({ sessionId, openView }) {
                       }, '💬')))))
                 })))
               }))),
-            selectedTask && inspectorWide && h('aside', {
+            selectedTask && inlineInspector && h('aside', {
               className: 'concerto-task-inspector concerto-task-inspector--inline',
               'aria-label': `任务详情：${selectedTask.title}`,
               'data-concerto-section': 'tasks',
@@ -2241,7 +2301,7 @@ export function ConcertoTeamView({ sessionId, openView }) {
                 }
               },
             }, renderTaskDetailModule(selectedTask))),
-          selectedTask && !inspectorWide && h(TaskInspectorDialog, {
+          selectedTask && !inlineInspector && h(TaskInspectorDialog, {
             key: selectedTask.taskId,
             title: selectedTask.title,
             onClose: closeTaskInspector,

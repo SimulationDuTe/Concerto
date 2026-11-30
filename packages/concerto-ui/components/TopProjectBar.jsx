@@ -10,13 +10,15 @@ export default function TopProjectBar({
   activeTab,
   onSelectTab,
   onCreate,
-  onCloseProject,
+  onCloseTab,
+  onEndProject,
   automationPaused,
   onToggleAutomation,
   onOpenCenter,
   theme,
   onToggleTheme,
 }) {
+  const openProjects = projects.filter((project) => project.open !== false)
   return (
     <header className="cc-topbar" data-concerto-top-bar="true">
       <div className="cc-topbar-brand">
@@ -33,7 +35,7 @@ export default function TopProjectBar({
         >
           <span className="cc-tab-label">主工作台</span>
         </button>
-        {projects.map((project) => (
+        {openProjects.map((project) => (
           <span key={project.projectId} className="cc-tab-shell">
             <button
               type="button"
@@ -49,8 +51,10 @@ export default function TopProjectBar({
             <button
               type="button"
               className="cc-tab-close"
-              aria-label={`关闭项目 ${project.name}`}
-              onClick={(event) => { event.stopPropagation(); onCloseProject(project.projectId) }}
+              aria-label={`关闭标签 ${project.name}`}
+              title="只关闭标签；项目、任务与席位租约保持不变"
+              data-concerto-action="close-project-tab"
+              onClick={(event) => { event.stopPropagation(); onCloseTab?.(project.projectId) }}
             >
               ×
             </button>
@@ -61,6 +65,17 @@ export default function TopProjectBar({
         </button>
       </nav>
       <div className="cc-topbar-actions">
+        {activeTab !== 'hub' && typeof onEndProject === 'function' ? (
+          <button
+            type="button"
+            className="cc-icon-btn cc-danger-text"
+            data-concerto-action="end-project"
+            title="结束当前项目：停止运行中的任务、释放席位租约并删除项目记录"
+            onClick={() => onEndProject(activeTab)}
+          >
+            结束项目
+          </button>
+        ) : null}
         <button
           type="button"
           className="cc-icon-btn"

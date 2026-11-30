@@ -20,6 +20,7 @@ const jsonOutput = Object.freeze({ schema: { type: 'object' }, render: renderJso
 const ROLES = Object.freeze({
   get_team_status: ['commander'],
   submit_decision: ['commander'],
+  delegate_task: ['commander'],
   dispatch_task: ['commander'],
   dispatch_tasks_batch: ['commander'],
   dispatch_review: ['commander'],
@@ -28,6 +29,8 @@ const ROLES = Object.freeze({
   record_experience: ['commander', 'worker', 'reviewer'],
   list_skills: ['commander', 'worker', 'reviewer'],
   read_skill: ['commander', 'worker', 'reviewer'],
+  list_global_skills: ['commander', 'worker', 'reviewer'],
+  read_global_skill: ['commander', 'worker', 'reviewer'],
   publish_project_skill: ['commander'],
   offer_project_skill: ['commander'],
   manage_member_duties: ['commander'],
@@ -182,6 +185,36 @@ export function buildToolDefinitions(runtime, deps = {}) {
         },
       },
       run: (args, exec, scope) => (deps.submitDecision ?? runtime.submit)(args, scope.teamSessionId, actorFromScope(scope), exec, scope),
+    },
+    {
+      name: 'delegate_task',
+      roles: ROLES.delegate_task,
+      description: 'Commander only: delegate one piece of work to a named worker in this project. Use this when the user asks another Agent to take on part of the work. Take memberId from the existing project member list in get_team_status.metadata.members; the named member is never swapped for someone else. Creates one task from title, objective, acceptance, constraints and dependsOn, then dispatches it to that member when plan approval, pause, dependency and workspace gates allow. Returns the real status: dispatched with executionId, or pending with the blocking reason. Retrying inside the same turn reuses the same task and at most one execution.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['memberId', 'title', 'objective', 'acceptance'],
+        properties: {
+          memberId: { type: 'string', description: 'Target worker memberId from the existing project member list (metadata.members with roleKind worker).' },
+          title: { type: 'string', description: 'Short task title.' },
+          objective: { type: 'string', description: 'What the worker must accomplish.' },
+          acceptance: { type: 'array', minItems: 1, description: 'Explicit, checkable acceptance criteria. At least one.', items: { type: 'string' } },
+          constraints: { type: 'array', description: 'Optional constraints the worker must respect.', items: { type: 'string' } },
+          dependsOn: { type: 'array', description: 'Optional prerequisite task ids in this project. The task waits until they complete.', items: { type: 'string' } },
+        },
+      },
+      run: async (args, exec, scope) => {
+        if (typeof deps.delegateTask !== 'function') {
+          return { ok: false, code: 'unavailable', detail: 'delegate_task host service unavailable' }
+        }
+        return await deps.delegateTask(args, {
+          kind: 'model',
+          actorId: scope?.memberId || 'commander',
+          roleKind: scope?.roleKind,
+          callId: exec?.callId ?? null,
+          hostSessionId: scope?.sessionId,
+        }, scope)
+      },
     },
     {
       name: 'dispatch_task',
@@ -439,6 +472,39 @@ export function buildToolDefinitions(runtime, deps = {}) {
       },
     },
     {
+      name: 'list_global_skills',
+      roles: ROLES.list_global_skills,
+      description: 'List only the global Skill-library categories and short skill metadata granted to your current project seat. Bodies and references are not returned; read them on demand with read_global_skill.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          category: { type: 'string', description: 'Optional category id granted to this seat.' },
+          keyword: { type: 'string', description: 'Optional keyword matched against id/name/summary/whenToUse.' },
+        },
+      },
+      isConcurrencySafe: () => true,
+      run: (args, _exec, scope) => deps.listGlobalSkills?.(args, scope)
+        ?? { ok: false, code: 'unavailable', detail: 'global Skill library is not available in this execution' },
+    },
+    {
+      name: 'read_global_skill',
+      roles: ROLES.read_global_skill,
+      description: 'Read one global Skill body, or one reference file, only if that Skill belongs to a category granted to your current project seat. Existing path traversal checks still apply.',
+      parameters: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['skillId'],
+        properties: {
+          skillId: { type: 'string', description: 'Skill id from list_global_skills.' },
+          referencePath: { type: 'string', description: 'Optional path under the skill directory, e.g. references/checklist.md.' },
+        },
+      },
+      isConcurrencySafe: () => true,
+      run: (args, _exec, scope) => deps.readGlobalSkill?.(args, scope)
+        ?? { ok: false, code: 'unavailable', detail: 'global Skill library is not available in this execution' },
+    },
+    {
       name: 'publish_project_skill',
       roles: ROLES.publish_project_skill,
       description: 'Commander only: create or revise a project-scoped reusable method after loading "project-skill-authoring". After goal completion, requires user approval from offer_project_skill and sourceRefs. Enforces expectedVersion CAS and mutationId idempotency.',
@@ -532,7 +598,10 @@ export function buildToolDefinitions(runtime, deps = {}) {
         type: 'object',
         additionalProperties: false,
         required: ['taskId'],
-        properties: { taskId: { type: 'string', description: 'Task id.' } },
+        properties: {
+          taskId: { type: 'string', description: 'Task id.' },
+          projectId: { type: 'string', description: 'Optional project id. When provided it must match the current seat lease; otherwise the call fails with project_mismatch.' },
+        },
       },
       run: (args, _exec, scope) => runtime.readMemberTask(args, scope.teamSessionId, scope),
     },
@@ -772,6 +841,25 @@ export const COMMANDER_TOOL_SCHEMAS = schemasForRole('commander')
 export const WORKER_TOOL_SCHEMAS = schemasForRole('worker')
 export const REVIEWER_TOOL_SCHEMAS = schemasForRole('reviewer')
 
+/**
+ * 自由会话唯一的受管工具：只提出项目选择，不创建任务、不派发、不读取项目私有内容。
+ * 该 schema 由桌面会话直接注入，不进入角色工具集（自由会话没有项目角色）。
+ */
+export const HUB_TOOL_SCHEMAS = Object.freeze([
+  Object.freeze({
+    type: 'function',
+    name: 'request_project_binding',
+    description: 'Free chat only: when the user asks another Agent to take on work but this conversation is not bound to a project, request a project choice from the user. This creates no task, no dispatch and no project access. The user picks one existing project where this agent is the commander; the app then reopens or reuses that project conversation and submits the original message there once.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        reason: { type: 'string', description: 'Short reason the work needs a project, e.g. the requested split of responsibilities.' },
+      },
+    },
+  }),
+])
+
 function canUseTool(def, scope) {
   return Boolean(scope && def.roles.includes(scope.roleKind) && (!def.whenBound || (scope.taskId && scope.executionId)))
 }
@@ -790,7 +878,7 @@ export async function executeMemberToolCall(runtime, scope, toolName, rawArgs = 
   return await def.run(args, null, scope)
 }
 
-export function registerConcertoTools(ctx, runtime, { scopeOf, submitDecision, dispatchTask, dispatchTasksBatch, dispatchReview, inspectTeamCapabilities, inspectMemberCapability, offerProjectSkill, requestReviewExemption, askQuestion, askMemberQuestionUser } = {}) {
+export function registerConcertoTools(ctx, runtime, { scopeOf, submitDecision, dispatchTask, dispatchTasksBatch, dispatchReview, inspectTeamCapabilities, inspectMemberCapability, offerProjectSkill, requestReviewExemption, askQuestion, askMemberQuestionUser, listGlobalSkills, readGlobalSkill } = {}) {
   const scopeFor = (activation, note = true) => {
     const session = activation?.agent?.session
     const scope = typeof scopeOf === 'function' ? scopeOf(session) : null
@@ -816,6 +904,8 @@ export function registerConcertoTools(ctx, runtime, { scopeOf, submitDecision, d
     requestReviewExemption,
     askQuestion,
     askMemberQuestionUser,
+    listGlobalSkills,
+    readGlobalSkill,
   })
 
   const disposers = []

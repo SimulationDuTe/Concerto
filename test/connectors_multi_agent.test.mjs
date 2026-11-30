@@ -356,7 +356,7 @@ test('Host registers Antigravity, Claude, Codex, Gemini, and OpenCode connectors
   await routes.get('/concerto/connectors')(reqStream, { writeHead(s) { status = s }, end(txt) { body = JSON.parse(txt) } })
   assert.equal(status, 200)
   const ids = body.connectors.map((c) => c.id)
-  assert.deepEqual(ids, ['antigravity', 'claude', 'codex', 'gemini', 'opencode'])
+  assert.deepEqual(ids, ['antigravity', 'claude', 'codex', 'gemini', 'opencode', 'dsh', 'cursor', 'kiro'])
   const agy = body.connectors.find((c) => c.id === 'antigravity')
   assert.equal(agy.protocol, 'acp')
   assert.equal(agy.capabilities.dynamicTools, true)

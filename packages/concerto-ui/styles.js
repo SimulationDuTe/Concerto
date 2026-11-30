@@ -853,6 +853,17 @@ export const TEAM_CSS = `
     transition: border-color var(--cc-dur) var(--cc-ease), box-shadow var(--cc-dur) var(--cc-ease);
   }
   .concerto-bento-item > .concerto-card:hover { border-color: var(--cc-border-strong); }
+  /* 聊天内就地展开的固定版本图表：复用 Renderer，但不叠加第二层卡片外观。 */
+  .concerto-card--embedded {
+    border: 0;
+    border-radius: 0;
+    padding: 0;
+    background: transparent;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    box-shadow: none;
+  }
+  .concerto-card--embedded .concerto-card-head { margin-bottom: var(--cc-space-2); }
   @keyframes concerto-flash {
     0%, 35% { box-shadow: 0 0 0 3px color-mix(in srgb, var(--cc-accent) 45%, transparent); }
     100% { box-shadow: 0 0 0 0 transparent; }

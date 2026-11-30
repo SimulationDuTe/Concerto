@@ -288,7 +288,7 @@ test('mcp gateway lazily starts stdio upstreams, recycles idle children, and ref
       'concerto_read_skill',
       'concerto_search_global_tools',
     ])
-    const proposed = tools.find((tool) => tool.name === 'concerto_propose_global_import').handler('antigravity', {
+    const proposed = await tools.find((tool) => tool.name === 'concerto_propose_global_import').handler('antigravity', {
       skills: [{ id: 'proposed-only', name: '提案预览', category: 'thinking-modes', summary: '不落盘', content: '# 仅预览\n' }],
     })
     assert.equal(proposed.ok, true)
@@ -297,7 +297,7 @@ test('mcp gateway lazily starts stdio upstreams, recycles idle children, and ref
     assert.equal(registry.getSkill('proposed-only').ok, false, '提案工具只能预览，绝不能未经确认自动写盘')
     const listSkills = await tools.find((tool) => tool.name === 'concerto_list_skills').handler('antigravity', {})
     assert.equal(Array.isArray(listSkills.skills), true)
-    const escaped = tools.find((tool) => tool.name === 'concerto_read_skill').handler('antigravity', { skillId: 'nope', referencePath: '../x' })
+    const escaped = await tools.find((tool) => tool.name === 'concerto_read_skill').handler('antigravity', { skillId: 'nope', referencePath: '../x' })
     assert.equal(escaped.ok, false)
 
     gateway.close()
