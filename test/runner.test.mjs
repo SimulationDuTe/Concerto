@@ -231,16 +231,37 @@ test('runner: dispatch moves task to running, completed turn awaits acceptance',
   assert.ok(task.events.length >= 1)
 })
 
-test('runner: failed execution blocks the task', async () => {
+test('runner: failed execution without a submitted result fails the task without an empty result', async () => {
   const rt = createTeamRuntime()
   const taskId = seedTask(rt)
-  const runner = makeRunner(rt, { ok: false, status: 'failed', code: 'execution_failed', detail: 'boom' })
+  const runner = makeRunner(rt, { ok: false, status: 'failed', code: 'provider_unavailable', detail: 'provider credits exhausted' })
 
   runner.dispatch({ sessionId: S, taskId, connector: 'fake' })
   await tick()
   const task = rt.getTask({ taskId }, S).task
-  assert.equal(task.state, 'blocked')
-  assert.equal(task.result.summary, 'boom')
+  assert.equal(task.state, 'failed')
+  assert.equal(task.result, null)
+  assert.match(task.blockedReason, /provider credits exhausted/)
+  assert.equal(rt.getStatus(S).events.some((event) => event.type === 'result.submitted'), false)
+  assert.equal(rt.nextAutomaticReview(S), null)
+  const failed = rt.getStatus(S).events.find((event) => event.type === 'execution.failed' && event.taskId === taskId)
+  assert.equal(failed.payload.resultMissing, true)
+  assert.equal(failed.payload.taskState, 'failed')
+})
+
+test('runner: completed turn without text or a submitted result cannot open review', async () => {
+  const rt = createTeamRuntime()
+  const taskId = seedTask(rt, { requiresReview: true })
+  const runner = makeRunner(rt, { ok: true, status: 'completed', text: '' })
+
+  runner.dispatch({ sessionId: S, taskId, connector: 'fake' })
+  await tick()
+  const task = rt.getTask({ taskId }, S).task
+  assert.equal(task.state, 'failed')
+  assert.equal(task.result, null)
+  assert.equal(rt.nextAutomaticReview(S), null)
+  assert.equal(rt.getStatus(S).events.some((event) => event.type === 'result.submitted'), false)
+  assert.match(task.blockedReason, /未提交有效结果/)
 })
 
 test('runner: requiresReview task lands in review', async () => {

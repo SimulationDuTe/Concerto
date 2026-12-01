@@ -3357,7 +3357,36 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
         current.result.outcome = 'approval_denied'
         appendEvent(scope, 'task.blocked', { reason: 'approval_denied' }, undefined, taskId, executionId)
       }
-      if (task.result?.executionId === executionId) {
+      const hasCurrentResult = task.result?.executionId === executionId
+      const text = typeof outcome.text === 'string' ? outcome.text.trim() : ''
+      // A failed native turn is not a delivery, and a completed turn with no result and
+      // no text is not one either. Never manufacture an empty result that can enter review.
+      const unusableDelivery = !hasCurrentResult &&
+        (outcome.status === 'failed' || (outcome.status === 'completed' && text.length === 0))
+      if (unusableDelivery) {
+        const detail = String(outcome.detail ?? '').trim()
+        const reason = outcome.status === 'failed'
+          ? `执行失败，未产生可审查交付${detail ? `：${detail}` : ''}；工作区已保留，可复检后改派或新建任务。`
+          : '执行已结束，但未提交有效结果且没有可审查文本；工作区已保留，可复检后改派或新建任务。'
+        const moved = transitionTask(task, { type: 'execution_failed', hasUnconfirmedSideEffects: false })
+        if (moved.kind !== 'ok') {
+          // A later result may have changed the task while the native turn was settling.
+          if (hasCurrentResult) {
+            appendEvent(scope, 'execution.settled', outcome, undefined, taskId, executionId)
+            return { ok: true, state: task.state }
+          }
+          return fail(moved.code, moved.detail)
+        }
+        task.state = moved.next
+        task.blockedReason = reason
+        task.updatedAt = new Date().toISOString()
+        execution.failureReason = reason
+        execution.resultMissing = true
+        if (execution.result === undefined) execution.result = null
+        appendEvent(scope, 'execution.failed', { ...outcome, taskState: task.state, resultMissing: true, reason }, undefined, taskId, executionId)
+        return { ok: true, state: task.state }
+      }
+      if (hasCurrentResult) {
         blockDeniedResult()
         appendEvent(scope, 'execution.settled', outcome, undefined, taskId, executionId)
         return { ok: true, state: task.state }
