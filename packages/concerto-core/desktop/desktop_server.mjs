@@ -27,6 +27,7 @@ import {
   registerConcertoTools,
 } from '../runtime/tools.mjs'
 import { buildCloseoutReport } from '../domain/closeout_report.mjs'
+import { resolveReviewApprovals } from '../domain/approval_rules.mjs'
 import { checkApiEndpoint, listApiModels } from '../connector/commander-runner.mjs'
 import { DEFAULT_RUNTIME_PATH } from '../runtime/runtime_storage.mjs'
 import { registerConcertoRoutes } from '../runtime/routes.mjs'
@@ -2146,7 +2147,7 @@ export function createDesktopApp(options = {}) {
         cwd: resolvedCwd,
         ...(reviewWorktree ? { worktree: reviewWorktree } : {}),
         ...(reviewFallback ? { worktreeFallback: reviewFallback } : {}),
-        approvals: input.approvals ?? 'ask',
+        approvals: resolveReviewApprovals(input, automatic),
         ...(input.skillRefs !== undefined ? { requestedSkillRefs: input.skillRefs } : {}),
         ...(skillDeliveries.length > 0 ? { skillDeliveries } : {}),
         ...(typeof input.taskContext === 'string' && input.taskContext.trim() !== '' ? { taskContext: input.taskContext.trim() } : {}),

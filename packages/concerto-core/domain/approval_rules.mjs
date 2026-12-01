@@ -12,6 +12,11 @@ export function isUnsafeAutoApprovalCommand(cmd) {
   return SHELL_METACHAR_RE.test(cmd) || DANGEROUS_SHELL_RE.test(cmd)
 }
 
+export function resolveReviewApprovals(input, automatic) {
+  if (input?.approvals && ['ask', 'accept', 'decline'].includes(input.approvals)) return input.approvals
+  return automatic?.pending ? 'accept' : 'ask'
+}
+
 export function normalizeApprovalRules(raw) {
   const autoApproveReadonly = Boolean(raw?.autoApproveReadonly)
   const whitelist = Array.isArray(raw?.commandWhitelist)

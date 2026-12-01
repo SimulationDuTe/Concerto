@@ -17,6 +17,7 @@ import { removeGitWorktree } from '../packages/concerto-core/runtime/workspace_s
 import { resolveDelegationState, delegationPendingText } from '../packages/concerto-ui/delegation_evidence.js'
 import { projectTodoItems } from '../packages/concerto-ui/project_projection.js'
 import { buildExecutionMapGraph } from '../packages/concerto-core/domain/execution_map.mjs'
+import { resolveReviewApprovals } from '../packages/concerto-core/domain/approval_rules.mjs'
 
 const platformScope = (path) => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path)
 const quiet = { info() {}, warn() {}, error() {}, debug() {} }
@@ -394,4 +395,12 @@ test('D：两条执行分别交卷，审查绑定各自 executionId/resultId；�
   const todos = projectTodoItems(final)
   assert.equal(todos.filter((item) => item.taskId === aTask).length, 1)
   assert.equal(todos.filter((item) => item.taskId === bTask).length, 1)
+})
+
+test('automatic review inherits accept while manual review keeps ask', () => {
+  const pending = { pending: { executionId: 'exec-worker', resultId: 'result-worker' } }
+  assert.equal(resolveReviewApprovals({}, pending), 'accept')
+  assert.equal(resolveReviewApprovals({}, null), 'ask')
+  assert.equal(resolveReviewApprovals({ approvals: 'decline' }, pending), 'decline')
+  assert.equal(resolveReviewApprovals({ approvals: 'ask' }, pending), 'ask')
 })
