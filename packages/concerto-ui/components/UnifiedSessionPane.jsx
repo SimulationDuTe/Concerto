@@ -751,7 +751,7 @@ export default function UnifiedSessionPane({
   const resumeInfo = describeResumeStatus(session)
   const caps = session?.capabilities ?? agent?.connectorCapabilities ?? null
   const pendingReqs = (session?.pendingRequests ?? []).filter((r) => r.status === 'pending')
-  const lastUserMsg = [...(session?.messages ?? [])].reverse().find((m) => m.role === 'user')
+  const lastUserMsg = [...(session?.messages ?? [])].reverse().find((m) => m.role === 'user' && m.origin !== 'plan-resume')
   const allProjectGroups = React.useMemo(
     () => groupSessionsByProject({ sessions, nativeSessions, hideTempDirs: false }),
     [sessions, nativeSessions],
@@ -1133,7 +1133,7 @@ export default function UnifiedSessionPane({
                 ) : null}
               </div>
             ) : (
-              (session.messages ?? []).map((msg) => (
+              (session.messages ?? []).filter((msg) => !(msg.role === 'user' && msg.origin === 'plan-resume')).map((msg) => (
                 <article
                   key={msg.id}
                   className="cc-session-msg"

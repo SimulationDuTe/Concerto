@@ -79,6 +79,7 @@ import {
 } from './mcp_config_injector.mjs'
 import { createDesktopMcpHub } from './mcp_hub.mjs'
 import { createDesktopSessionManager } from './session_manager.mjs'
+import { createPlanResumeCoordinator } from './plan_resume.mjs'
 import { createGlobalRegistry, normalizeMounts } from './global_registry.mjs'
 import { resolveSeatResourceAccess, roleInProject } from './resource_access.mjs'
 import { createSkillJunctions } from './skill_junction.mjs'
@@ -1421,30 +1422,24 @@ export function createDesktopApp(options = {}) {
   const approveRunPlan = async (input) => {
     const owned = ownedRun(input)
     if (!owned.ok) return owned
-    const { teamSessionId, sessionId } = owned.scope
-    const approved = runtime.approvePlan(teamSessionId, input, { kind: 'user', id: 'local-owner' })
-    if (!approved.confirmedNow || approved.replayed) return approved
-
-    const { proposalId, planRef } = approved.planGate
-    const ref = `${planRef.type}:${planRef.id}@v${planRef.version}`
-    const kickoffText = `[Concerto 开工确认] 用户在团队页确认了计划 ${ref}（提案 ${proposalId}）。请先调用 get_team_status。只有 planGate.status 为 approved、proposalId 与本通知一致且目标尚未结项时，才按该计划继续创建和派发尚未安排的任务。请检查暂停状态。`
-    let commanderWake = 'manual'
-    const controller = safeGet('sessionController')
-    if (typeof controller?.prompt === 'function') {
-      try {
-        const ack = await controller.prompt({
-          requestId: `req-kickoff-${proposalId}`,
-          sessionId,
-          mode: 'queue',
-          content: [{ type: 'text', text: kickoffText }],
-        }, new AbortController().signal)
-        if (ack?.accepted === true) commanderWake = 'accepted'
-      } catch (error) {
-        host.logger.warn(error)
-      }
-    }
-    const wake = runtime.recordPlanWake(teamSessionId, proposalId, commanderWake)
-    return wake.ok ? { ...approved, planGate: wake.planGate } : approved
+    const { teamSessionId } = owned.scope
+    const project = workspaceStore.listProjects().find((item) => item.runId === teamSessionId) ?? null
+    const out = await planResume.approve({
+      teamSessionId,
+      project,
+      sourceSessionId: String(input?.sessionId ?? ''),
+      proposalId: String(input?.proposalId ?? ''),
+      commandId: input?.commandId,
+      actor: { kind: 'user', id: 'local-owner' },
+    })
+    if (!out?.ok) return out
+    // 兼容既有界面字段：manual 仅表示本轮没有可启动的受管续接。
+    const status = out.planGate?.resume?.status
+    const commanderWake = ['started', 'runtime'].includes(status)
+      ? 'accepted'
+      : (status === 'deferred' ? 'deferred' : 'manual')
+    const wake = runtime.recordPlanWake(teamSessionId, out.planGate.proposalId, commanderWake)
+    return wake.ok ? { ...out, planGate: wake.planGate } : out
   }
 
   const setRunDispatchLimits = (input) => {
@@ -3082,6 +3077,8 @@ export function createDesktopApp(options = {}) {
     const hostSessionId = String(scope?.sessionId ?? '').trim()
     const desktopSessionId = String(scope?.desktopSessionId ?? '').trim()
     const turnId = String(scope?.turnId ?? '').trim()
+    // 自动续接回合把任务写回原消息的来源轮次，卡片仍挂在用户最初那次分工下。
+    const delegationTurnId = String(scope?.delegationTurnId ?? turnId).trim()
     const memberId = typeof input?.memberId === 'string' ? input.memberId.trim() : ''
     if (!projectId || !hostSessionId || !scope?.teamSessionId) {
       return { ok: false, code: 'unauthorized', detail: 'delegate_task 只能在已绑定项目的指挥者会话中调用' }
@@ -3140,12 +3137,12 @@ export function createDesktopApp(options = {}) {
     const digest = createHash('sha256').update(JSON.stringify({
       memberId, title, objective, acceptance, constraints, dependsOn,
     })).digest('hex').slice(0, 16)
-    const sourceBase = `delegate-${projectId}-${project.sessionId}-${turnId}-${digest}`
+    const sourceBase = `delegate-${projectId}-${project.sessionId}-${delegationTurnId}-${digest}`
     const source = {
       projectId,
       sessionId: project.sessionId,
       ...(desktopSessionId ? { desktopSessionId } : {}),
-      turnId,
+      turnId: delegationTurnId,
       decisionId: `${sourceBase}:create`,
       commandId: `${sourceBase}:dispatch`,
       ...(scope?.externalClient && typeof scope.externalClient === 'object'
@@ -3162,7 +3159,7 @@ export function createDesktopApp(options = {}) {
     const persistDelegationRequest = (status, extra = {}) => {
       if (!desktopSessionId) return
       const live = sessionManager?.get?.(desktopSessionId)
-      const message = live?.session?.messages?.find((m) => m.role === 'user' && m.turnId === turnId)
+      const message = live?.session?.messages?.find((m) => m.role === 'user' && m.turnId === delegationTurnId)
       if (!message) return
       const request = {
         requestId: source.decisionId,
@@ -3173,7 +3170,7 @@ export function createDesktopApp(options = {}) {
         acceptance,
         constraints,
         dependsOn,
-        turnId,
+        turnId: delegationTurnId,
         status,
         ...(extra.taskId ? { taskId: extra.taskId } : {}),
         ...(extra.detail ? { detail: extra.detail } : {}),
@@ -3185,7 +3182,7 @@ export function createDesktopApp(options = {}) {
         sessionManager.publish({
           type: 'delegation.request.updated',
           sessionId: desktopSessionId,
-          turnId,
+          turnId: delegationTurnId,
           messageId: message.id,
           request,
         })
@@ -3759,6 +3756,9 @@ export function createDesktopApp(options = {}) {
           roleKind: liveRole,
           memberId: session.agentId,
           turnId,
+          ...(context?.resumeOf && typeof context.resumeOf === 'object'
+            ? { resumeOf: context.resumeOf, delegationTurnId: String(context.resumeOf.sourceTurnId || turnId) }
+            : {}),
           ...(targetTaskId ? { taskId: targetTaskId } : {}),
           ...(activeExec?.executionId ? { executionId: activeExec.executionId } : {}),
         }
@@ -3775,6 +3775,18 @@ export function createDesktopApp(options = {}) {
     resolveAgentConnector: resolveAgentConnectorId,
     resolveProjectTools: resolveProjectSessionTools,
     logger,
+  })
+
+  const planResume = createPlanResumeCoordinator({
+    runtime,
+    sessionManager,
+    listProjects: () => workspaceStore.listProjects(),
+    triggerAutoCascade,
+    logger,
+  })
+  const unsubscribePlanResume = sessionManager.subscribe((event) => {
+    if (event?.type !== 'turn.completed' || !event.sessionId) return
+    planResume.retrySession(event.sessionId).catch((error) => logger?.warn?.('[plan-resume] retry failed', String(error?.message || error)))
   })
 
   /* ------------------------------------------------------------------ */
@@ -5829,6 +5841,7 @@ export function createDesktopApp(options = {}) {
     if (disposed) return
     disposed = true
     disposing = true
+    try { unsubscribePlanResume() } catch { /* ignore */ }
     try { uiActionBridge.dispose() } catch { /* ignore */ }
     try { runner.dispose() } catch { /* ignore */ }
     try { sessionManager.closeAll().catch(() => { /* ignore */ }) } catch { /* ignore */ }
@@ -5873,6 +5886,7 @@ export function createDesktopApp(options = {}) {
     win32Bridge,
     mcpHub,
     sessionManager,
+    planResume,
     readSession: readDesktopSession,
     // 项目页按 desk-* 入口会话读取团队快照；测试与深链复用同一条恢复逻辑。
     sessionInfo,
@@ -5948,6 +5962,11 @@ export async function createDesktopServer(options = {}) {
   const port = typeof address === 'object' && address ? address.port : 0
   app.mcpHub.setBaseUrl(`http://127.0.0.1:${port}`)
   app.mcpGateway.setHubUrl(`http://127.0.0.1:${port}${app.apiBase}/mcp`)
+
+  // 批准后重启：由持久 planGate.resume 恢复同一续接记录，不依赖 UI 再次点击。
+  setTimeout(() => {
+    app.planResume.reconcileAll().catch((error) => logger?.warn?.('[plan-resume] boot reconcile failed', String(error?.message || error)))
+  }, 250).unref?.()
 
   /**
    * 端点发现文件：<stateDir>/hub.json + <stateDir>/bin/concerto-mcp-proxy.mjs。

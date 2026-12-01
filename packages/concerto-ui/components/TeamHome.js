@@ -1544,13 +1544,27 @@ export function ConcertoTeamView({ sessionId, openView, sessionInfo = null, embe
 
   function renderPlanConfirmation() {
     if (!planGate?.planRef || snapshot.goalCompletion) return null
-    const { planRef, proposalId, status, commanderWake } = planGate
+    const { planRef, proposalId, status, commanderWake, resume } = planGate
     const label = `${planRef.title} v${planRef.version}`
+    const resumeStatus = resume?.status || ''
+    const resumeMessage = resumeStatus === 'started' ? '已确认开工，已自动续接指挥官'
+      : resumeStatus === 'runtime' ? '已确认开工，Runtime 已自动继续派发'
+        : resumeStatus === 'starting' ? '已确认开工，正在自动续接…'
+          : resumeStatus === 'deferred' ? `已确认开工，自动续接暂缓：${resume?.detail || '指挥官当前忙碌'}`
+            : resumeStatus === 'blocked' ? `已确认开工，自动续接受阻：${resume?.detail || resume?.reason || '请重试'}`
+              : null
     const message = status === 'pending' ? '等待确认开工'
       : status === 'stale' ? '计划已更新，等待指挥者提交新版本'
-        : commanderWake === 'accepted' ? '已确认开工，续接消息已提交'
-          : commanderWake === 'manual' ? '已确认开工，请在对话中手动继续' : '已确认开工'
-    return h('section', { className: 'concerto-feedback concerto-plan-confirmation', 'data-state': status, 'aria-label': '开工计划' },
+        : resumeMessage || (commanderWake === 'accepted' ? '已确认开工，续接消息已提交'
+          : commanderWake === 'deferred' ? '已确认开工，等待指挥官空闲后自动继续'
+            : commanderWake === 'manual' ? '已确认开工，请在对话中手动继续' : '已确认开工')
+    const canRetry = status === 'approved' && ['deferred', 'blocked'].includes(resumeStatus)
+    return h('section', {
+      className: 'concerto-feedback concerto-plan-confirmation',
+      'data-state': status,
+      'data-concerto-plan-resume': resumeStatus || 'none',
+      'aria-label': '开工计划',
+    },
       h('span', { role: 'status' }, h('strong', null, label), ' · ', message),
       h('div', { className: 'concerto-plan-actions' },
         h('button', {
@@ -1564,11 +1578,17 @@ export function ConcertoTeamView({ sessionId, openView, sessionInfo = null, embe
           disabled: !canAct,
           onClick: () => command('/runs/approve-plan', { proposalId }),
         }, `确认开工 v${planRef.version}`),
+        canRetry && info.roleKind === 'commander' && h('button', {
+          type: 'button',
+          className: 'concerto-btn concerto-btn--primary',
+          disabled: !canAct,
+          onClick: () => command('/runs/approve-plan', { proposalId }),
+        }, '重试续接'),
         status === 'approved' && openView && h('button', {
           type: 'button',
           className: 'concerto-btn',
           onClick: () => openView('chat'),
-        }, commanderWake === 'accepted' ? '查看指挥者对话' : '回到对话继续')))
+        }, ['started', 'runtime'].includes(resumeStatus) ? '查看指挥者对话' : '回到对话继续')))
   }
 
   function renderHeroActionsMenu() {

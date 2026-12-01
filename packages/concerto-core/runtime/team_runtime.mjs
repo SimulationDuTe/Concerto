@@ -2742,10 +2742,46 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     })
   }
 
-  function approvePlan(scope, { proposalId, commandId }, actor) {
+  function cleanPlanResume(value) {
+    if (!value || typeof value !== 'object') return null
+    const status = ['pending', 'starting', 'started', 'runtime', 'deferred', 'blocked'].includes(value.status)
+      ? value.status
+      : 'pending'
+    const out = {
+      proposalId: String(value.proposalId ?? '').slice(0, 160),
+      planRef: value.planRef && typeof value.planRef === 'object'
+        ? {
+          type: String(value.planRef.type ?? '').slice(0, 40),
+          id: String(value.planRef.id ?? '').slice(0, 120),
+          title: String(value.planRef.title ?? '').slice(0, 200),
+          version: Number.isInteger(value.planRef.version) ? value.planRef.version : 0,
+        }
+        : null,
+      projectId: String(value.projectId ?? '').slice(0, 120),
+      runId: String(value.runId ?? '').slice(0, 120),
+      sourceSessionId: String(value.sourceSessionId ?? '').slice(0, 160),
+      sourceAgentId: String(value.sourceAgentId ?? '').slice(0, 120),
+      sourceTurnId: String(value.sourceTurnId ?? '').slice(0, 120),
+      sourceMessageId: String(value.sourceMessageId ?? '').slice(0, 120),
+      sourceMissing: String(value.sourceMissing ?? '').slice(0, 80),
+      status,
+      attempt: Number.isInteger(value.attempt) && value.attempt >= 0 ? value.attempt : 0,
+      turnId: String(value.turnId ?? '').slice(0, 120),
+      messageId: String(value.messageId ?? '').slice(0, 120),
+      reason: String(value.reason ?? '').slice(0, 120),
+      detail: String(value.detail ?? '').slice(0, 600),
+      dispatchedTaskIds: Array.isArray(value.dispatchedTaskIds)
+        ? value.dispatchedTaskIds.map((id) => String(id).slice(0, 120)).slice(0, 50)
+        : [],
+      updatedAt: String(value.updatedAt ?? '') || new Date().toISOString(),
+    }
+    return out
+  }
+
+  function approvePlan(scope, { proposalId, commandId, resume }, actor) {
     if (actor?.kind !== 'user') return fail('unauthorized', 'only the user can confirm a plan')
     if (typeof proposalId !== 'string' || !proposalId) return fail('invalid', 'proposalId required')
-    return command(scope, commandId, { type: 'approve_plan', proposalId }, () => {
+    return command(scope, commandId, { type: 'approve_plan', proposalId, resume: resume ?? null }, () => {
       const state = stateOf(scope)
       const gate = planGateOf(state)
       if (state.goalCompletion) return fail('precondition_failed', 'goal is already complete')
@@ -2753,7 +2789,15 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
         return fail('stale', '待确认的计划已变更，请刷新后查看当前版本。')
       }
       if (gate.status === 'pending') {
-        state.planApproval = { ...state.planApproval, approvedAt: new Date().toISOString(), approvedBy: actor }
+        const persisted = resume && typeof resume === 'object'
+          ? cleanPlanResume({ ...resume, proposalId, planRef: state.planApproval.planRef, status: 'pending' })
+          : null
+        state.planApproval = {
+          ...state.planApproval,
+          approvedAt: new Date().toISOString(),
+          approvedBy: actor,
+          ...(persisted ? { resume: persisted } : {}),
+        }
         appendEvent(scope, 'plan.approved', state.planApproval, actor)
         return { ok: true, confirmedNow: true, planGate: planGateOf(state) }
       }
@@ -2766,6 +2810,44 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     if (state.planApproval?.proposalId !== proposalId) return fail('stale', 'plan proposal changed')
     state.planApproval = { ...state.planApproval, commanderWake }
     return { ok: true, planGate: planGateOf(state) }
+  }
+
+  /**
+   * 记录批准后的唯一续接记录。同一 proposal 只允许一个 started/runtime 终态；
+   * 并发 claim 与事件重放返回同一记录，不会产生第二个回合。
+   */
+  function recordPlanResume(scope, { proposalId, status, attempt, turnId, messageId, reason, detail, dispatchedTaskIds, commandId } = {}, actor = { kind: 'runtime', id: 'plan-resume' }) {
+    if (typeof proposalId !== 'string' || !proposalId) return fail('invalid', 'proposalId required')
+    if (!['pending', 'starting', 'started', 'runtime', 'deferred', 'blocked'].includes(status)) {
+      return fail('invalid', 'invalid resume status')
+    }
+    const state = stateOf(scope)
+    if (state.planApproval?.proposalId !== proposalId) return fail('stale', 'plan proposal changed')
+    if (!state.planApproval.approvedAt) return fail('precondition_failed', 'plan is not approved')
+    const current = cleanPlanResume(state.planApproval.resume ?? { proposalId, planRef: state.planApproval.planRef, status: 'pending' })
+    if (['started', 'runtime'].includes(current.status)) {
+      return { ok: true, replayed: true, planGate: planGateOf(state) }
+    }
+    if (status === 'starting' && current.status === 'starting') {
+      return { ok: true, replayed: true, planGate: planGateOf(state) }
+    }
+    if (status === 'pending' && current.status === 'started') {
+      return { ok: true, replayed: true, planGate: planGateOf(state) }
+    }
+    const next = cleanPlanResume({
+      ...current,
+      status,
+      ...(Number.isInteger(attempt) ? { attempt } : {}),
+      ...(turnId !== undefined ? { turnId } : {}),
+      ...(messageId !== undefined ? { messageId } : {}),
+      ...(reason !== undefined ? { reason } : {}),
+      ...(detail !== undefined ? { detail } : {}),
+      ...(Array.isArray(dispatchedTaskIds) ? { dispatchedTaskIds } : {}),
+      updatedAt: new Date().toISOString(),
+    })
+    state.planApproval = { ...state.planApproval, resume: next }
+    appendEvent(scope, 'plan.resume', next, actor)
+    return { ok: true, replayed: false, planGate: planGateOf(state) }
   }
 
   function haltTeam(scope, { paused, commandId }, actor) {
@@ -4368,6 +4450,7 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     recordCommanderActivity,
     approvePlan: transaction(approvePlan),
     recordPlanWake: transaction(recordPlanWake),
+    recordPlanResume: transaction(recordPlanResume),
     offerCloseoutSkill: transaction(offerCloseoutSkill),
     settleCloseoutSkill: transaction(settleCloseoutSkill),
     reviewFeedback: transaction(reviewFeedback),

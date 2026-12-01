@@ -99,6 +99,8 @@ function sanitizeMessage(raw) {
     error: typeof raw.error === 'string' ? raw.error : '',
     toolEvents: Array.isArray(raw.toolEvents) ? raw.toolEvents.slice(-MAX_TOOL_EVENTS_PER_MSG) : [],
     ...(typeof raw.transferId === 'string' && raw.transferId ? { transferId: raw.transferId } : {}),
+    ...(typeof raw.origin === 'string' && raw.origin ? { origin: raw.origin } : {}),
+    ...(raw.resumeOf && typeof raw.resumeOf === 'object' ? { resumeOf: structuredClone(raw.resumeOf) } : {}),
     ...(raw.delegationRequest && typeof raw.delegationRequest === 'object' ? { delegationRequest: raw.delegationRequest } : {}),
     ...(raw.bindingRequest && typeof raw.bindingRequest === 'object' ? { bindingRequest: raw.bindingRequest } : {}),
     createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : nowIso(),
@@ -512,6 +514,10 @@ export function createDesktopSessionManager({
 
     const turnId = `turn-${randomUUID().slice(0, 8)}`
     const at = nowIso()
+    const origin = typeof input.origin === 'string' && input.origin ? input.origin.trim().slice(0, 40) : ''
+    const resumeOf = input.resumeOf && typeof input.resumeOf === 'object'
+      ? structuredClone(input.resumeOf)
+      : null
     const userMessage = {
       id: `msg-${randomUUID().slice(0, 8)}`,
       role: 'user',
@@ -521,6 +527,8 @@ export function createDesktopSessionManager({
       error: '',
       toolEvents: [],
       ...(transferId ? { transferId } : {}),
+      ...(origin ? { origin } : {}),
+      ...(resumeOf ? { resumeOf } : {}),
       createdAt: at,
       updatedAt: at,
     }
@@ -545,6 +553,7 @@ export function createDesktopSessionManager({
       session.phase = 'turn.sent'
       liveEntry.turnId = turnId
       liveEntry.assistantMessageId = assistantMessage.id
+      liveEntry.resumeOf = resumeOf
       liveEntry.waitingNextTurn = false
       const resolver = liveEntry.resolveNextTurn
       liveEntry.resolveNextTurn = null
@@ -599,6 +608,7 @@ export function createDesktopSessionManager({
       pid: null,
       turnId,
       assistantMessageId: assistantMessage.id,
+      resumeOf,
       waitingNextTurn: false,
       resolveNextTurn: null,
       closing: false,
@@ -833,6 +843,7 @@ export function createDesktopSessionManager({
           onToolCall: (name, args) => projectBinding.onToolCall(name, args, {
             sessionId: session.id,
             turnId: entry.turnId,
+            resumeOf: entry.resumeOf ?? null,
             status: session.status,
           }),
         } : {}),
