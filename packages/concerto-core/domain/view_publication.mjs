@@ -43,6 +43,13 @@ const dataByType = {
   diagram: graph,
   board: graph,
 }
+// Runtime accepts a mindmap with either a tree or Markdown. Keep the tool union
+// disjoint: an unconstrained mindmap branch matches every object and makes
+// clients that enforce `oneOf` reject otherwise valid table/checklist data.
+const mindmapToolData = [
+  object({ root: treeRoot, markdown: string, semanticKind }, ['root']),
+  object({ markdown: string, semanticKind }, ['markdown']),
+]
 const metadata = {
   id: string, title: string, size, caption: string,
   taskId: linkedId, executionId: linkedId,
@@ -59,7 +66,10 @@ export const PUBLISH_VIEW_SCHEMA = object({
   layoutHints: object({ direction: choices('LR', 'TB'), criticalPath: stringList }),
   data: {
     description: 'Semantic data matching type. A mindmap can use a tree or Markdown headings and lists.',
-    oneOf: [...new Set(Object.values(dataByType))],
+    oneOf: [...new Set([
+      dataByType.table, dataByType.checklist, ...mindmapToolData,
+      dataByType.diagram, dataByType.board,
+    ])],
   },
 }, ['id', 'type', 'title', 'data'])
 

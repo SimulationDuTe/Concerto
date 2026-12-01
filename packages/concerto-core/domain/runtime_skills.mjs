@@ -141,7 +141,7 @@ export const WORKFLOW_SKILLS = Object.freeze([
   }),
   defineWorkflowSkill({
     id: 'independent-review',
-    version: 3,
+    version: 4,
     title: '独立审查与证据固定',
     description: 'Reviewer 或执行终审的 Commander 核对候选结果、引用固定版本证据并给出审查结论时使用。',
     allowedRoles: ['commander', 'reviewer'],
@@ -152,7 +152,7 @@ export const WORKFLOW_SKILLS = Object.freeze([
       '# 独立审查与证据固定',
       '1. 调用 `get_task` 核对当前 `executionId`、`result.resultId`、`acceptance` 标准与 `requiredViews`。',
       '2. 使用 `list_view_objects` / `read_view_object`（可指定 `version`）与只读检查工具核对真实证据；`checksPassed: true` 的自述不等于通过。',
-      '3. 审查发现问题、对照表或核验清单应通过 `publish_view_object` 发布为审查级对象（关联 `taskId`），不要擅自改写 Worker 拥有的源产物。',
+      '3. 审查发现问题、对照表或核验清单可选择通过 `publish_view_object` 发布为审查级对象（关联 `taskId`）；仅当 `requiredViews` 明确要求该成果时才必须发布。可选发布失败不应阻塞 `submit_review`，也不要擅自改写 Worker 拥有的源产物。',
       '4. 调用 `submit_review` 绑定精确 `taskId`、`executionId`、`resultId` 与 `evidenceRefs`（可写 `type:id@vN` 固定证据版本）；证据不足时返回 `unable` 或 `fail`，禁止伪造 `pass`。',
       '5. 独立核实 `get_task.experienceObservations` 中某条经验后，可在 `submit_review.verifiedExperienceRefs` 引用其版本，并在 `evidenceRefs` 引用对应证据。任务结论单独判断。',
     ].join('\n'),

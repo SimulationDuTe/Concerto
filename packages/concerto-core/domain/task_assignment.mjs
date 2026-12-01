@@ -212,7 +212,7 @@ export function formatTaskAssignmentPrompt(assignment, { dynamicTools = true } =
     if (roleKind === 'reviewer') {
       lines.push(
         'Read candidate artifacts and evidence (using read_view_object with pinned versions when needed) without mutating worker-owned objects.',
-        'Publish any review tables/checklists/issues via publish_view_object linked to this taskId.',
+        'Publish review tables/checklists/issues via publish_view_object linked to this taskId when useful. Publication is optional unless requiredViews explicitly asks for it; a failed optional publication must not block submit_review.',
         `When done, call submit_review with taskId "${a.taskId}", executionId "${a.reviewTarget?.executionId || ''}", resultId "${a.reviewTarget?.resultId || ''}", verdict ("pass"|"fail"|"unable"), reason, and evidenceRefs.`,
         'Cite the pinned delivery references you actually checked. For a text-only delivery cite result:<resultId>.',
         EXPERIENCE_REVIEW_GUIDANCE,

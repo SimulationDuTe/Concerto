@@ -14,6 +14,7 @@ import { parseMarkdownToMindmap, layoutMindmapTree, layoutDiagram, defaultPrevie
 import { preferredRendererSize } from '../packages/concerto-ui/components/renderers/layoutSize.js'
 import { createTeamRuntime } from '../packages/concerto-core/runtime/team_runtime.mjs'
 import { executeMemberToolCall, registerConcertoTools, WORKER_TOOL_SCHEMAS } from '../packages/concerto-core/runtime/tools.mjs'
+import { PUBLISH_VIEW_SCHEMA } from '../packages/concerto-core/domain/view_publication.mjs'
 
 test('view_objects: validates table, checklist, mindmap and rejects invalid inputs', () => {
   assert.equal(validateViewObjectInput({
@@ -51,8 +52,42 @@ test('view_objects: validates table, checklist, mindmap and rejects invalid inpu
     data: { columns: ['A', 'B'], rows: [['only-one']] },
   }).code, 'invalid')
 
+  const badChecklist = validateViewObjectInput({
+    id: 'bad-checklist',
+    type: 'checklist',
+    title: 'x',
+    data: { items: [] },
+  })
+  assert.equal(badChecklist.code, 'invalid')
+  assert.match(badChecklist.detail, /checklist\.data\.items/)
+
   assert.equal(validatePublicViewPatch({ summary: '计划已更新', pinnedRefs: [{ type: 'table', id: 'data' }] }).ok, true)
   assert.equal(validatePublicViewPatch({}).code, 'invalid')
+})
+
+test('publish_view_object schema keeps the data oneOf disjoint for ACP clients', () => {
+  const branches = PUBLISH_VIEW_SCHEMA.properties.data.oneOf
+  const accepts = (branch, value) => {
+    const required = branch.required || []
+    if (!required.every((key) => Object.hasOwn(value, key))) return false
+    if (branch.additionalProperties === false) {
+      const properties = branch.properties || {}
+      if (Object.keys(value).some((key) => !Object.hasOwn(properties, key))) return false
+    }
+    return true
+  }
+  const matches = (value) => branches.filter((branch) => accepts(branch, value))
+
+  // Every branch must be constrained; an optional-only branch overlaps every
+  // other object and breaks clients that enforce `oneOf` exactly-one semantics.
+  for (const branch of branches) {
+    assert.ok(Array.isArray(branch.required) && branch.required.length > 0, JSON.stringify(branch))
+  }
+  assert.equal(matches({ items: [{ label: 'test' }] }).length, 1)
+  assert.equal(matches({ columns: ['check', 'result'], rows: [['test', 'pass']] }).length, 1)
+  assert.equal(matches({ root: { label: 'Root' } }).length, 1)
+  assert.equal(matches({ markdown: '# Root' }).length, 1)
+  assert.equal(matches({ root: { label: 'Root' }, markdown: '# Root' }).length, 1)
 })
 
 test('runtime: viewObjects are scoped per session, versioned in-place, and persisted', () => {

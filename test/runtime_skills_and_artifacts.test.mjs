@@ -376,6 +376,14 @@ test('P1/P2 fixes: reviewer approval response, review unknown adjudication, pinn
             })
             assert.equal(wrongExecArt.ok, false)
             assert.equal(wrongExecArt.code, 'unauthorized')
+            // An optional review artifact may fail validation; it must not gate the verdict.
+            const optionalFailure = await onToolCall('publish_view_object', {
+              id: 'rev-notes-empty', type: 'checklist', title: 'Empty Review Notes',
+              data: { items: [] },
+            })
+            assert.equal(optionalFailure.ok, false)
+            assert.equal(optionalFailure.code, 'invalid')
+            assert.match(optionalFailure.detail, /checklist\.data\.items/)
             // Reviewer submits review citing api-contract@v1 and Worker's executionId
             const revOut = await onToolCall('submit_review', {
               taskId: 'task-1',
