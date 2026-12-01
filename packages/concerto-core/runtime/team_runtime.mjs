@@ -3204,6 +3204,15 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     if (['finished', 'stopped', 'unknown'].includes(execution.state)) return { ok: true, state: task.state }
     for (const request of state.requests.values()) if (request.executionId === executionId && ['pending', 'decided'].includes(request.status)) request.status = 'expired'
     if (execution.kind === 'review') {
+      // 审查者提交裁定后可能继续停留在原生回合里，最终以超时收场。
+      // 裁定已经落账、任务已经终结时，这次迟到超时不能再把任务改回“需裁决”。
+      const reviewAlreadyRecorded = task.review && isTerminalTask(task.state) &&
+        (!task.review.reviewExecutionId || task.review.reviewExecutionId === executionId)
+      if (outcome.status === 'unknown' && reviewAlreadyRecorded) {
+        moveExecution(execution, 'turn_settled')
+        appendEvent(scope, 'execution.settled', { ...outcome, reviewAlreadySubmitted: true }, undefined, taskId, executionId)
+        return { ok: true, state: task.state }
+      }
       if (outcome.status === 'unknown') {
         moveExecution(execution, 'disconnected')
         task.needsAdjudication = true

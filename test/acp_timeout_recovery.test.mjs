@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, mkdirSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createTeamRuntime } from '../packages/concerto-core/runtime/team_runtime.mjs'
@@ -197,6 +197,39 @@ test('timeout facts survive restart and remain adjudicable without an automatic 
   }, { kind: 'user', id: 'local-owner' }, { kind: 'fresh_directory', cwd: fresh })
   assert.equal(out.ok, true, JSON.stringify(out))
   assert.equal(out.state, 'pending')
+})
+
+test('a reviewer timeout after its verdict leaves the completed task settled, not adjudicable', (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'concerto-r22-review-timeout-'))
+  const cwd = join(root, 'work')
+  mkdirSync(cwd)
+  writeFileSync(join(cwd, 'note.txt'), 'delivered\n')
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const rt = sessionRuntime(root)
+  const taskId = createTask(rt)
+  const workerExec = rt.startExecution('run', taskId, { memberId: 'w1', connectorId: 'acp-fixture', sandbox: 'workspace-write', writeScope: cwd }).executionId
+  const submitted = rt.submitResult({ taskId, executionId: workerExec, summary: 'note.txt delivered', checksPassed: true, artifactRefs: ['note.txt'] }, 'run', { kind: 'member', role: 'worker', id: 'w1' })
+  assert.equal(submitted.ok, true, JSON.stringify(submitted))
+  assert.equal(rt.settleExecution('run', taskId, workerExec, { status: 'completed', text: 'done' }).ok, true)
+  const pending = rt.nextAutomaticReview('run')
+  const review = rt.startReviewExecution('run', taskId, { memberId: 'r1', targetExecutionId: workerExec, targetResultId: pending.resultId })
+  assert.equal(review.ok, true, JSON.stringify(review))
+  const passed = rt.submitReview({
+    taskId, executionId: workerExec, resultId: pending.resultId, verdict: 'pass',
+    reason: 'Read note.txt and verified the delivery', evidenceRefs: ['note.txt'],
+  }, 'run', { kind: 'member', role: 'reviewer', id: 'r1' }, { executionId: review.executionId })
+  assert.equal(passed.ok, true, JSON.stringify(passed))
+  assert.equal(passed.state, 'completed')
+  assert.equal(rt.settleExecution('run', taskId, review.executionId, {
+    status: 'unknown', timedOut: true, stopConfirmed: true, detail: 'ACP session/prompt timed out after 250ms',
+  }).ok, true)
+  const after = rt.getTask({ taskId }, 'run').task
+  assert.equal(after.state, 'completed')
+  assert.equal(after.needsAdjudication, undefined)
+  assert.equal(after.review.verdict, 'pass')
+  assert.equal(rt.nextAutomaticReview('run'), null)
+  const reviewExec = rt.getStatus('run').executions.find((row) => row.executionId === review.executionId)
+  assert.equal(reviewExec.state, 'finished')
 })
 
 test('Antigravity readiness uses one blocking reason for missing binary and handshake success', async () => {
