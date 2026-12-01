@@ -736,9 +736,16 @@ test('managed delivery pins the policy, current execution artifacts and readable
 
 test('unblock records the cause against the task revision and leaves dispatch pending', () => {
   const rt = createTeamRuntime()
-  const executionId = seed(rt)
-  const taskId = 'task-1'
-  rt.settleExecution('run', taskId, executionId, { status: 'completed', resultMissing: true })
+  const created = rt.submit({
+    decisionId: 'create-blocked', expectedPlanRevision: 1, action: 'create_task',
+    payload: { ...payload, requiresReview: false },
+  }, 'run')
+  assert.equal(created.ok, true, JSON.stringify(created))
+  const taskId = created.result.taskId
+  const executionId = rt.startExecution('run', taskId, { memberId: 'w1', connectorId: 'codex' }).executionId
+  const worker = { kind: 'user', id: 'local-owner' }
+  assert.equal(rt.submitResult({ taskId, executionId, summary: 'blocked delivery', checksPassed: false, artifactRefs: [] }, 'run', worker).ok, true)
+  assert.equal(rt.settleExecution('run', taskId, executionId, { status: 'completed', text: 'done' }).ok, true)
   const blocked = rt.getStatus('run').tasks[0]
   assert.equal(blocked.state, 'blocked')
   assert.ok(blocked.updatedAt)
