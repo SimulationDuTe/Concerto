@@ -25,6 +25,9 @@ export function resolveDelegationState(card) {
   const state = card?.viewState || card?.state
   if (state === 'blocked') return TASK_STATE.blocked
   if (state === 'unknown') {
+    if (card?.timeout?.timedOut === true || /执行超时|timed out after/i.test(String(card?.blockedReason || ''))) {
+      return { key: 'timeout', label: '执行超时', tone: 'error', actual: 'unknown' }
+    }
     return { key: 'unknown', label: '状态未知', tone: 'error', actual: 'unknown' }
   }
   if (state === 'pending' && card?.review?.verdict === 'fail') {
@@ -40,6 +43,11 @@ export function resolveDelegationState(card) {
 
 export function delegationPendingText(card) {
   if (!card) return ''
+  if (card.timeout?.timedOut === true || /执行超时|timed out after/i.test(String(card.blockedReason || ''))) {
+    return card.timeout?.stopConfirmed === true
+      ? '执行超时：后端进程已停止，但未产生可审查交付；可带隔离重试或确认已停止并改派'
+      : '执行超时：后端进程停止状态未确认，原工作区已保留；请先核对后端状态，再带隔离重试或确认已停止并改派'
+  }
   if (card.blockedReason) return `阻塞：${card.blockedReason}`
   if (card.viewState === 'awaiting_claim') return '等待成员领取'
   if (card.viewState === 'cancelling') return '已请求取消，等待成员确认停止'

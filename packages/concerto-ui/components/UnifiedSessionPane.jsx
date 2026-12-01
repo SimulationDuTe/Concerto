@@ -29,6 +29,7 @@ import {
 } from '../session_view_state.js'
 import { DelegationRequestCard, DelegationTaskCard, ProjectBindingCard } from './DelegationCard.jsx'
 import ProjectStatusBar from './ProjectStatusBar.jsx'
+import { protocolProbeLabel } from '../desktop_canvas.js'
 
 const STATUS_TEXT = {
   idle: '就绪',
@@ -1074,7 +1075,7 @@ export default function UnifiedSessionPane({
               <div className="cc-session-banner" data-concerto-protocol-setup="true" data-concerto-keep-focus="true">
                 <div className="cc-session-request-head">
                   <span className="cc-badge" data-kind="lite">
-                    {probeState.bound === false ? '未绑定统一协议' : '协议进程未就绪'}
+                    {probeState.bound === false ? '未绑定统一协议' : protocolProbeLabel(probeState, { bound: probeState.bound !== false })}
                   </span>
                   <strong className="cc-session-request-title">{agent?.name ?? agent?.id} · 统一协议接入引导</strong>
                 </div>

@@ -19,6 +19,7 @@ import { useTeamCss } from '../styles.js'
 import { UiIcon } from './UiIcon.js'
 import { InspectorDialog } from './TaskInspectorDialog.js'
 import { MemberGlyph } from './MemberSprite.js'
+import { protocolProbeLabel } from '../desktop_canvas.js'
 
 const ADJUDICATION_NOTES = {
   confirm_failed: '用户选择：确认执行已停止',
@@ -658,7 +659,7 @@ export function ConcertoPanel() {
       const connectorOptions = [...rawConnectorOptions].sort((a, b) => (b.probe?.ok ? 1 : 0) - (a.probe?.ok ? 1 : 0))
       const formatConnOption = (c) => {
         const proto = c.protocol && c.protocol !== 'native' ? ` (${c.protocol.toUpperCase()})` : ''
-        const badge = c.probe ? (c.probe.ok ? ' · ✓ 已就绪' : ' · ○ 未安装') : ''
+        const badge = c.probe ? ` · ${c.probe.ok ? '✓' : '○'} ${protocolProbeLabel(c.probe)}` : ''
         return `${c.displayName || c.id}${proto}${badge}`
       }
       const connStatusMark = (id) => {
@@ -1630,6 +1631,7 @@ export function ReviewCard({ task, disabled, onReview, bare = false }) {
 export function AdjudicationCard({ execution, disabled, onSubmit, bare = false }) {
   const [reviewed, setReviewed] = React.useState(false)
   const delivery = execution.recoverableDelivery
+  const timedOut = execution.timeout?.timedOut === true
   return h('form', { style: bare ? undefined : cardStyle, 'aria-label': `裁决 ${execution.taskId}`,
     onSubmit: (event) => {
       event.preventDefault()
@@ -1643,8 +1645,10 @@ export function AdjudicationCard({ execution, disabled, onSubmit, bare = false }
       })
     },
   },
-    !bare && h('strong', null, '需要你裁决 · ' + execution.taskId),
-    h('div', { style: { ...styles.muted, fontSize: 'var(--cc-fs-meta)' } }, (execution.memberId || '') + ' · 状态未知（上次运行结果尚未确认）'),
+    !bare && h('strong', null, (timedOut ? '执行超时 · ' : '需要你裁决 · ') + execution.taskId),
+    h('div', { style: { ...styles.muted, fontSize: 'var(--cc-fs-meta)' } }, (execution.memberId || '') + ' · ' + (timedOut
+      ? (execution.timeout?.stopConfirmed === true ? '执行超时（后端进程已停止，未产生可审查交付）' : '执行超时（后端进程停止状态未确认）')
+      : '状态未知（上次运行结果尚未确认）')),
     h('div', { style: { ...styles.muted, fontSize: 'var(--cc-fs-caption)', marginTop: 2 } }, '在团队页裁决后会自动唤醒指挥者继续推进，无需切回对话页。'),
     execution.writeScope && h('p', { style: { ...styles.muted, fontSize: 'var(--cc-fs-caption)', overflowWrap: 'anywhere' } }, '工作目录被上次未确认的运行占用：' + execution.writeScope),
     delivery && h(DeliveryRecoveryNote, { delivery }),

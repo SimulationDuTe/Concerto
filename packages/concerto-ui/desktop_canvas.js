@@ -61,14 +61,33 @@ export function shouldAttemptDock({ canvasActive, hasBridge, agent } = {}) {
   return agent.installed === true
 }
 
-/** 运行态文案与状态点颜色（优先统一协议会话就绪、MCP 心跳、进程、安装态）。 */
+/** 统一协议探测结果文案：配置页、会话入口和运行态角标必须使用同一套阻塞理由。 */
+export function protocolProbeLabel(probe, { bound = true } = {}) {
+  if (!bound) return '未绑定统一协议'
+  if (!probe) return '待协议握手'
+  if (probe.ok === true) return '协议握手通过'
+  if (probe.code === 'binary_missing') return '未检测到 ACP 可执行文件'
+  if (probe.code === 'handshake_failed') return '协议握手失败'
+  return probe.detail ? `协议未就绪：${probe.detail}` : '协议未就绪'
+}
+
+/** 运行态文案与状态点颜色（优先统一协议探测、MCP 心跳、进程、安装态）。 */
 export function agentRunState(agent) {
   if (!agent) return { key: 'unknown', label: '未知' }
   if (agent.protocolBinding?.mode === 'api' || (agent.customConnector && agent.customMode === 'api')) {
     return { key: 'mcp', label: 'API 协议就绪' }
   }
-  if (agent.unifiedSession && agent.connectorReady) return { key: 'mcp', label: '协议会话就绪' }
-  if (agent.unifiedSession) return { key: 'installed', label: '待绑定协议' }
+  if (agent.connectorAvailable === false) {
+    return { key: 'absent', label: protocolProbeLabel({ ok: false, code: 'binary_missing', detail: agent.connectorBlockedReason }) }
+  }
+  if (agent.unifiedSession) {
+    const probe = agent.connectorProbe ?? null
+    if (!probe) return { key: 'installed', label: '待协议握手' }
+    return {
+      key: probe.ok === true ? 'mcp' : 'absent',
+      label: protocolProbeLabel(probe),
+    }
+  }
   if (agent.lastMcpSeenAt) return { key: 'mcp', label: 'MCP 活跃' }
   if (agent.nativeEmbedding && !agent.launchable) return { key: 'absent', label: '未检测到桌面 App' }
   if (agent.running) return { key: 'running', label: '运行中' }

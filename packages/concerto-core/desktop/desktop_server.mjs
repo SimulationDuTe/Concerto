@@ -4546,6 +4546,8 @@ export function createDesktopApp(options = {}) {
           const binding = agentProtocolStore.get(overrideId)
           const effectiveConnectorId = binding ? overrideId : agent.connectorId
           const adapter = effectiveConnectorId ? connectorRegistry.get(effectiveConnectorId) : null
+          const availability = typeof adapter?.availability === 'function' ? adapter.availability() : null
+          const connectorAvailable = Boolean(adapter) && availability?.ok !== false
           return {
             ...agent,
             connectorId: effectiveConnectorId ?? null,
@@ -4554,6 +4556,9 @@ export function createDesktopApp(options = {}) {
             lease: slot.lease,
             queueLength: slot.queue.length,
             connectorReady: Boolean(adapter),
+            connectorAvailable,
+            connectorBlockedReason: connectorAvailable ? null : (availability?.detail ?? null),
+            connectorProbe: sessionManager.peekProbe({ agentId: agent.id }) ?? null,
             connectorProtocol: adapter?.protocol ?? null,
             connectorCapabilities: adapter?.capabilities
               ? { ...adapter.capabilities }
@@ -4576,6 +4581,8 @@ export function createDesktopApp(options = {}) {
           .filter((rec) => !catalog.some((c) => c.id === rec.id))
           .map((rec) => {
             const adapter = connectorRegistry.get(rec.id)
+            const availability = typeof adapter?.availability === 'function' ? adapter.availability() : null
+            const connectorAvailable = Boolean(adapter) && availability?.ok !== false
             const slot = leaseByAgent.get(rec.id) ?? { state: 'idle', lease: null, queue: [] }
             const words = String(rec.displayName || rec.id).replace(/[^A-Za-z0-9\u4e00-\u9fa5]+/g, ' ').trim().split(/\s+/)
             const badge = words.length >= 2
@@ -4610,6 +4617,9 @@ export function createDesktopApp(options = {}) {
               lease: slot.lease,
               queueLength: slot.queue.length,
               connectorReady: Boolean(adapter),
+              connectorAvailable,
+              connectorBlockedReason: connectorAvailable ? null : (availability?.detail ?? null),
+              connectorProbe: sessionManager.peekProbe({ agentId: rec.id }) ?? null,
               connectorProtocol: adapter?.protocol ?? null,
               connectorCapabilities: adapter?.capabilities ? { ...adapter.capabilities } : null,
               installed: true,

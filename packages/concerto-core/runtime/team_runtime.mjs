@@ -756,6 +756,7 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
         viewState: t.viewState,
         progress: (t.progress ?? []).slice(-5),
         blockedReason: t.blockedReason,
+        timeout: t.timeout ?? null,
         result: t.result,
         review: t.review ?? null,
         reviewFeedback: t.reviewFeedback ?? [],
@@ -3219,10 +3220,33 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
       return { ok: true, state: task.state }
     }
     if (outcome.status === 'unknown') {
+      const hasCurrentResult = task.result?.executionId === executionId
+      if (hasCurrentResult && outcome.timedOut === true && outcome.stopConfirmed === true) {
+        moveExecution(execution, 'turn_settled')
+        appendEvent(scope, 'execution.settled', { ...outcome, preservedResult: true }, undefined, taskId, executionId)
+        return { ok: true, state: task.state }
+      }
       moveExecution(execution, 'disconnected')
       task.needsAdjudication = true
-      task.blockedReason = outcome.detail ?? '原生执行状态未确认'
+      const timeout = outcome.timedOut === true
+        ? {
+            timedOut: true,
+            stopConfirmed: outcome.stopConfirmed === true,
+            detail: outcome.detail ?? '执行超时',
+            at: new Date().toISOString(),
+          }
+        : null
+      const timeoutReason = timeout
+        ? (timeout.stopConfirmed
+            ? `执行超时：后端进程已停止，但未产生可审查交付。可“带隔离重试”或“确认已停止并改派”。`
+            : `执行超时：后端进程停止状态未确认，原工作区已保留。请先“核对后端状态”，再选择“带隔离重试”或“确认已停止并改派”。`)
+        : null
+      task.blockedReason = timeoutReason ?? outcome.detail ?? '原生执行状态未确认'
       execution.unknownReason = task.blockedReason
+      if (timeout) {
+        execution.timeout = timeout
+        task.timeout = timeout
+      }
     } else if (outcome.status === 'interrupted') {
       moveExecution(execution, 'stop_confirmed', { backendStopped: true })
       const moved = transitionTask(task, { type: 'cancel_confirmed', backendStopped: true })
@@ -3406,7 +3430,7 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
       if (execution.kind === 'review' && !settleQuarantined && task.needsAdjudication !== true) {
         return fail('invalid_transition', 'no_pending_adjudication')
       }
-      const stopProofKinds = ['hosted_idle', 'codex_reconcile_stopped']
+      const stopProofKinds = ['hosted_idle', 'codex_reconcile_stopped', 'pid_exited', 'acp_child_exit']
       let useVerifiedStop = false
       if (input.action === 'confirm_failed') {
         if (!stopProofKinds.includes(evidence?.kind) || evidence?.verified === false) {
@@ -3468,9 +3492,9 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
         } else if (input.action === 'retry_isolated') {
           if (evidence?.kind !== 'fresh_directory' || input.externalEffectsReviewed !== true) return fail('precondition_failed', 'fresh isolated directory and external-effects review required')
           const isHosted = String(execution.connectorId || '').startsWith('hosted:') || execution.nativeSessionRef?.backend === 'hosted'
-          const isBoundedCodex = execution.connectorId === 'codex' && ['read-only', 'workspace-write'].includes(execution.sandbox)
+          const isBoundedExternal = !isHosted && Boolean(execution.connectorId) && ['read-only', 'workspace-write'].includes(execution.sandbox)
           const isBoundedHosted = isHosted && execution.sandbox !== 'danger-full-access'
-          if (!isBoundedCodex && !isBoundedHosted) return fail('precondition_failed', 'unrestricted execution requires native stop evidence')
+          if (!isBoundedExternal && !isBoundedHosted) return fail('precondition_failed', 'unrestricted execution requires native stop evidence')
           if ([...sessions.values()].some((run) => [...run.executions.values()].some((e) => !['finished', 'stopped'].includes(e.state) && scopesOverlap(e.writeScope, evidence.cwd)))) return fail('precondition_failed', 'isolation overlaps a reserved workspace')
           task.retryCwd = workspaceKey(evidence.cwd)
           task.retryWorktree = evidence.worktree ? structuredClone(evidence.worktree) : null
@@ -3504,9 +3528,9 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
       } else if (input.action === 'retry_isolated') {
         if (evidence?.kind !== 'fresh_directory' || input.externalEffectsReviewed !== true) return fail('precondition_failed', 'fresh isolated directory and external-effects review required')
         const isHosted = String(execution.connectorId || '').startsWith('hosted:') || execution.nativeSessionRef?.backend === 'hosted'
-        const isBoundedCodex = execution.connectorId === 'codex' && ['read-only', 'workspace-write'].includes(execution.sandbox)
+        const isBoundedExternal = !isHosted && Boolean(execution.connectorId) && ['read-only', 'workspace-write'].includes(execution.sandbox)
         const isBoundedHosted = isHosted && execution.sandbox !== 'danger-full-access'
-        if (!isBoundedCodex && !isBoundedHosted) return fail('precondition_failed', 'unrestricted execution requires native stop evidence')
+        if (!isBoundedExternal && !isBoundedHosted) return fail('precondition_failed', 'unrestricted execution requires native stop evidence')
         if ([...sessions.values()].some((run) => [...run.executions.values()].some((e) => !['finished', 'stopped'].includes(e.state) && scopesOverlap(e.writeScope, evidence.cwd)))) return fail('precondition_failed', 'isolation overlaps a reserved workspace')
         moved = transitionTask(task, { type: 'adjudicate_retry', isolated: true })
         if (moved.kind !== 'ok') return fail(moved.code, moved.detail)
@@ -3517,6 +3541,7 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
       task.state = moved.next
       task.needsAdjudication = false
       task.blockedReason = null
+      task.timeout = null
       task.updatedAt = new Date().toISOString()
       appendEvent(scope, 'execution.adjudicated', {
         action: input.action,
@@ -4152,10 +4177,12 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     if (pendingDeps.length > 0) return fail('precondition_failed', `waiting for dependencies: ${pendingDeps.join(', ')}`)
     const reserved = [...state.executions.values()].some((e) => e.state === 'unknown' && e.quarantined)
     if (reserved) {
+      const isBoundedExternalRetry = Boolean(binding?.connectorId)
+        && !String(binding.connectorId).startsWith('hosted:')
+        && ['read-only', 'workspace-write'].includes(binding?.sandbox)
       const isHostedRetry = String(binding?.connectorId || '').startsWith('hosted:') && ['read-only', 'workspace-write', 'host-controlled'].includes(binding?.sandbox)
-      const isCodexRetry = binding?.connectorId === 'codex' && ['read-only', 'workspace-write'].includes(binding?.sandbox) && binding?.approvals === 'ask'
-      if (!binding?.writeScope || !task?.retryCwd || workspaceKey(binding.writeScope) !== task.retryCwd || (!isCodexRetry && !isHostedRetry)) {
-        return fail('precondition_failed', 'retry must use its isolated cwd, bounded sandbox and ask approvals')
+      if (!binding?.writeScope || !task?.retryCwd || workspaceKey(binding.writeScope) !== task.retryCwd || (!isBoundedExternalRetry && !isHostedRetry)) {
+        return fail('precondition_failed', 'retry must use its isolated cwd and bounded sandbox')
       }
     }
     const bindingReadOnly = isReadOnlyExecution(binding)
@@ -4732,6 +4759,7 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
             recoverableDelivery: unknownDelivery(task, ex),
             deliveryAccepted: ex.deliveryAccepted ?? null,
             unknownReason: ex.unknownReason ?? task?.blockedReason ?? null,
+            timeout: ex.timeout ?? null,
             nativeSessionRef: structuredClone(ex.nativeSessionRef ?? null),
             hostBootId: ex.hostBootId ?? ex.nativeSessionRef?.hostBootId ?? null,
             isCurrentHostBoot: (ex.hostBootId ?? ex.nativeSessionRef?.hostBootId ?? null) === hostBootId,

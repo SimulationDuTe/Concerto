@@ -291,6 +291,7 @@ export function createAcpAdapter({
   extraCandidates = defaultExtraCandidates(id),
   description = '',
   probeTimeoutMs = 8000,
+  promptTimeoutMs = 600000,
 } = {}) {
   const resolveBin = () => {
     if (typeof bin === 'string' && bin.trim()) {
@@ -313,6 +314,16 @@ export function createAcpAdapter({
       [CONNECTOR_CAPABILITY.dynamicTools]: true,
       [CONNECTOR_CAPABILITY.streaming]: true,
     }),
+
+    availability() {
+      const resolved = resolveBin()
+      if (resolved) return { ok: true, bin: resolved }
+      return {
+        ok: false,
+        code: 'binary_missing',
+        detail: `未找到 ${displayName || id} 可执行文件（尝试查找：${binNames.join(', ')}）`,
+      }
+    },
 
     async probe({ cwd } = {}) {
       const resolved = resolveBin()
@@ -539,6 +550,8 @@ export function createAcpAdapter({
       let accumulatedText = ''
       let disposed = false
       let promptActive = false
+      let settled = null
+      let timedOut = false
 
       const pendingPermissions = new Map()
 
@@ -726,7 +739,7 @@ export function createAcpAdapter({
               turnRes = await client.call('session/prompt', {
                 sessionId: acpSessionId,
                 prompt: [{ type: 'text', text: currentPrompt }],
-              }, 600000)
+              }, promptTimeoutMs)
             } finally {
               promptActive = false
             }
@@ -754,15 +767,37 @@ export function createAcpAdapter({
           }
         } catch (error) {
           if (cancelRequested || disposed) {
-            return { ok: false, status: 'interrupted', text: accumulatedText, detail: 'cancelled', sessionId: acpSessionId }
+            settled = { ok: false, status: 'interrupted', text: accumulatedText, detail: 'cancelled', sessionId: acpSessionId }
+            return settled
           }
           const detail = String(error?.message || error)
+          timedOut = /ACP session\/prompt timed out after \d+ms/.test(detail)
           emit({ type: CONNECTOR_EVENT.failed, detail })
-          return { ok: false, status: 'failed', detail, text: accumulatedText, sessionId: acpSessionId }
+          // A prompt timeout has no native turn result. It must never be mistaken for a
+          // completed turn: the runtime keeps it unknown until a result or stop proof exists.
+          settled = {
+            ok: false,
+            status: timedOut ? 'unknown' : 'failed',
+            ...(timedOut ? { code: 'execution_timeout', timedOut: true } : {}),
+            detail,
+            text: accumulatedText,
+            sessionId: acpSessionId,
+          }
+          return settled
         } finally {
           client.close()
           if (mcpBridge) mcpBridge.close()
-          await Promise.race([client.exitPromise, new Promise((r) => setTimeout(r, 250))])
+          const exited = await Promise.race([
+            client.exitPromise.then(() => true, () => true),
+            new Promise((resolve) => setTimeout(() => resolve(false), 250)),
+          ])
+          if (settled?.timedOut) {
+            const stopped = exited || client.child?.exitCode !== null || client.child?.signalCode !== null
+            settled.stopConfirmed = stopped
+            settled.stopEvidence = stopped
+              ? { kind: 'acp_child_exit', verified: true, backend: id, pid: client.child?.pid ?? null, observedAt: new Date().toISOString() }
+              : null
+          }
         }
       })()
 

@@ -1370,6 +1370,12 @@ export function createDesktopSessionManager({
     }
   }
 
+  const peekProbe = ({ agentId = '' } = {}) => {
+    const cleanAgentId = typeof agentId === 'string' ? agentId.trim() : ''
+    if (!cleanAgentId) return null
+    return probeCache.get(cleanAgentId)?.result ?? null
+  }
+
   return {
     filePath: targetPath,
     list,
@@ -1378,6 +1384,7 @@ export function createDesktopSessionManager({
     listNativeHistory,
     importNativeSession,
     probeAgent,
+    peekProbe,
     invalidateProbe,
     updateSettings,
     sendMessage,

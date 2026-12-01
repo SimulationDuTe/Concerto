@@ -20,7 +20,7 @@ import AgentGlyph from './AgentGlyph.jsx'
 import UnifiedSessionPane from './UnifiedSessionPane.jsx'
 import ProjectPanel from './ProjectPanel.jsx'
 import { capabilityBadge, categoryLabel, DESKTOP_WINDOW_WAIT_MS } from '../../concerto-core/desktop/agent_catalog.mjs'
-import { shouldAttemptDock, agentRunState, needsConfigHint } from '../desktop_canvas.js'
+import { shouldAttemptDock, agentRunState, needsConfigHint, protocolProbeLabel } from '../desktop_canvas.js'
 
 const ACTIVE_STATES = new Set(['queued', 'running', 'waiting_input', 'waiting_approval', 'review', 'interrupting'])
 const LITE_ACTIONABLE_STATES = new Set(['pending', 'blocked', ...ACTIVE_STATES])
@@ -1064,7 +1064,9 @@ export default function AgentWorkspaceView({
                 <div className="cc-kv">
                   <dt>类别</dt><dd>{categoryLabel(agent?.category)}</dd>
                   <dt>接口</dt><dd>{agent?.capabilities?.mcp ? 'MCP' : (agent?.capabilities?.protocol ? '协议' : (agent?.capabilities?.codeWorkspace ? '本地工作区 + 轻回流' : '仅对话'))}</dd>
-                  <dt>连接器</dt><dd>{agent?.connectorId ? (agent.connectorReady ? `${agent.connectorId} 已接入` : `${agent.connectorId} 未就绪`) : (agent?.capabilities?.mcp ? '本地 MCP Hub' : '轻回流（提示词带入 + 结构化交卷）')}</dd>
+                  <dt>连接器</dt><dd>{agent?.connectorId ? (agent.connectorAvailable === false
+                    ? protocolProbeLabel({ ok: false, code: 'binary_missing', detail: agent.connectorBlockedReason })
+                    : (agent.connectorProbe ? protocolProbeLabel(agent.connectorProbe) : (agent.connectorReady ? `${agent.connectorId} 已接入，待协议握手` : `${agent.connectorId} 未就绪`))) : (agent?.capabilities?.mcp ? '本地 MCP Hub' : '轻回流（提示词带入 + 结构化交卷）')}</dd>
                   <dt>触发顺序</dt><dd>{(agent?.triggerOrder ?? []).join(' → ') || '—'}</dd>
                 </div>
               </div>
