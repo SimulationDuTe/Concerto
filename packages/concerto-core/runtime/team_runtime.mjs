@@ -1502,6 +1502,11 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     const currentWorkerView = (view) => view?.taskId === task.taskId && view.executionId === execution.executionId &&
       view.roleKind === 'worker' && (view.authorId === execution.memberId || view.updatedBy === execution.memberId)
     const sharedView = (view) => isProjectViewObject(view) && view.roleKind === 'commander' && view.authorId === state.metadata?.commanderId
+    // 指挥官发布的 task-linked 蓝图可作为本任务交付输入；只允许同一 task、同一指挥官作者，
+    // 不把其他任务/项目的成果带进本次交付。
+    const commanderId = state.metadata?.commanderId
+    const commanderTaskView = (view) => Boolean(commanderId) && view?.taskId === task.taskId && view.layer !== 'review' &&
+      view.roleKind === 'commander' && view.authorId === commanderId
     const sharedCoeditedView = (view) => Boolean(view && isSharedTaskArtifact(task, view) && coeditedRefs.has(`${view.type}:${view.id}@v${view.version}`))
     // 下游汇总/校验任务允许复用已完成上游依赖任务（沿 dependsOn 递归）在同一运行中产出的正式视图，
     // 但严格禁止旁支/无关/未完成任务冒用他人产物。
@@ -1545,7 +1550,7 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     const specs = evaluateRequiredViews({ teamRequiredViews: state.metadata?.requiredViews, tasks: [task] }).requiredViews
     for (const spec of specs.filter((entry) => entry.requiredForAcceptance)) {
       const view = state.viewObjects.get(spec.id)
-      if (view?.type !== spec.type || !(currentWorkerView(view) || (!spec.taskId && sharedView(view)) || sharedCoeditedView(view) || upstreamCompletedView(view))) {
+      if (view?.type !== spec.type || !(currentWorkerView(view) || (!spec.taskId && sharedView(view)) || commanderTaskView(view) || sharedCoeditedView(view) || upstreamCompletedView(view))) {
         return fail('precondition_failed', `missing required acceptance view objects with current provenance: ${spec.type}:${spec.id}`)
       }
       addView(view)
@@ -1556,7 +1561,7 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
       const match = FEEDBACK_VIEW_REF_RE.exec(ref)
       const view = match ? viewObjectVersion(state, match[2], match[3] === undefined ? undefined : Number(match[3])) : state.viewObjects.get(ref)
       if (view || match) {
-        if (!(currentWorkerView(view) || sharedView(view) || sharedCoeditedView(view) || upstreamCompletedView(view)) || (match && view.type !== match[1])) {
+        if (!(currentWorkerView(view) || sharedView(view) || commanderTaskView(view) || sharedCoeditedView(view) || upstreamCompletedView(view)) || (match && view.type !== match[1])) {
           return fail('precondition_failed', `artifact version is unavailable for this delivery: ${ref}`)
         }
         addView(view)

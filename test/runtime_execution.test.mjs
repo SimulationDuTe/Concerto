@@ -683,18 +683,18 @@ test('managed delivery pins the policy, current execution artifacts and readable
   const commander = { kind: 'member', role: 'commander', id: 'c1' }
   const submitDelivery = (artifactRefs) => rt.submitResult({ taskId, executionId, artifactRefs, summary: 'candidate', checksPassed: true }, 'run', worker)
   const table = (id) => ({ id, type: 'table', title: 'Report', data: { columns: ['Result'], rows: [['ok']] } })
-  assert.equal(rt.publishViewObject('run', table('report'), commander).ok, true)
-  assert.match(submitDelivery([]).detail, /current provenance/)
   const added = rt.submit({ decisionId: 'separate-test', expectedPlanRevision: 2, action: 'create_task', payload }, 'run')
   assert.equal(added.ok, true)
+  const nextTaskId = added.result.taskId
+  assert.equal(rt.publishViewObject('run', { ...table('report'), taskId: nextTaskId }, commander).ok, true)
+  assert.match(submitDelivery([]).detail, /current provenance/)
   const publish = rt.publishViewObject('run', { ...table('worker-report'), taskId, executionId }, worker)
   assert.equal(publish.ok, true, JSON.stringify(publish))
-  // The same id owned by Commander cannot satisfy a task-scoped requirement.
+  // A Commander view attached to another task cannot satisfy this task's required view.
   assert.match(submitDelivery(['table:worker-report@v1']).detail, /table:report/)
 
   // A second task gives the Worker a fresh, unclaimed delivery id.
   rt.settleExecution('run', taskId, executionId, { status: 'completed', resultMissing: true })
-  const nextTaskId = added.result.taskId
   const next = rt.startExecution('run', nextTaskId, { memberId: 'w1', connectorId: 'mock', writeScope: cwd })
   const send = (artifactRefs) => rt.submitResult({ taskId: nextTaskId, executionId: next.executionId, summary: 'candidate', checksPassed: true, artifactRefs }, 'run', worker)
   assert.match(send(['missing.txt']).detail, /unavailable/)
