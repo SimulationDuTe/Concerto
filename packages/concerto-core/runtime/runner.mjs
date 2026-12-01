@@ -136,6 +136,27 @@ export function createTaskRunner({ runtime, registry, defaultCwd = '', hostedSta
       },
     }
   }
+  const onToolCall = async (name, args) => {
+    const result = await executeMemberToolCall(
+      runtime,
+      { teamSessionId: scope, memberId, roleKind, taskId, executionId, capabilities: memberCapabilities ?? null },
+      name,
+      args,
+      { inspectMemberCapability: async () => memberCapabilities ?? null, askQuestion },
+    )
+    // A reviewer verdict is a task-level terminal fact. Once Runtime has persisted
+    // it, the review turn has nothing left to wait for; end the ACP prompt instead
+    // of letting the native agent idle until the prompt timeout.
+    if (roleKind === 'reviewer' && name === 'submit_review' && result?.ok === true) {
+      const finish = handle?.finishReviewTurn
+      if (typeof finish === 'function') {
+        setTimeout(() => {
+          try { finish() } catch { /* the normal settle path remains authoritative */ }
+        }, 0).unref?.()
+      }
+    }
+    return result
+  }
     try {
       if (hosted) {
         const controller = new AbortController()
@@ -210,13 +231,7 @@ export function createTaskRunner({ runtime, registry, defaultCwd = '', hostedSta
           member: apiMember,
           prompt,
           dynamicTools: toolSchemas,
-          onToolCall: (name, args) => executeMemberToolCall(
-            runtime,
-            { teamSessionId: scope, memberId, roleKind, taskId, executionId, capabilities: memberCapabilities ?? null },
-            name,
-            args,
-            { inspectMemberCapability: async () => memberCapabilities ?? null, askQuestion },
-          ),
+          onToolCall,
           onEvent: record,
         })
       } else {
@@ -229,13 +244,7 @@ export function createTaskRunner({ runtime, registry, defaultCwd = '', hostedSta
           ...(adapter.capabilities?.nextTurnQuestion ? { afterTurn } : {}),
           ...(adapter.capabilities?.dynamicTools ? {
             dynamicTools: toolSchemas,
-            onToolCall: (name, args) => executeMemberToolCall(
-              runtime,
-              { teamSessionId: scope, memberId, roleKind, taskId, executionId, capabilities: memberCapabilities ?? null },
-              name,
-              args,
-              { inspectMemberCapability: async () => memberCapabilities ?? null, askQuestion },
-            ),
+            onToolCall,
           } : {}),
           onEvent: record,
         })

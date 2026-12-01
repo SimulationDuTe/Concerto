@@ -262,6 +262,12 @@ function startAcpClient(bin, args, cwd, { env = process.env } = {}) {
       closed = true
       try { rl.close() } catch { /* ignore */ }
       try { child.stdin?.end() } catch { /* ignore */ }
+      // Unblock a pending session/prompt immediately. Waiting for the child exit
+      // event can take longer than the review turn itself, and the caller has
+      // already decided to end this turn.
+      const closeError = new Error('ACP client closed')
+      for (const slot of pending.values()) slot.reject(closeError)
+      pending.clear()
       safeKill(child)
     },
   }
@@ -292,6 +298,7 @@ export function createAcpAdapter({
   description = '',
   probeTimeoutMs = 8000,
   promptTimeoutMs = 600000,
+  reviewSettlementGraceMs = 1000,
 } = {}) {
   const resolveBin = () => {
     if (typeof bin === 'string' && bin.trim()) {
@@ -552,6 +559,8 @@ export function createAcpAdapter({
       let promptActive = false
       let settled = null
       let timedOut = false
+      let reviewVerdictRecorded = false
+      let reviewSettlementTimer = null
 
       const pendingPermissions = new Map()
 
@@ -748,6 +757,18 @@ export function createAcpAdapter({
               emit({ type: CONNECTOR_EVENT.outputMessage, text: accumulatedText })
             }
 
+            // The review verdict is already persisted in Runtime. Its native prompt
+            // does not need to keep running: end this review turn as completed while
+            // leaving process disposal to the normal finally path.
+            if (reviewVerdictRecorded) {
+              emit({ type: CONNECTOR_EVENT.completed, text: accumulatedText, stopReason: 'review_verdict_recorded' })
+              settled = {
+                ok: true, status: 'completed', text: accumulatedText, sessionId: acpSessionId,
+                stopReason: 'review_verdict_recorded', detail: 'review verdict recorded',
+              }
+              return settled
+            }
+
             const stopReason = String(turnRes?.stopReason || 'end_turn')
             if (cancelRequested || stopReason === 'cancelled') {
               return { ok: false, status: 'interrupted', text: accumulatedText, detail: 'cancelled', sessionId: acpSessionId }
@@ -766,11 +787,30 @@ export function createAcpAdapter({
             return { ok: true, status: 'completed', text: accumulatedText, sessionId: acpSessionId }
           }
         } catch (error) {
+          const detail = String(error?.message || error)
+          if (reviewVerdictRecorded) {
+            // A late prompt timeout after the validated verdict must not become a
+            // failed/unknown review execution. The turn is closed because Runtime
+            // already accepted the verdict, not because the native prompt succeeded.
+            const lateTimeout = /ACP session\/prompt timed out after \d+ms/.test(detail)
+            settled = {
+              ok: true,
+              status: 'completed',
+              text: accumulatedText,
+              sessionId: acpSessionId,
+              stopReason: 'review_verdict_recorded',
+              detail: lateTimeout
+                ? `review verdict recorded; ignored late prompt timeout: ${detail}`
+                : 'review verdict recorded; review turn closed locally',
+              ...(lateTimeout ? { lateTimeoutIgnored: true } : {}),
+            }
+            emit({ type: CONNECTOR_EVENT.completed, text: accumulatedText, stopReason: 'review_verdict_recorded' })
+            return settled
+          }
           if (cancelRequested || disposed) {
             settled = { ok: false, status: 'interrupted', text: accumulatedText, detail: 'cancelled', sessionId: acpSessionId }
             return settled
           }
-          const detail = String(error?.message || error)
           timedOut = /ACP session\/prompt timed out after \d+ms/.test(detail)
           emit({ type: CONNECTOR_EVENT.failed, detail })
           // A prompt timeout has no native turn result. It must never be mistaken for a
@@ -785,6 +825,10 @@ export function createAcpAdapter({
           }
           return settled
         } finally {
+          if (reviewSettlementTimer) {
+            clearTimeout(reviewSettlementTimer)
+            reviewSettlementTimer = null
+          }
           client.close()
           if (mcpBridge) mcpBridge.close()
           const exited = await Promise.race([
@@ -824,6 +868,23 @@ export function createAcpAdapter({
             await client.notify('session/cancel', { sessionId: acpSessionId })
           }
           setTimeout(() => client.close(), 300).unref?.()
+        },
+        /**
+         * End the current review turn after Runtime has accepted its verdict.
+         * This is a turn-level signal, not a user cancellation and not a request to
+         * destroy a reusable connector: the ACP child is closed by the normal
+         * completion cleanup (or after a short grace if the agent ignores cancel).
+         */
+        finishReviewTurn() {
+          if (reviewVerdictRecorded || settled) return false
+          reviewVerdictRecorded = true
+          if (acpSessionId) client.notify('session/cancel', { sessionId: acpSessionId })
+          reviewSettlementTimer = setTimeout(() => {
+            reviewSettlementTimer = null
+            if (!settled) client.close()
+          }, Math.max(0, reviewSettlementGraceMs))
+          reviewSettlementTimer.unref?.()
+          return true
         },
         dispose() {
           disposed = true
