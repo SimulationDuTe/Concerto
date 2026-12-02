@@ -193,8 +193,10 @@ test('desktop dispatch refuses project B while project A holds the worker seat l
     rendererDir: resolve('dist/renderer'),
     logger: { info() {}, warn() {}, error() {}, debug() {} },
   })
-  t.after(() => {
+  t.after(async () => {
+    try { await app.sessionManager.closeAll({ timeoutMs: 3000 }) } catch { /* ignore */ }
     try { app.dispose() } catch { /* ignore */ }
+    await new Promise((done) => setTimeout(done, 200))
     rmSync(root, { recursive: true, force: true, maxRetries: 6, retryDelay: 100 })
   })
 
