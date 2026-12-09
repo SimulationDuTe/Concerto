@@ -5,6 +5,12 @@ let questionTurn = null
 const finish = (id) => send({ method: 'turn/completed', params: { threadId: 'thread-fixture', turn: { id, status: 'completed' } } })
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
   const message = JSON.parse(line)
+  if (['thread/start', 'thread/resume'].includes(message.method) && method === 'legacy_dynamic_tools') {
+    const tools = message.params.dynamicTools
+    if (tools?.length !== 2 || tools.some((tool) => 'type' in tool || tool.inputSchema?.type !== 'object')) {
+      return send({ id: message.id, error: { code: -32600, message: 'Expected flat dynamic tool definitions' } })
+    }
+  }
   if (message.method === 'initialize') send({ id: message.id, result: { userAgent: 'fixture' } })
   if (message.method === 'thread/start') send({ id: message.id, result: { thread: { id: 'thread-fixture' } } })
   if (message.method === 'thread/resume') {
@@ -14,6 +20,10 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     return send({ id: message.id, result: { thread: { id: message.params.threadId || 'thread-fixture', turns: [] } } })
   }
   if (message.method === 'turn/start') {
+    if (method === 'legacy_dynamic_tools') {
+      send({ id: message.id, result: { turn: { id: 'turn-fixture' } } })
+      return finish('turn-fixture')
+    }
     if (method === 'stream_and_resume') {
       send({ id: message.id, result: { turn: { id: 'turn-stream' } } })
       send({ method: 'item/started', params: { item: { id: 'cmd-1', type: 'commandExecution', command: 'echo hi' } } })

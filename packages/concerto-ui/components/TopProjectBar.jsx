@@ -2,15 +2,10 @@ import React from 'react'
 import { AgentGlyph } from './AgentGlyph.jsx'
 
 /**
- * 顶部项目条：Logo/品牌、项目 Tab 栈、全局暂停熔断、主题开关、新建项目。
- * 数据全部来自 App 的 bootstrap；这里不直接请求网络。
+ * 桌面全局操作。项目和对话由左侧栏导航。
  */
 export default function TopProjectBar({
-  projects,
   activeTab,
-  onSelectTab,
-  onCreate,
-  onCloseTab,
   onEndProject,
   automationPaused,
   onToggleAutomation,
@@ -18,52 +13,12 @@ export default function TopProjectBar({
   theme,
   onToggleTheme,
 }) {
-  const openProjects = projects.filter((project) => project.open !== false)
   return (
     <header className="cc-topbar" data-concerto-top-bar="true">
       <div className="cc-topbar-brand">
         <AgentGlyph agentId="concerto" roleKind="commander" size={22} />
         <span>Concerto</span>
       </div>
-      <nav className="cc-topbar-tabs" role="tablist" aria-label="项目">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activeTab === 'hub'}
-          className="cc-tab"
-          onClick={() => onSelectTab('hub')}
-        >
-          <span className="cc-tab-label">主工作台</span>
-        </button>
-        {openProjects.map((project) => (
-          <span key={project.projectId} className="cc-tab-shell">
-            <button
-              type="button"
-              role="tab"
-              aria-selected={activeTab === project.projectId}
-              className="cc-tab"
-              data-concerto-project-tab={project.projectId}
-              title={project.cwd || project.name}
-              onClick={() => onSelectTab(project.projectId)}
-            >
-              <span className="cc-tab-label">{project.name}</span>
-            </button>
-            <button
-              type="button"
-              className="cc-tab-close"
-              aria-label={`关闭标签 ${project.name}`}
-              title="只关闭标签；项目、任务与席位租约保持不变"
-              data-concerto-action="close-project-tab"
-              onClick={(event) => { event.stopPropagation(); onCloseTab?.(project.projectId) }}
-            >
-              ×
-            </button>
-          </span>
-        ))}
-        <button type="button" className="cc-tab-add" data-concerto-action="create-project" onClick={onCreate}>
-          + 新项目
-        </button>
-      </nav>
       <div className="cc-topbar-actions">
         {activeTab !== 'hub' && typeof onEndProject === 'function' ? (
           <button

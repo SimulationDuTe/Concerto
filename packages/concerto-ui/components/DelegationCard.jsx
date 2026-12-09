@@ -1,65 +1,26 @@
 import React from 'react'
-import { fetchViewObjectVersion } from '../api.js'
 import {
   buildDelegationEvidence,
-  createVersionedArtifactReader,
   delegationDiagrams,
   delegationPendingText,
-  describeArtifactReadFailure,
   resolveDelegationState,
 } from '../delegation_evidence.js'
-import { StructuredObjectCard } from './StructuredObjectCard.js'
+import { ConversationArtifact } from './ConversationRecords.jsx'
+import { UiIcon } from './UiIcon.js'
 
-function shortSha(value) {
-  const text = String(value || '')
-  return text ? text.slice(0, 12) : ''
-}
+const TASK_STATUS_ICON = { done: 'check', running: 'refresh', review: 'review', attention: 'attention', error: 'blocked' }
 
 function shortText(value, max = 240) {
   const text = String(value || '')
   return text.length > max ? `${text.slice(0, max)}…` : text
 }
 
-function artifactTitle(artifact) {
-  return artifact?.title || artifact?.label || artifact?.id || artifact?.ref || '固定版本成果'
-}
-
-function ArtifactActions({ artifacts, onOpenArtifact }) {
-  const items = Array.isArray(artifacts) ? artifacts : []
-  if (items.length === 0) return null
+function ArtifactActions({ artifacts, artifactContext }) {
+  if (!artifacts.length) return null
   return (
     <div className="cc-delegation-artifacts">
-      {items.map((artifact) => (
-        artifact.kind === 'view' ? (
-          <button
-            key={artifact.ref}
-            type="button"
-            className="cc-delegation-link"
-            data-concerto-artifact-ref={artifact.ref}
-            data-concerto-open-project-artifact={artifact.ref}
-            onClick={() => onOpenArtifact?.(artifact)}
-          >
-            {artifactTitle(artifact)}
-            <span className="cc-delegation-version">v{artifact.version}</span>
-          </button>
-        ) : artifact.kind === 'file' ? (
-          <button
-            key={artifact.ref}
-            type="button"
-            className="cc-delegation-file-link"
-            data-concerto-artifact-ref={artifact.ref}
-            data-concerto-open-project-file={artifact.location || artifact.ref}
-            title={artifact.sha256 ? `sha256:${artifact.sha256}` : artifact.ref}
-            onClick={() => onOpenArtifact?.(artifact)}
-          >
-            {artifact.label}
-            {artifact.sha256 ? ` · sha256:${shortSha(artifact.sha256)}` : ''}
-          </button>
-        ) : (
-          <span key={artifact.ref} className="cc-delegation-file" title={artifact.ref}>
-            {artifact.label || artifact.ref}
-          </span>
-        )
+      {artifacts.map((artifact) => (
+        <ConversationArtifact key={artifact.ref} artifact={artifact} {...artifactContext} />
       ))}
     </div>
   )
@@ -89,7 +50,7 @@ function SummaryEvidence({ row }) {
   )
 }
 
-function EvidenceTable({ rows, label, onOpenArtifact }) {
+function EvidenceTable({ rows, label, artifactContext, featuredRefs = [] }) {
   const list = Array.isArray(rows) ? rows : []
   return (
     <div
@@ -109,10 +70,7 @@ function EvidenceTable({ rows, label, onOpenArtifact }) {
           </tr>
         </thead>
         <tbody>
-          {list.map((row) => {
-            const viewArtifacts = row.artifacts.filter((artifact) => artifact.kind === 'view')
-            const fileArtifacts = row.artifacts.filter((artifact) => artifact.kind === 'file')
-            return (
+          {list.map((row) => (
               <tr
                 key={row.key}
                 data-concerto-evidence-result={row.resultId || ''}
@@ -128,6 +86,7 @@ function EvidenceTable({ rows, label, onOpenArtifact }) {
                       : ''}
                   </span>
                   {row.executionId ? <span className="cc-delegation-row-meta">执行 <code>{shortText(row.executionId, 28)}</code></span> : null}
+                  {row.worktreePath && <span className="cc-delegation-row-meta">Worktree <code>{row.worktreePath}</code></span>}
                 </td>
                 <td data-label="结果">
                   <div className="cc-delegation-result-head">
@@ -135,12 +94,6 @@ function EvidenceTable({ rows, label, onOpenArtifact }) {
                     {row.resultId ? <code className="cc-delegation-result-id">{shortText(row.resultId, 24)}</code> : null}
                   </div>
                   <SummaryEvidence row={row} />
-                  {viewArtifacts.length > 0 ? (
-                    <div className="cc-delegation-result-artifacts">
-                      <span className="cc-delegation-artifacts-label">固定版本成果</span>
-                      <ArtifactActions artifacts={viewArtifacts} onOpenArtifact={onOpenArtifact} />
-                    </div>
-                  ) : null}
                   {row.artifactIssues.map((issue) => (
                     <p key={issue.ref} className="cc-delegation-read-state" data-tone="warning">
                       无法固定这个成果：<code>{issue.ref}</code>。当前只有最新版本，聊天不会把它当作交付版本。
@@ -181,139 +134,39 @@ function EvidenceTable({ rows, label, onOpenArtifact }) {
                   )}
                   {row.reviewMismatch ? (
                     <p className="cc-delegation-read-state" data-tone="error">
-                      审查记录与当前交付版本不一致，请到任务页核对。
+                      审查记录与当前交付版本不一致，请核对历史交付。
                     </p>
-                  ) : null}
-                  {fileArtifacts.length > 0 ? (
-                    <div className="cc-delegation-proof">
-                      <strong>文件证据</strong>
-                      <ArtifactActions artifacts={fileArtifacts} onOpenArtifact={onOpenArtifact} />
-                    </div>
                   ) : null}
                 </td>
               </tr>
-            )
-          })}
+          ))}
         </tbody>
       </table>
-    </div>
-  )
-}
-
-function DiagramDisclosure({ diagram, sessionId, onOpenArtifact }) {
-  const [open, setOpen] = React.useState(false)
-  const [status, setStatus] = React.useState('idle')
-  const [object, setObject] = React.useState(null)
-  const [failure, setFailure] = React.useState(null)
-  const readerRef = React.useRef(null)
-  if (!readerRef.current) {
-    readerRef.current = createVersionedArtifactReader(({ sid, id, version }) => (
-      fetchViewObjectVersion(sid, id, version)
-    ))
-  }
-  const cacheKey = `${sessionId}:${diagram.ref}`
-  const requestedRef = diagram.ref || `${diagram.type}:${diagram.id}@v${diagram.version}`
-
-  const load = async () => {
-    if (object) return
-    setStatus('loading')
-    setFailure(null)
-    try {
-      const result = await readerRef.current.load(cacheKey, {
-        sid: sessionId,
-        id: diagram.id,
-        version: diagram.version,
-      })
-      if (!result?.ok) {
-        throw Object.assign(new Error(result?.detail || '读取固定版本失败'), { status: 404 })
-      }
-      setObject(result)
-      setStatus('ready')
-    } catch (error) {
-      setFailure(describeArtifactReadFailure(error))
-      setStatus('error')
-    }
-  }
-
-  const retry = () => {
-    readerRef.current.clear()
-    setObject(null)
-    setStatus('idle')
-    load()
-  }
-
-  const onToggle = (event) => {
-    const nextOpen = Boolean(event.currentTarget.open)
-    setOpen(nextOpen)
-    if (nextOpen) load()
-  }
-
-  const artifact = {
-    kind: 'view',
-    type: 'diagram',
-    id: diagram.id,
-    version: diagram.version,
-    ref: requestedRef,
-    title: diagram.title || diagram.id,
-    sourceTaskId: diagram.sourceTaskId || null,
-  }
-
-  return (
-    <details
-      className="cc-delegation-diagram"
-      data-concerto-delegation-diagram={requestedRef}
-      onToggle={onToggle}
-    >
-      <summary className="cc-delegation-diagram-summary">
-        <span className="cc-delegation-diagram-name">{diagram.title || diagram.id}</span>
-        <span className="cc-delegation-diagram-meta">
-          {diagram.source || '任务交付'} · <code>{diagram.type}:{diagram.id}@v{diagram.version}</code>
-        </span>
-        <span className="cc-delegation-diagram-action">{open ? '收起架构图' : '展开架构图'}</span>
-      </summary>
-      <div className="cc-delegation-diagram-body">
-        {status === 'loading' ? (
-          <p className="cc-delegation-read-state" role="status">
-            正在通过受管读取取得 <code>{requestedRef}</code>…
-          </p>
-        ) : null}
-        {status === 'error' && failure ? (
-          <div
-            className="cc-delegation-read-state"
-            data-tone={failure.tone}
-            data-concerto-artifact-read-state={failure.tone}
-            role="status"
-          >
-            <strong>{failure.title}</strong>
-            <p>{failure.detail}</p>
-            <details>
-              <summary>查看原引用</summary>
-              <code>{requestedRef}</code>
-            </details>
-            <button type="button" className="cc-ghost-btn" onClick={retry}>重试读取</button>
+      {list.map((row) => {
+        const artifacts = row.artifacts.filter((item) => (
+          item.kind === 'file' || (item.kind === 'view' && !featuredRefs.includes(item.ref))
+        ))
+        const reviewArtifacts = (row.review?.pinnedObjectVersions ?? [])
+          .filter((item) => item.id && Number.isInteger(item.version))
+          .map((item) => ({ ...item, kind: 'view', ref: `${item.type}:${item.id}@v${item.version}` }))
+        if (!row.planRef && !artifacts.length && !reviewArtifacts.length) return null
+        return (
+          <div key={row.key} className="cc-conversation-evidence-files">
+            {!row.current && <p className="cc-delegation-source">历史交付 <code>{row.resultId}</code></p>}
+            {row.planRef && (
+              <ConversationArtifact artifact={{ ...row.planRef, kind: 'view' }} sessionId={artifactContext.sessionId} label="执行时的计划" />
+            )}
+            <ArtifactActions artifacts={artifacts} artifactContext={artifactContext} />
+            {reviewArtifacts.length > 0 && (
+              <>
+                <p className="cc-delegation-source">审查固定证据</p>
+                <ArtifactActions artifacts={reviewArtifacts} artifactContext={artifactContext} />
+              </>
+            )}
           </div>
-        ) : null}
-        {status === 'ready' && object ? (
-          <StructuredObjectCard
-            object={object}
-            sessionId={sessionId}
-            embedded
-            ambiguousNote={`固定版本 ${requestedRef}；项目页将打开同一版本。`}
-          />
-        ) : null}
-        <div className="cc-delegation-actions">
-          <button
-            type="button"
-            className="cc-ghost-btn"
-            data-concerto-open-project-artifact={requestedRef}
-            onClick={() => onOpenArtifact?.(artifact)}
-          >
-            在项目成果中打开
-          </button>
-          <span className="cc-delegation-hint">项目页与本卡片使用同一个固定版本</span>
-        </div>
-      </div>
-    </details>
+        )
+      })}
+    </div>
   )
 }
 
@@ -321,11 +174,12 @@ function DiagramDisclosure({ diagram, sessionId, onOpenArtifact }) {
  * 原消息下的任务卡：只读取服务端由 Runtime 投影出的事实，不在聊天里复制成果正文。
  * 同一 taskId 的卡由上层 reducer 合并，审查与返工仍落在这一张卡上。
  */
-export function DelegationTaskCard({ card, onOpenTask, onOpenTaskMap, onOpenArtifact, onCancelTask, cancelBusy = false, sessionId = '' }) {
+export function DelegationTaskCard({ card, onCancelTask, cancelBusy = false, sessionId = '', fileSessionId = '', actionControls = null, historical = false }) {
   if (!card) return null
   const status = resolveDelegationState(card)
   const pending = delegationPendingText(card)
   const diagrams = delegationDiagrams(card)
+  const artifactContext = { sessionId, fileSessionId, taskId: card.taskId }
   const diagramIssues = Array.isArray(card.diagramIssues) ? card.diagramIssues : []
   const evidence = buildDelegationEvidence(card)
   const feedback = Array.isArray(card.reviewFeedback) ? card.reviewFeedback : []
@@ -338,9 +192,11 @@ export function DelegationTaskCard({ card, onOpenTask, onOpenTaskMap, onOpenArti
       data-view-state={status.key}
     >
       <div className="cc-delegation-head">
-        <span className="cc-delegation-kicker">委派任务</span>
+        <span className="cc-delegation-kicker">{historical ? '项目历史' : '委派任务'}</span>
         <strong className="cc-delegation-title">{card.title || card.taskId}</strong>
-        <span className="cc-delegation-state" data-tone={status.tone}>{status.label}</span>
+        <span className="cc-delegation-state" data-tone={status.tone}>
+          <UiIcon name={TASK_STATUS_ICON[status.tone] || 'idle'} size={12} />{status.label}
+        </span>
       </div>
       <div className="cc-delegation-meta">
         <span>指定成员 <b>{card.memberId || '未指定'}</b></span>
@@ -366,6 +222,14 @@ export function DelegationTaskCard({ card, onOpenTask, onOpenTaskMap, onOpenArti
           {pending}
         </p>
       ) : null}
+      {card.progress?.length > 0 && (
+        <details className="cc-delegation-section">
+          <summary>执行进展</summary>
+          <ul className="cc-delegation-feedback">
+            {card.progress.map((item, index) => <li key={`${item.at}:${index}`}>{item.label}</li>)}
+          </ul>
+        </details>
+      )}
       {diagrams.length > 0 ? (
         <div className="cc-delegation-section" data-concerto-delegation-diagrams="true">
           <div className="cc-delegation-section-head">
@@ -373,12 +237,7 @@ export function DelegationTaskCard({ card, onOpenTask, onOpenTaskMap, onOpenArti
             <span>首屏只显示图名、来源与固定版本</span>
           </div>
           {diagrams.map((diagram) => (
-            <DiagramDisclosure
-              key={diagram.ref}
-              diagram={diagram}
-              sessionId={sessionId}
-              onOpenArtifact={onOpenArtifact}
-            />
+            <ConversationArtifact key={diagram.ref} artifact={diagram} sessionId={sessionId} label={diagram.title} />
           ))}
         </div>
       ) : null}
@@ -392,19 +251,16 @@ export function DelegationTaskCard({ card, onOpenTask, onOpenTaskMap, onOpenArti
           ))}
         </div>
       ) : null}
-      <div className="cc-delegation-section" data-concerto-delegation-evidence-section="true">
-        <div className="cc-delegation-section-head">
-          <strong>交付证据</strong>
-          <span>项目 / 结果 / 证据</span>
-        </div>
-        <EvidenceTable rows={[evidence.current]} label="当前交付证据" onOpenArtifact={onOpenArtifact} />
+      <details className="cc-delegation-section" data-concerto-delegation-evidence-section="true">
+        <summary>交付与审查{card.review?.verdict === 'pass' ? ' · 审查通过' : (card.review?.verdict === 'fail' ? ' · 审查退回' : '')}</summary>
+        <EvidenceTable rows={[evidence.current]} label="当前交付证据" artifactContext={artifactContext} featuredRefs={diagrams.map((diagram) => diagram.ref)} />
         {evidence.history.length > 0 ? (
           <details className="cc-delegation-history">
             <summary>
               历史交付 {evidence.history.length} 条（保留此前成果与对应审查）
               {evidence.historyTruncated ? ' · 仅显示最近 8 条' : ''}
             </summary>
-            <EvidenceTable rows={evidence.history} label="历史交付证据" onOpenArtifact={onOpenArtifact} />
+            <EvidenceTable rows={evidence.history} label="历史交付证据" artifactContext={artifactContext} />
           </details>
         ) : null}
         {feedback.length > 0 ? (
@@ -417,34 +273,9 @@ export function DelegationTaskCard({ card, onOpenTask, onOpenTaskMap, onOpenArti
             </ul>
           </details>
         ) : null}
-      </div>
+      </details>
+      {actionControls}
       <div className="cc-delegation-actions">
-        <button
-          type="button"
-          className="cc-ghost-btn"
-          data-concerto-open-task={card.taskId}
-          onClick={() => onOpenTask?.(card.taskId, 'overview')}
-        >
-          {card.viewState === 'review' || status.key === 'review' ? '查看验收' : '查看任务'}
-        </button>
-        {card.review || feedback.length > 0 ? (
-          <button
-            type="button"
-            className="cc-ghost-btn"
-            data-concerto-open-task-review={card.taskId}
-            onClick={() => onOpenTask?.(card.taskId, 'review')}
-          >
-            查看审查
-          </button>
-        ) : null}
-        <button
-          type="button"
-          className="cc-ghost-btn"
-          data-concerto-open-task-map={card.taskId}
-          onClick={() => onOpenTaskMap?.(card.taskId)}
-        >
-          执行地图
-        </button>
         {canCancel ? (
           <button
             type="button"
@@ -457,14 +288,14 @@ export function DelegationTaskCard({ card, onOpenTask, onOpenTaskMap, onOpenArti
             {cancelBusy ? '提交中…' : (status.key === 'cancelling' ? '等待停止确认' : '取消任务')}
           </button>
         ) : null}
-        {card.result ? <span className="cc-delegation-hint">交付与审查记录在项目页保持同一版本</span> : null}
+
       </div>
     </section>
   )
 }
 
 /** 计划门禁单独成卡：没有 taskId 时不伪造任务卡。 */
-export function DelegationRequestCard({ request, busy = false, onOpenPlan, onContinue }) {
+export function DelegationRequestCard({ request, busy = false, onContinue }) {
   if (!request || request.status === 'applied') return null
   const waiting = request.status === 'waiting_plan_approval'
   const ready = request.status === 'ready'
@@ -488,8 +319,8 @@ export function DelegationRequestCard({ request, busy = false, onOpenPlan, onCon
       </p>
       {request.detail ? <p className="cc-delegation-note" data-tone="muted">{request.detail}</p> : null}
       <div className="cc-delegation-actions">
-        <button type="button" className="cc-ghost-btn" onClick={() => onOpenPlan?.()}>查看计划与审批</button>
-        <button type="button" className="cc-primary-btn" disabled={busy} onClick={() => onContinue?.()}>
+
+        <button type="button" className="cc-primary-btn" disabled={busy || !ready} onClick={() => onContinue?.()}>
           {busy ? '正在继续…' : '继续委派'}
         </button>
       </div>
@@ -497,7 +328,7 @@ export function DelegationRequestCard({ request, busy = false, onOpenPlan, onCon
   )
 }
 
-/** 自由会话的项目选择卡：只列该 Agent 仍有指挥者席位的项目。 */
+/** 自由会话的项目选择卡由服务端返回当前 Agent 可以承接委派的项目。 */
 export function ProjectBindingCard({ request, busy = false, onConfirm, onCreateProject, onOpenProjectSession }) {
   const [selected, setSelected] = React.useState('')
   if (!request) return null
@@ -549,7 +380,7 @@ export function ProjectBindingCard({ request, busy = false, onConfirm, onCreateP
         </div>
       ) : (
         <p className="cc-delegation-note" data-tone="error">
-          没有可指挥的项目。请先创建项目并把自己放到指挥者席位，再回到这里继续。
+          没有可用项目。请创建一个项目，然后选择它继续。
         </p>
       )}
       <div className="cc-delegation-actions">

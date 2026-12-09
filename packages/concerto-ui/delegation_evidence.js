@@ -89,6 +89,8 @@ function makeRow(card, source, index) {
     executor: source.execution?.memberId || null,
     designatedMember: card.memberId || null,
     executionId: source.executionId || source.execution?.executionId || null,
+    planRef: source.execution?.planRef || null,
+    worktreePath: source.execution?.worktreePath || null,
     summary: source.summary || '',
     summaryTruncated: source.summaryTruncated === true,
     at: source.at || null,
@@ -154,7 +156,7 @@ export function describeArtifactReadFailure(error) {
     return {
       tone: 'denied',
       title: '无权读取这个固定版本',
-      detail: '当前席位已无权取得成果正文。原引用和错误都已保留，可回到项目页确认权限。',
+      detail: '当前对话无权读取成果正文。原始引用仍可查看。',
     }
   }
   if (status === 404) {

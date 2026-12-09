@@ -5,6 +5,7 @@ import {
   confirmDesktopProjectBinding,
   continueDesktopDelegation,
   deleteDesktopSession,
+  fetchDesktopProjectHistory,
   fetchDesktopSession,
   fetchDesktopSessions,
   fetchNativeDesktopSessions,
@@ -28,6 +29,9 @@ import {
   shouldSubmitOnKeyDown,
 } from '../session_view_state.js'
 import { DelegationRequestCard, DelegationTaskCard, ProjectBindingCard } from './DelegationCard.jsx'
+import { ConversationArtifactReader, ConversationExecutionMap, ConversationPlan, ConversationTaskControls } from './ConversationRecords.jsx'
+import { AgentGlyph } from './AgentGlyph.jsx'
+import { draftMentionAtCaret, remapDraftMentions } from '../conversation_mentions.js'
 import ProjectStatusBar from './ProjectStatusBar.jsx'
 import { protocolProbeLabel } from '../desktop_canvas.js'
 
@@ -40,6 +44,65 @@ const STATUS_TEXT = {
   stopping: '正在停止…',
   error: '发生错误',
   disconnected: '已断开（可恢复）',
+}
+
+const CONSULTATION_STATUS = {
+  running: '等待回复',
+  completed: '已回复',
+  failed: '咨询失败',
+  interrupted: '咨询中断',
+}
+
+function ConsultationCard({ record }) {
+  return (
+    <section className="cc-delegation-card cc-consultation-card" data-concerto-consultation={record.id}
+      aria-label={`向 ${record.targetName} 咨询`}>
+      <div className="cc-delegation-head">
+        <AgentGlyph agentId={record.targetAgentId} avatar={record.targetAvatar} size={19} />
+        <strong className="cc-delegation-title">{record.targetName} 的咨询</strong>
+        <span className="cc-delegation-state" role="status" data-tone={record.status === 'completed' ? 'done' : 'muted'}>
+          {CONSULTATION_STATUS[record.status]}
+        </span>
+      </div>
+      <p className="cc-consultation-question">{record.question}</p>
+      {record.answer && <div className="cc-session-msg-body">{record.answer}{record.truncated ? '…（答复已截断）' : ''}</div>}
+      {record.detail && <p className="cc-inline-error">{record.detail}</p>}
+    </section>
+  )
+}
+
+function ProjectHistory({ sessionId, fileSessionId, roleKind, snapshot, onRefresh, onCancelTask, cancelBusy }) {
+  const [history, setHistory] = React.useState(null)
+  const load = async () => {
+    setHistory({ loading: true })
+    try {
+      const out = await fetchDesktopProjectHistory(sessionId)
+      setHistory({ cards: out.cards })
+    } catch (error) {
+      setHistory({ error: error.message })
+    }
+  }
+  return (
+    <details className="cc-conversation-history" data-concerto-project-history onToggle={(event) => { if (event.currentTarget.open) load() }}>
+      <summary>项目历史</summary>
+      {history?.loading && <p role="status">正在读取历史任务…</p>}
+      {history?.error && (
+        <p role="alert">{history.error} <button type="button" className="cc-ghost-btn" onClick={load}>重试</button></p>
+      )}
+      {history?.cards?.length === 0 && <p>没有缺少原对话的历史任务。</p>}
+      {history?.cards?.map((card) => {
+        const task = snapshot?.tasks?.find((item) => item.taskId === card.taskId)
+        const active = task && !['completed', 'cancelled', 'failed'].includes(task.state)
+        const canAct = active && roleKind === 'commander'
+        const current = active ? { ...card, state: task.state, viewState: task.viewState } : card
+        return (
+          <DelegationTaskCard key={card.taskId} card={current} sessionId={sessionId} fileSessionId={fileSessionId} historical
+            actionControls={canAct ? <ConversationTaskControls snapshot={snapshot} taskId={card.taskId} sessionId={sessionId} onRefresh={onRefresh} /> : null}
+            onCancelTask={canAct ? onCancelTask : undefined} cancelBusy={cancelBusy} />
+        )
+      })}
+    </details>
+  )
 }
 
 const PHASE_TEXT = {
@@ -255,23 +318,24 @@ export default function UnifiedSessionPane({
   agent,
   project = null,
   roleKind = null,
+  selectedConversationId = '',
+  projectConversation = false,
+  mentionCandidates = [],
+  onProjectSessions,
   configOpen = false,
   modalOpen = false,
   onConfigureProtocol,
   onOpenNativeApp,
-  onOpenProjectTask = null,
-  onOpenProjectMap = null,
-  onOpenProjectPlan = null,
-  onOpenArtifact = null,
   onOpenProjectSession = null,
   onCreateProject = null,
   snapshot = null,
   members = [],
-  projectPanelOpen = false,
+  onRefreshProject,
+  onProjectChanged,
   onNotice,
 }) {
   const contextKey = mode === 'project' && project?.projectId
-    ? `project:${project.projectId}:${agent?.id ?? ''}`
+    ? `project:${project.projectId}:${selectedConversationId || (projectConversation ? 'chat' : agent?.id || '')}`
     : `hub:${agent?.id ?? ''}`
 
   const savedUi = sharedSessionUiStore.get(contextKey)
@@ -288,6 +352,18 @@ export default function UnifiedSessionPane({
   const [session, setSession] = React.useState(null)
   const [loading, setLoading] = React.useState(true)
   const [draft, setDraft] = React.useState(savedUi.draft)
+  const [draftMentions, setDraftMentions] = React.useState(savedUi.mentions)
+  const [caret, setCaret] = React.useState(null)
+  const [mentionIndex, setMentionIndex] = React.useState(0)
+  const [closedMention, setClosedMention] = React.useState('')
+  const mentionMatch = projectConversation ? draftMentionAtCaret(draft, caret, draftMentions) : null
+  const mentionKey = mentionMatch ? `${mentionMatch.start}:${mentionMatch.end}:${mentionMatch.query}` : ''
+  const suggestions = mentionMatch && closedMention !== mentionKey
+    ? mentionCandidates.filter((candidate) => candidate.name.toLowerCase().includes(mentionMatch.query)
+      || candidate.id.toLowerCase().includes(mentionMatch.query)).slice(0, 8)
+    : []
+  const activeSuggestion = Math.min(mentionIndex, suggestions.length - 1)
+  const mentionListId = React.useId()
   const [busy, setBusy] = React.useState('')
   const [error, setError] = React.useState('')
 
@@ -323,16 +399,17 @@ export default function UnifiedSessionPane({
   const loadList = React.useCallback(async () => {
     if (!agent?.id) return []
     const out = await fetchDesktopSessions({
-      agentId: agent.id,
+      ...(mode === 'project' ? {} : { agentId: agent.id }),
       scope: mode === 'project' ? 'project' : 'hub',
       ...(mode === 'project' && project?.projectId ? { projectId: project.projectId } : {}),
     })
     if (out?.ok && Array.isArray(out.sessions)) {
       setSessions(out.sessions)
+      if (mode === 'project') onProjectSessions?.(project.projectId, out.sessions)
       return out.sessions
     }
     return []
-  }, [agent?.id, mode, project?.projectId])
+  }, [agent?.id, mode, project?.projectId, onProjectSessions])
 
   const loadNativeHistory = React.useCallback(async (forceRefresh = false) => {
     if (!agent?.id) return []
@@ -408,22 +485,27 @@ export default function UnifiedSessionPane({
     setError('')
     const currentSaved = sharedSessionUiStore.get(contextKey)
     setDraft(currentSaved.draft)
+    setDraftMentions(currentSaved.mentions)
+    setCaret(null)
+    setClosedMention('')
 
     const init = async () => {
       try {
         const list = await loadList()
         if (cancelled) return
-        const preferredId = currentSaved.activeSessionId
+        const preferredId = selectedConversationId || currentSaved.activeSessionId
         if (preferredId && list.some((item) => item.id === preferredId)) {
           const fetched = await fetchDesktopSession(preferredId)
+          if (!cancelled && fetched.project?.runId && fetched.project.runId !== project?.runId) onProjectChanged?.(fetched.project)
           if (!cancelled && fetched?.ok && fetched.session) {
             setSession(fetched.session)
             setLoading(false)
             return
           }
         }
+        if (selectedConversationId) throw new Error('所选对话无法打开，请从项目树重新选择。')
         const opened = await openDesktopSession({
-          agentId: agent.id,
+          ...(projectConversation ? { projectConversation: true } : { agentId: agent.id }),
           scope: mode === 'project' ? 'project' : 'hub',
           ...(mode === 'project' && project?.projectId ? { projectId: project.projectId, cwd: project.cwd, roleKind } : {}),
         })
@@ -440,7 +522,7 @@ export default function UnifiedSessionPane({
     }
     init()
     return () => { cancelled = true }
-  }, [contextKey, agent?.id, mode, project?.projectId, project?.cwd, roleKind, loadList, saveUiState])
+  }, [contextKey, selectedConversationId, projectConversation, agent?.id, mode, project?.projectId, project?.cwd, project?.runId, roleKind, loadList, saveUiState, onProjectChanged])
 
   // 订阅该会话的 SSE 事件流（严格按 sessionId 过滤）
   React.useEffect(() => {
@@ -449,12 +531,13 @@ export default function UnifiedSessionPane({
     const unsub = subscribeDesktopSessionEvents(sid, (event) => {
       if (!event || (event.sessionId && event.sessionId !== sid)) return
       setSession((prev) => (prev && prev.id === sid ? applySessionEvent(prev, event) : prev))
+      if (event.type === 'project.collaboration.bound') onProjectChanged?.(event.project)
       if (event.type === 'turn.completed' || event.type === 'turn.settled') {
         loadList().catch(() => {})
       }
     })
     return () => unsub()
-  }, [session?.id, loadList])
+  }, [session?.id, loadList, onProjectChanged])
 
   // 挂载/切回后恢复滚动位置与输入框焦点
   React.useLayoutEffect(() => {
@@ -506,9 +589,29 @@ export default function UnifiedSessionPane({
 
   const syncSelection = (el) => {
     if (!el) return
+    setCaret(el.selectionStart === el.selectionEnd ? el.selectionStart : null)
     saveUiState({
       selectionStart: el.selectionStart,
       selectionEnd: el.selectionEnd,
+    })
+  }
+
+  const insertMention = (candidate) => {
+    if (!mentionMatch || !candidate) return
+    const { start, end } = mentionMatch
+    const label = candidate.name
+    const next = draft.slice(0, start) + '@' + label + ' ' + draft.slice(end)
+    const offset = start + label.length + 2
+    const mentions = remapDraftMentions(draft, next, draftMentions)
+      .concat({ id: candidate.id, label, start, end: offset - 1 })
+      .sort((a, b) => a.start - b.start)
+    setDraft(next)
+    setDraftMentions(mentions)
+    setCaret(null)
+    saveUiState({ draft: next, mentions, selectionStart: offset, selectionEnd: offset })
+    requestAnimationFrame(() => {
+      composerRef.current?.focus({ preventScroll: true })
+      composerRef.current?.setSelectionRange(offset, offset)
     })
   }
 
@@ -620,6 +723,34 @@ export default function UnifiedSessionPane({
   }
 
   const [delegationAction, setDelegationAction] = React.useState('')
+  const planGate = snapshot?.goalCompletion ? null : snapshot?.planGate
+  const planOrigin = planGate?.planRef && (session?.messages ?? []).find((message) => message.role === 'user'
+    && message.origin !== 'plan-resume'
+    && (message.planProposalId === planGate.proposalId
+      || (planGate.resume?.sourceSessionId === session.id && message.id === planGate.resume.sourceMessageId)))
+  const renderPlan = () => planGate?.planRef && (
+    <ConversationPlan key={planGate.proposalId} gate={planGate} sessionId={session.id}
+      canApprove={roleKind === 'commander'} onRefresh={onRefreshProject} />
+  )
+  const revealInTimeline = (target) => {
+    if (!target) return
+    const timeline = scrollRef.current
+    timeline.scrollTop += target.getBoundingClientRect().top - timeline.getBoundingClientRect().top
+    target.querySelector('summary')?.focus({ preventScroll: true })
+  }
+  const revealTodo = (item) => {
+    const timeline = scrollRef.current
+    if (!timeline) return
+    const selector = item.planProposalId
+      ? `[data-concerto-plan="${CSS.escape(item.planProposalId)}"]`
+      : `[data-concerto-delegation-task="${CSS.escape(item.taskId)}"]`
+    let target = timeline.querySelector(selector)
+    if (!target && item.taskId) {
+      target = timeline.querySelector('details[data-concerto-project-history]')
+      if (target) target.open = true
+    }
+    revealInTimeline(target)
+  }
 
   const continueDelegationRequest = async (request) => {
     if (!session?.id || delegationAction) return
@@ -670,16 +801,18 @@ export default function UnifiedSessionPane({
 
   const send = async (overrideText = null, resumeMode = 'auto') => {
     if (!session?.id || busy) return
-    const text = (overrideText !== null ? overrideText : draft).trim()
-    if (!text) return
+    const text = overrideText !== null ? overrideText : draft
+    if (!text.trim()) return
     setBusy('send')
     setError('')
     try {
-      const out = await sendDesktopSessionMessage(session.id, { text, resumeMode })
+      const out = await sendDesktopSessionMessage(session.id, { text, resumeMode, ...(overrideText === null && projectConversation ? { mentions: draftMentions } : {}) })
       if (!out?.ok) throw new Error(out?.detail || '发送失败')
       if (overrideText === null) {
         setDraft('')
-        saveUiState({ draft: '', selectionStart: 0, selectionEnd: 0, pinnedToBottom: true })
+        setDraftMentions([])
+        setCaret(null)
+        saveUiState({ draft: '', mentions: [], selectionStart: 0, selectionEnd: 0, pinnedToBottom: true })
       }
       setSession((prev) => mergeSessionSnapshot(prev, out.session))
       loadList().catch(() => {})
@@ -929,9 +1062,11 @@ export default function UnifiedSessionPane({
         </aside>
       ) : null}
 
-      <div className="cc-session" data-concerto-project-status={mode === 'project' && project ? 'true' : undefined}>
+      <div className="cc-session" data-concerto-project-status={mode === 'project' && project?.runId ? 'true' : undefined}>
         <div className="cc-session-bar" data-concerto-keep-focus="true">
-          <div className="cc-session-bar-group">
+          {mode === 'project' ? (
+            <span className="cc-project-conversation-title">{session?.title || agent?.name}</span>
+          ) : <div className="cc-session-bar-group">
             <button
               type="button"
               className="cc-ghost-btn cc-session-mini-btn"
@@ -974,7 +1109,7 @@ export default function UnifiedSessionPane({
                 删除
               </button>
             ) : null}
-          </div>
+          </div>}
 
         <div className="cc-session-bar-group">
           <span
@@ -1018,7 +1153,9 @@ export default function UnifiedSessionPane({
               目录：{session?.cwd ? session.cwd.split(/[\\/]/).filter(Boolean).slice(-2).join('/') : '默认'}
             </button>
           )}
-          <select
+          {projectConversation ? (
+            <span className="cc-session-cwd" title="项目消息使用只读上下文。授权的执行任务在独立工作区写入。">协作写入使用隔离工作区</span>
+          ) : <select
             className="cc-session-select"
             aria-label="沙盒权限"
             disabled={isRunning || roleKind === 'reviewer'}
@@ -1028,7 +1165,7 @@ export default function UnifiedSessionPane({
             <option value="workspace-write">工作区可写</option>
             <option value="read-only">只读沙盒</option>
             <option value="danger-full-access">完全权限</option>
-          </select>
+          </select>}
           <select
             className="cc-session-select"
             aria-label="审批策略"
@@ -1043,14 +1180,13 @@ export default function UnifiedSessionPane({
         </div>
       </div>
 
-      {mode === 'project' && project ? (
+      {mode === 'project' && project?.runId ? (
         <ProjectStatusBar
           project={project}
           snapshot={snapshot}
           members={members}
-          panelOpen={projectPanelOpen}
-          onOpenPanel={() => onOpenProjectPlan?.(project.projectId)}
-          onOpenTask={(taskId, detailTab) => onOpenProjectTask?.(project.projectId, taskId, detailTab)}
+          sessionId={session?.id}
+          onOpenTodo={revealTodo}
         />
       ) : null}
 
@@ -1070,7 +1206,19 @@ export default function UnifiedSessionPane({
             <p className="cc-inline-error">{error || '无法连接本地协议服务'}</p>
           </div>
         ) : (
-          <>
+          <ConversationArtifactReader sessionId={session.id}>
+            {project?.runId && snapshot?.tasks?.length > 0 && (
+              <>
+                <ConversationExecutionMap key={`map:${session.id}`} sessionId={project.sessionId} snapshot={snapshot}
+                  onSelectTask={(taskId) => {
+                    const task = scrollRef.current?.querySelector(`[data-concerto-delegation-task="${CSS.escape(taskId)}"]`)
+                    revealInTimeline(task)
+                  }} />
+                <ProjectHistory key={session.id} sessionId={session.id} fileSessionId={project.sessionId} roleKind={roleKind}
+                  snapshot={snapshot} onRefresh={onRefreshProject} onCancelTask={cancelDelegationTask} cancelBusy={busy === 'cancel'} />
+              </>
+            )}
+            {!planOrigin && renderPlan()}
             {!probeState.loading && probeState.ok === false ? (
               <div className="cc-session-banner" data-concerto-protocol-setup="true" data-concerto-keep-focus="true">
                 <div className="cc-session-request-head">
@@ -1116,19 +1264,19 @@ export default function UnifiedSessionPane({
             ) : null}
             {(session.messages ?? []).length === 0 ? (
               <div className="cc-session-empty" data-concerto-session-empty="true">
-                <p className="cc-dock-empty-title">{agent?.name ?? agent?.id} · 统一协议会话</p>
+                <p className="cc-dock-empty-title">{projectConversation ? '开始聊这个项目' : (agent?.name ?? agent?.id)}</p>
                 <p className="cc-empty-note">
                   {mode === 'project'
-                    ? `当前处于项目「${project?.name ?? ''}」，已按${roleKind === 'commander' ? '指挥者' : (roleKind === 'reviewer' ? '审查者' : '工作者')}席位绑定工作目录与 Concerto 协作工具。`
+                    ? (projectConversation ? '输入 @ 可点名角色，也可以直接说想请谁帮忙。' : `此对话使用「${project?.name ?? ''}」的本地目录。`)
                     : '由 Concerto 直接承载多轮对话、流式进度、审批与停止；切换其他 Agent 时后台继续运行，草稿与滚动位置自动保留。'}
                 </p>
-                {caps ? (
+                {caps && !projectConversation ? (
                   <div className="cc-chips">
                     {caps.streaming ? <span className="cc-chip">流式输出</span> : null}
                     {caps.resume ? <span className="cc-chip">跨重启恢复</span> : <span className="cc-chip">暂不支持恢复</span>}
                     {caps.approval ? <span className="cc-chip">原生审批</span> : null}
                     {caps.cancel ? <span className="cc-chip">可随时停止</span> : null}
-                    {caps.dynamicTools ? <span className="cc-chip">受管工具桥</span> : null}
+                    {caps.dynamicTools && (mode !== 'project' || roleKind) ? <span className="cc-chip">受管工具桥</span> : null}
                   </div>
                 ) : null}
               </div>
@@ -1141,9 +1289,11 @@ export default function UnifiedSessionPane({
                   data-concerto-msg-status={msg.status}
                 >
                   <header className="cc-session-msg-head">
+                    {msg.speaker && <AgentGlyph agentId={msg.speaker.id} avatar={msg.speaker.avatar} size={22} />}
                     <strong>
-                      {msg.role === 'user' ? '你' : (msg.role === 'system' ? '系统通知' : (agent?.name ?? agent?.id))}
+                      {msg.role === 'user' ? '你' : (msg.role === 'system' ? '系统通知' : (msg.speaker?.name ?? agent?.name ?? agent?.id))}
                     </strong>
+                    {msg.role === 'user' && msg.mentions?.map((mention) => <span className="cc-chip" key={mention.start}>@{mention.name}</span>)}
                     <span className="cc-inline-hint">{formatClock(msg.createdAt)}</span>
                     {msg.status === 'streaming' ? (
                       <span className="cc-badge" data-kind="mcp">
@@ -1183,15 +1333,18 @@ export default function UnifiedSessionPane({
 
                   {msg.error ? <p className="cc-inline-error">{msg.error}</p> : null}
 
+                  {msg.id === planOrigin?.id && renderPlan()}
+                  {msg.consultations?.map((record) => <ConsultationCard key={record.id} record={record} />)}
                   {Array.isArray(msg.delegations) ? msg.delegations.map((card) => (
                     <DelegationTaskCard
                       key={card.taskId}
                       card={card}
                       sessionId={session.id}
-                      onOpenTask={(taskId, detailTab) => onOpenProjectTask?.(card.projectId || project?.projectId, taskId, detailTab)}
-                      onOpenTaskMap={(taskId) => onOpenProjectMap?.(card.projectId || project?.projectId, taskId)}
-                      onOpenArtifact={(artifact) => onOpenArtifact?.(card.projectId || project?.projectId, artifact.sourceTaskId || card.taskId, artifact)}
-                      onCancelTask={() => cancelDelegationTask(card)}
+                      fileSessionId={project?.sessionId}
+                      actionControls={roleKind === 'commander' ? (
+                        <ConversationTaskControls snapshot={snapshot} taskId={card.taskId} sessionId={session.id} onRefresh={onRefreshProject} />
+                      ) : null}
+                      onCancelTask={roleKind === 'commander' ? () => cancelDelegationTask(card) : undefined}
                       cancelBusy={busy === 'cancel'}
                     />
                   )) : null}
@@ -1200,7 +1353,6 @@ export default function UnifiedSessionPane({
                     <DelegationRequestCard
                       request={msg.delegationRequest}
                       busy={delegationAction === `continue:${msg.delegationRequest.requestId}`}
-                      onOpenPlan={() => onOpenProjectPlan?.(project?.projectId)}
                       onContinue={() => continueDelegationRequest(msg.delegationRequest)}
                     />
                   ) : null}
@@ -1264,11 +1416,23 @@ export default function UnifiedSessionPane({
                 </div>
               </div>
             ) : null}
-          </>
+          </ConversationArtifactReader>
         )}
       </div>
 
       <div className="cc-session-composer" data-concerto-session-composer="true">
+        {suggestions.length > 0 && (
+          <div className="cc-mention-list" id={mentionListId} role="group" aria-label="点名角色">
+            {suggestions.map((role, index) => (
+              <button type="button" key={role.id} aria-pressed={index === activeSuggestion} disabled={draftMentions.length >= 16}
+                onMouseDown={(event) => event.preventDefault()} onClick={() => insertMention(role)}>
+                <AgentGlyph agentId={role.id} avatar={role.avatar} connector={role.connectorId} size={24} />
+                <span>{role.name}</span>
+                {role.agentName && role.agentName !== role.name && <small>{role.agentName}</small>}
+              </button>
+            ))}
+          </div>
+        )}
         <textarea
           ref={composerRef}
           className="cc-input cc-session-input"
@@ -1276,7 +1440,9 @@ export default function UnifiedSessionPane({
           value={draft}
           disabled={loading || !session}
           data-concerto-session-input="true"
-          placeholder={`向 ${agent?.name ?? agent?.id ?? 'Agent'} 发送消息…（Enter 发送，Shift+Enter 换行）`}
+          aria-label={projectConversation ? '项目消息' : '消息'}
+          aria-controls={suggestions.length ? mentionListId : undefined}
+          placeholder={projectConversation ? '聊聊这个项目，输入 @ 点名角色' : `向 ${agent?.name ?? agent?.id ?? 'Agent'} 发送消息…（Enter 发送，Shift+Enter 换行）`}
           onCompositionStart={() => { composingRef.current = true }}
           onCompositionEnd={() => {
             composingRef.current = false
@@ -1284,12 +1450,30 @@ export default function UnifiedSessionPane({
           }}
           onChange={(e) => {
             const val = e.target.value
+            const mentions = remapDraftMentions(draft, val, draftMentions)
             setDraft(val)
-            saveUiState({ draft: val, selectionStart: e.target.selectionStart, selectionEnd: e.target.selectionEnd })
+            setDraftMentions(mentions)
+            setCaret(e.target.selectionStart)
+            setMentionIndex(0)
+            setClosedMention('')
+            saveUiState({ draft: val, mentions, selectionStart: e.target.selectionStart, selectionEnd: e.target.selectionEnd })
           }}
           onSelect={(e) => syncSelection(e.target)}
           onKeyUp={(e) => syncSelection(e.target)}
           onKeyDown={(e) => {
+            if (suggestions.length && !composingRef.current && !e.nativeEvent?.isComposing && e.keyCode !== 229) {
+              if (e.key === 'Escape') {
+                e.stopPropagation()
+                setClosedMention(mentionKey)
+                return
+              }
+              if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+                e.preventDefault()
+                const direction = e.key === 'ArrowDown' ? 1 : -1
+                setMentionIndex((activeSuggestion + direction + suggestions.length) % suggestions.length)
+                return
+              }
+            }
             if (!shouldSubmitOnKeyDown({
               key: e.key,
               shiftKey: e.shiftKey,
@@ -1303,6 +1487,10 @@ export default function UnifiedSessionPane({
               nowMs: performance.now(),
             })) return
             e.preventDefault()
+            if (suggestions.length) {
+              if (draftMentions.length < 16) insertMention(suggestions[activeSuggestion])
+              return
+            }
             if (!isRunning && draft.trim()) send()
           }}
         />

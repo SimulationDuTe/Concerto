@@ -11,34 +11,11 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { randomUUID } from 'node:crypto'
+import { normalizeMounts } from './global_registry.mjs'
 
 const HUB_TAB = 'hub'
 
 const nowIso = () => new Date().toISOString()
-
-const SEAT_KEYS = ['commander', 'worker', 'reviewer']
-
-/**
- * Phase 4/6：按项目/席位保存挂载的 Skill 分类、MCP 聚合模式、允许的上游与直出上游。
- * `allowedServers` 的 null / [] 语义必须与 global_registry.normalizeMounts 一致。
- */
-function normalizeMounts(raw) {
-  const toIds = (value) => [...new Set((Array.isArray(value) ? value : [])
-    .map((item) => (typeof item === 'string' ? item.trim() : ''))
-    .filter(Boolean))]
-  const cats = raw?.skillCategories ?? {}
-  const skillCategories = {}
-  for (const seat of SEAT_KEYS) skillCategories[seat] = toIds(cats[seat])
-  const allowedServers = raw?.allowedServers === undefined || raw?.allowedServers === null
-    ? null
-    : toIds(raw.allowedServers)
-  return {
-    skillCategories,
-    mcpMode: raw?.mcpMode === 'direct' ? 'direct' : 'lazy',
-    allowedServers,
-    directServers: toIds(raw?.directServers),
-  }
-}
 
 function normalizeRoster(roster) {
   const commander = typeof roster?.commander === 'string' && roster.commander.trim() ? roster.commander.trim() : null
@@ -52,6 +29,19 @@ function normalizeRoster(roster) {
   }
 }
 
+function normalizeConversationRole(raw) {
+  if (typeof raw?.id !== 'string' || !/^role-[a-f0-9-]+$/.test(raw.id)
+    || typeof raw.name !== 'string' || !raw.name.trim() || typeof raw.agentId !== 'string' || !raw.agentId.trim()) return null
+  return {
+    id: raw.id,
+    name: raw.name.trim().slice(0, 60),
+    agentId: raw.agentId.trim(),
+    duties: typeof raw.duties === 'string' ? raw.duties.trim().slice(0, 3000) : '',
+    avatar: typeof raw.avatar === 'string' && /^[a-z][a-z0-9-]{0,23}$/.test(raw.avatar) ? raw.avatar : 'default',
+    model: typeof raw.model === 'string' ? raw.model.trim().slice(0, 160) : '',
+  }
+}
+
 function sanitizeProject(raw) {
   if (!raw || typeof raw !== 'object') return null
   const projectId = typeof raw.projectId === 'string' ? raw.projectId.trim() : ''
@@ -60,9 +50,12 @@ function sanitizeProject(raw) {
     projectId,
     name: typeof raw.name === 'string' ? raw.name : projectId,
     cwd: typeof raw.cwd === 'string' ? raw.cwd : '',
+    context: typeof raw.context === 'string' ? raw.context : '',
+    defaultRoleId: typeof raw.defaultRoleId === 'string' ? raw.defaultRoleId : '',
     teamId: typeof raw.teamId === 'string' ? raw.teamId : '',
     sessionId: typeof raw.sessionId === 'string' ? raw.sessionId : '',
     runId: typeof raw.runId === 'string' ? raw.runId : '',
+    ...(raw.onDemandCollaboration === true ? { onDemandCollaboration: true } : {}),
     roster: normalizeRoster(raw.roster),
     mounts: normalizeMounts(raw.mounts),
     createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : nowIso(),
@@ -82,6 +75,8 @@ export function createWorkspaceStore({ stateDir = '', filePath = '' } = {}) {
     activeTab: HUB_TAB,
     automationPaused: false,
     projects: new Map(),
+    conversationRoles: new Map(),
+    defaultRoleId: '',
     // 仅表示「当前工作区是否打开该项目的标签」；关闭标签不会删除项目记录、任务或席位租约。
     closedTabs: new Set(),
   }
@@ -98,6 +93,11 @@ export function createWorkspaceStore({ stateDir = '', filePath = '' } = {}) {
     }
     if (!parsed || typeof parsed !== 'object') return
     state.automationPaused = parsed.automationPaused === true
+    state.defaultRoleId = typeof parsed.defaultRoleId === 'string' ? parsed.defaultRoleId : ''
+    for (const raw of Array.isArray(parsed.conversationRoles) ? parsed.conversationRoles : []) {
+      const role = normalizeConversationRole(raw)
+      if (role) state.conversationRoles.set(role.id, role)
+    }
     const projects = Array.isArray(parsed.projects) ? parsed.projects : []
     for (const raw of projects) {
       const project = sanitizeProject(raw)
@@ -119,6 +119,8 @@ export function createWorkspaceStore({ stateDir = '', filePath = '' } = {}) {
       activeTab: state.activeTab,
       automationPaused: state.automationPaused,
       projects: [...state.projects.values()],
+      conversationRoles: [...state.conversationRoles.values()],
+      defaultRoleId: state.defaultRoleId,
       closedTabs: [...state.closedTabs],
     }
     mkdirSync(dirname(targetPath), { recursive: true })
@@ -131,6 +133,34 @@ export function createWorkspaceStore({ stateDir = '', filePath = '' } = {}) {
 
   return {
     filePath: targetPath,
+
+    listConversationRoles() {
+      return [...state.conversationRoles.values()].map((role) => ({ ...role }))
+    },
+
+    getConversationRole(id) {
+      const role = state.conversationRoles.get(id)
+      return role ? { ...role } : null
+    },
+
+    saveConversationRole(input) {
+      if (input.id && !state.conversationRoles.has(input.id)) {
+        return { ok: false, code: 'not_found', detail: '角色已不存在。' }
+      }
+      const role = normalizeConversationRole({ ...input, id: input.id || `role-${randomUUID()}` })
+      if (!role) return { ok: false, code: 'invalid', detail: '请输入角色名称并选择运行端。' }
+      state.conversationRoles.set(role.id, role)
+      persist()
+      return { ok: true, role: { ...role } }
+    },
+
+    getDefaultRoleId() { return state.defaultRoleId },
+
+    setDefaultRoleId(id) {
+      state.defaultRoleId = id
+      persist()
+      return { ok: true, defaultRoleId: id }
+    },
 
     listProjects() {
       return [...state.projects.values()].map((project) => ({
@@ -170,6 +200,8 @@ export function createWorkspaceStore({ stateDir = '', filePath = '' } = {}) {
         projectId,
         name,
         cwd: input.cwd,
+        context: input.context,
+        defaultRoleId: input.defaultRoleId,
         teamId: input.teamId,
         sessionId: input.sessionId,
         runId: input.runId,
@@ -195,9 +227,12 @@ export function createWorkspaceStore({ stateDir = '', filePath = '' } = {}) {
       if (!project) return { ok: false, code: 'not_found', detail: `project "${id}" not found` }
       if (typeof patch.name === 'string' && patch.name.trim()) project.name = patch.name.trim()
       if (typeof patch.cwd === 'string') project.cwd = patch.cwd
+      if (typeof patch.context === 'string') project.context = patch.context
+      if (typeof patch.defaultRoleId === 'string') project.defaultRoleId = patch.defaultRoleId
       if (typeof patch.teamId === 'string') project.teamId = patch.teamId
       if (typeof patch.sessionId === 'string') project.sessionId = patch.sessionId
       if (typeof patch.runId === 'string') project.runId = patch.runId
+      if (patch.onDemandCollaboration === true) project.onDemandCollaboration = true
       if (patch.roster && typeof patch.roster === 'object') project.roster = normalizeRoster(patch.roster)
       if (patch.mounts && typeof patch.mounts === 'object') project.mounts = normalizeMounts(patch.mounts)
       project.updatedAt = nowIso()

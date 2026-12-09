@@ -14,8 +14,11 @@
 import assert from 'node:assert/strict'
 import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { createServer } from 'node:http'
 import os from 'node:os'
 import { join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import test from 'node:test'
 
 import { createDesktopApp } from '../packages/concerto-core/desktop/desktop_server.mjs'
@@ -115,6 +118,14 @@ rl.on('line', async (line) => {
       callTool(done.turnId, done.plan, results)
       return
     }
+    if (Array.isArray(done.plan.then) && done.plan.then.length) {
+      const [next, ...then] = done.plan.then
+      if (next.arguments.expectedPlanRevision === 'from-receipt') {
+        next.arguments.expectedPlanRevision = results.at(-1).planRevision
+      }
+      callTool(done.turnId, { ...next, then }, results)
+      return
+    }
     finish(done.turnId, { tools: toolNames, results })
     return
   }
@@ -167,6 +178,14 @@ rl.on('line', (line) => {
   if (msg.method === 'session/new') return send({ id: msg.id, result: { sessionId: 'agy-session-1' } })
   if (msg.method === 'session/load') return send({ id: msg.id, result: {} })
   if (msg.method === 'session/prompt') {
+    const prompt = msg.params?.prompt?.[0]?.text || ''
+    if (prompt.startsWith('Answer the consultation question')) {
+      const text = '建议使用高对比度的深色导航。' + JSON.stringify({ cwd: process.cwd(), question: prompt.split(String.fromCharCode(10, 10)).at(-1) })
+      send({ method: 'session/update', params: { sessionId: msg.params.sessionId, update: {
+        sessionUpdate: 'agent_message_chunk', content: { type: 'text', text },
+      } } })
+      return send({ id: msg.id, result: { stopReason: 'end_turn' } })
+    }
     const hold = path.join(process.cwd(), 'hold-acp')
     const release = path.join(process.cwd(), 'release-acp')
     if (fs.existsSync(hold)) {
@@ -205,7 +224,7 @@ rl.on('line', (line) => {
 })
 `
 
-function setup(t, { roster = { commander: 'codex', workers: ['antigravity', 'cursor'], reviewers: [] }, name = '委派验收', git = false } = {}) {
+function setup(t, { roster = { commander: 'codex', workers: ['antigravity', 'cursor'], reviewers: [] }, name = '委派验收', git = false, gatewayFetch, withConsultation = false, nativeLink = false } = {}) {
   const root = mkdtempSync(join(os.tmpdir(), 'concerto-delegate-'))
   const work = join(root, 'work')
   const stateDir = join(root, 'state')
@@ -214,6 +233,15 @@ function setup(t, { roster = { commander: 'codex', workers: ['antigravity', 'cur
   const bin = makeRuntimeCopy()
   writeFileSync(join(work, 'app-server'), APP_SERVER_SCRIPT, 'utf8')
   writeFileSync(join(work, 'acp'), ACP_SCRIPT, 'utf8')
+  let geminiBin = ''
+  if (withConsultation) {
+    const acpFixture = join(work, 'acp')
+    geminiBin = join(root, process.platform === 'win32' ? 'gemini.cmd' : 'gemini')
+    const script = process.platform === 'win32'
+      ? `@echo off\r\n"${bin.exe}" "${acpFixture}"\r\n`
+      : `#!/bin/sh\nexec "${bin.exe}" "${acpFixture}"\n`
+    writeFileSync(geminiBin, script, { mode: 0o700 })
+  }
   if (git) {
     writeFileSync(join(work, '.gitignore'), 'delegate-args.json\nacp-run-*.json\nretry.flag\n', 'utf8')
     writeFileSync(join(work, 'README.md'), '# fixture\n', 'utf8')
@@ -229,9 +257,12 @@ function setup(t, { roster = { commander: 'codex', workers: ['antigravity', 'cur
     stateDir,
     homeDir: root,
     rendererDir: resolve('dist/renderer'),
+    ...(nativeLink ? { mcp: { env: { XDG_CONFIG_HOME: join(root, '.config') } } } : {}),
     logger: quiet,
+    gatewayFetch,
     config: {
       codexBin: bin.exe,
+      geminiBin,
       antigravityBin: bin.exe,
       cursorBin: bin.exe,
       defaultCwd: work,
@@ -245,7 +276,7 @@ function setup(t, { roster = { commander: 'codex', workers: ['antigravity', 'cur
     try { rmSync(bin.dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 }) } catch { /* ignore */ }
   })
 
-  const created = app.createProject({ name, cwd: work, roster })
+  const created = app.createProject({ name, cwd: work, ...(roster ? { roster } : {}) })
   assert.equal(created.ok, true, created.detail)
   const project = created.project
   return { root, work, stateDir, app, project, bin }
@@ -338,6 +369,444 @@ const delegateArgs = (overrides = {}) => ({
   acceptance: ['界面在桌面窗口可交互', '视觉与架构约束一致'],
   constraints: ['不要改动 Teams Runtime'],
   ...overrides,
+})
+
+test('Hub and project chats share a durable consultation with the named Agent, and native MCP returns the same kind of receipt', async (t) => {
+  const { root, work, stateDir, app, project, bin } = setup(t, { roster: null, withConsultation: true })
+  const open = (scope) => app.sessionManager.openOrCreate({
+    agentId: 'codex', scope, cwd: work, ...(scope === 'project' ? { projectId: project.projectId } : {}),
+  }).session
+  const hub = open('hub')
+  const chat = open('project')
+  const consultationArgs = { agent: 'Gemini CLI', question: '深色导航还是浅色导航更适合这个界面？' }
+  writeFileSync(join(work, 'delegate-args.json'), JSON.stringify({
+    tool: 'consult_agent', arguments: consultationArgs, then: [{ tool: 'consult_agent', arguments: consultationArgs }],
+  }))
+  const receipts = []
+  for (const session of [hub, chat]) {
+    const run = await sendAndCollect(app, session.id, '我也不知道，你去问 Gemini 吧。私有聊天内容 B 不需要转发。')
+    assert.equal(run.parsed.results[0].accepted, true)
+    const id = run.parsed.results[0].consultation.id
+    assert.equal(run.parsed.results[1].replayed, true)
+    assert.equal(run.parsed.results[1].consultation.id, id)
+    const card = await waitFor(() => app.readSession(session.id).session.messages
+      .find((message) => message.id === run.sent.userMessage.id)?.consultations
+      ?.find((consultation) => consultation.id === id && consultation.status !== 'running'))
+    assert.equal(card.status, 'completed', card.detail)
+    assert.equal(card.targetAgentId, 'gemini')
+    assert.match(card.answer, /建议使用高对比度/)
+    assert.ok(card.answer.includes(consultationArgs.question))
+    assert.equal(card.answer.includes('私有聊天内容 B'), false)
+    assert.notEqual(JSON.parse(card.answer.slice(card.answer.indexOf('{'))).cwd.toLowerCase(), work.toLowerCase())
+    receipts.push(card)
+  }
+  assert.notEqual(receipts[0].id, receipts[1].id)
+  assert.equal(app.workspaceStore.getProject(project.projectId).runId, '', 'an opinion does not initialize a project run')
+  writeFileSync(join(work, 'delegate-args.json'), JSON.stringify({
+    tool: 'get_agent_consultation', arguments: { consultationId: receipts[0].id },
+  }))
+  const wrongChat = await sendAndCollect(app, chat.id, '读取别的对话。', 2)
+  assert.equal(wrongChat.parsed.results[0].code, 'not_found')
+
+  const server = createServer(app.handler)
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise((resolve) => server.close(resolve)))
+  let rpcId = 0
+  const call = (method, params, token = app.mcpHub.hubInfo(app.apiBase).token) => fetch(
+    `http://127.0.0.1:${server.address().port}${app.apiBase}/mcp`,
+    { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${token}`, 'x-concerto-agent-id': 'codex' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: ++rpcId, method, params }) },
+  )
+  assert.equal((await call('tools/list', {}, 'bad-token')).status, 401)
+  const tools = (await (await call('tools/list', {})).json()).result.tools
+  assert.ok(tools.some((tool) => tool.name === 'consult_agent'))
+  const inputs = { name: 'consult_agent', arguments: { ...consultationArgs, requestId: 'native-1' } }
+  const native = (await (await call('tools/call', inputs)).json()).result.structuredContent
+  assert.equal(native.consultation.status, 'completed')
+  const replay = (await (await call('tools/call', inputs)).json()).result.structuredContent
+  assert.equal(replay.replayed, true)
+  assert.equal(replay.consultation.id, native.consultation.id)
+
+  await app.sessionManager.closeAll()
+  app.dispose()
+  const reopened = createDesktopApp({ stateDir, homeDir: root, config: { codexBin: bin.exe, defaultCwd: work }, logger: quiet })
+  t.after(() => reopened.dispose())
+  assert.ok(reopened.readSession(chat.id).session.messages.some((message) => message.consultations?.some((card) => card.id === receipts[1].id)))
+})
+
+test('native delivery requires the current project and confirmation and binds one isolated task to its OpenCode message', async (t) => {
+  const { work, root, stateDir, app, project } = setup(t, { roster: null, git: true, nativeLink: true })
+  const server = createServer(app.handler)
+  await new Promise((done) => server.listen(0, '127.0.0.1', done))
+  t.after(() => new Promise((done) => server.close(done)))
+  const url = `http://127.0.0.1:${server.address().port}${app.apiBase}`
+  const hub = { hubFile: join(stateDir, 'hub.json'), stableProxyPath: join(work, 'acp') }
+  app.mcpHub.setEndpoints(hub)
+  const auth = app.mcpHub.hubInfo().token
+  const link = await fetch(url + '/desktop/native-mcp-link', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-concerto-token': auth },
+    body: JSON.stringify({ agentId: 'opencode' }),
+  })
+  assert.equal(link.status, 200, await link.text())
+  const config = JSON.parse(readFileSync(join(root, '.config', 'opencode', 'opencode.jsonc'), 'utf8'))
+  const [plugin] = config.plugins
+  assert.ok(existsSync(join(fileURLToPath(plugin.package), 'index.mjs')))
+  assert.equal(plugin.options.hubFile, hub.hubFile)
+  writeFileSync(hub.hubFile, JSON.stringify({ url: url + '/mcp' }))
+  const { token } = JSON.parse(readFileSync(plugin.options.credentialFile, 'utf8'))
+  const origin = { sessionId: 'ses-native', messageId: 'msg-original' }
+  const payload = { directory: work, origin, input: {
+    worker: 'antigravity', reviewer: 'cursor', title: '修改代码', objective: '修改 README.md 并测试', acceptance: ['测试通过'],
+  } }
+  const rpc = async (action, patch = {}, credential = token) => {
+    const response = await fetch(url + '/mcp', {
+      method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${credential}` },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: `concerto/project-delivery/${action}`,
+        params: { ...payload, ...patch } }),
+    })
+    return { status: response.status, ...(await response.json()) }
+  }
+  assert.equal((await rpc('preview', {}, auth)).status, 403)
+  assert.equal((await rpc('recover', {}, auth)).status, 403)
+  assert.equal((await rpc('preview', { directory: root })).result.code, 'project_required')
+  const module = await import(pathToFileURL(join(fileURLToPath(plugin.package), 'index.mjs')).href)
+  let tool
+  let rejectApproval
+  let permissions = 0
+  const cleanPlugin = await module.default.setup({
+    options: plugin.options,
+    location: { directory: work },
+    permission: {
+      hook: () => {},
+      assert: async () => {
+        permissions += 1
+        return new Promise((_resolve, reject) => { rejectApproval = reject })
+      },
+    },
+    session: { context: () => [{ type: 'user', id: origin.messageId }] },
+    tool: { transform: (build) => build({ add(definition) {
+      if (definition.name === 'concerto_delegate_project_work') tool = definition
+    } }) },
+  })
+  t.after(cleanPlugin)
+  const context = { sessionID: origin.sessionId, signal: new AbortController().signal }
+  const firstCall = tool.execute(payload.input, { ...context, id: 'tool-1' })
+  await waitFor(() => rejectApproval, { label: 'native confirmation' })
+  const duplicate = await tool.execute(payload.input, { ...context, id: 'tool-2' })
+  assert.equal(JSON.parse(duplicate.content).duplicate, true)
+  assert.equal(permissions, 1)
+  const denied = assert.rejects(firstCall, /native permission denied/)
+  rejectApproval(new Error('native permission denied'))
+  await denied
+  assert.equal(app.workspaceStore.getProject(project.projectId).runId, '')
+  const preview = (await rpc('preview')).result
+  assert.equal(preview.ok, true, preview.detail)
+  assert.equal(app.workspaceStore.getProject(project.projectId).runId, '')
+  assert.equal((await rpc('start')).result.code, 'stale_confirmation')
+  const started = (await rpc('start', { confirmation: preview.confirmation })).result
+  assert.equal(started.ok, true, JSON.stringify(started))
+  assert.ok(started.executionId)
+  assert.notEqual(started.worktree, work)
+  const created = app.workspaceStore.getProject(project.projectId)
+  const snapshot = app.runtime.getStatus(created.runId)
+  assert.equal(snapshot.planGate.status, 'approved')
+  assert.equal(snapshot.tasks[0].requiresReview, true)
+  assert.deepEqual(snapshot.tasks[0].delegationSource.nativeConversation, { agentId: 'opencode', ...origin, reviewerId: 'cursor' })
+  assert.equal((await rpc('read', { origin: { ...origin, sessionId: 'ses-other' }, taskId: started.taskId })).result.code, 'not_found')
+  assert.equal((await rpc('start', { confirmation: preview.confirmation })).result.taskId, started.taskId)
+  assert.equal(app.runtime.getStatus(created.runId).executions.length, 1)
+  const recovered = (await rpc('recover', { origin: undefined })).result
+  assert.equal(recovered.ok, true)
+  assert.deepEqual(recovered.reports.map((report) => report.origin), [origin])
+  assert.equal(recovered.reports[0].task.taskId, started.taskId)
+  const progress = []
+  const cleanRecovered = await module.default.setup({
+    options: plugin.options,
+    location: { directory: work },
+    permission: { hook() {} },
+    session: { synthetic(receipt) { progress.push(receipt) } },
+    tool: { transform() {} },
+  })
+  t.after(cleanRecovered)
+  await waitFor(() => progress.length > 0, { label: 'native receipt recovery' })
+  assert.equal(progress[0].sessionID, origin.sessionId)
+  assert.equal(progress[0].metadata.originMessageId, origin.messageId)
+  assert.equal(progress[0].resume, false)
+})
+
+
+test('project topics accept role mentions and keep one transcript across default roles and restart', async (t) => {
+  const { work, root, stateDir, app, project, bin } = setup(t, { roster: null, withConsultation: true })
+  const server = createServer(app.handler)
+  await new Promise((done) => server.listen(0, '127.0.0.1', done))
+  t.after(() => new Promise((done) => server.close(done)))
+  const url = `http://127.0.0.1:${server.address().port}${app.apiBase}`
+  const headers = { 'content-type': 'application/json', 'x-concerto-token': app.token }
+  const request = (route, body, method = body ? 'POST' : 'GET') => fetch(url + route, {
+    method, headers, ...(body ? { body: JSON.stringify(body) } : {}),
+  }).then((response) => response.json())
+  const { role: lead } = await request('/desktop/roles', {
+    name: '规划师', agentId: 'codex', avatar: 'coordinator', model: 'fixture-planner', duties: '梳理当前方案',
+  })
+  const { role: other } = await request('/desktop/roles', {
+    name: '技术顾问', agentId: 'codex', avatar: 'idea', model: 'fixture-advisor', duties: '回答实现问题',
+  })
+  assert.notEqual(lead.id, other.id)
+  assert.equal((await request('/desktop/roles', { defaultRoleId: lead.id }, 'PATCH')).ok, true)
+  const boot = await request('/desktop/bootstrap')
+  assert.equal(boot.projects.find((item) => item.projectId === project.projectId).effectiveDefaultRoleId, lead.id)
+  assert.ok(boot.mentionCandidates.some((item) => item.id === other.id && item.agentName === 'Codex'))
+  const { session } = await request('/desktop/sessions', { scope: 'project', projectId: project.projectId })
+  assert.equal(session.projectConversation, true)
+  assert.equal(session.sandbox, 'read-only')
+  assert.equal(session.agentId, lead.id)
+  const text = '  @技术顾问 说说资料怎么整理'
+  const mentions = [{ id: other.id, label: '技术顾问', start: 2, end: 7 }]
+  const respond = (message) => request(`/desktop/sessions/${session.id}/messages`, message)
+  assert.equal((await respond({ text, mentions: [{ ...mentions[0], start: 1 }] })).code, 'invalid')
+  assert.equal((await respond({ text, mentions: [{ ...mentions[0], id: 'role-forged' }] })).code, 'not_found')
+  const first = await respond({ text, mentions })
+  assert.equal(first.ok, true, first.detail)
+  const idle = () => waitFor(() => {
+    const current = app.readSession(session.id).session
+    return current.status === 'idle' ? current : null
+  })
+  const one = await idle()
+  assert.equal(one.messages[0].mentions[0].id, other.id)
+  assert.equal(one.messages[0].text, text)
+  assert.equal(one.messages[1].speaker.id, lead.id)
+  assert.equal(JSON.parse(one.messages[1].text).threadParams.model, 'fixture-planner')
+  assert.equal(JSON.parse(one.messages[1].text).threadParams.sandbox, 'read-only')
+
+  const changed = await request(`/desktop/projects/${project.projectId}/settings`, {
+    context: '项目约定', skillIds: [], allowedServers: [], defaultRoleId: other.id,
+  }, 'PATCH')
+  assert.equal(changed.ok, true, changed.detail)
+  assert.equal(changed.project.effectiveDefaultRoleId, other.id)
+  const reopened = await request('/desktop/sessions', { scope: 'project', projectId: project.projectId })
+  assert.equal(reopened.session.id, session.id)
+  writeFileSync(join(work, 'delegate-args.json'), JSON.stringify({ tool: 'read_project_chat', arguments: { limit: 2 } }))
+  assert.equal((await respond({ text: '接着聊' })).ok, true)
+  const two = await idle()
+  assert.deepEqual(two.messages.filter((item) => item.role === 'assistant').map((item) => item.speaker.id), [lead.id, other.id])
+  const latest = JSON.parse(two.messages.at(-1).text)
+  assert.equal(latest.threadParams.model, 'fixture-advisor')
+  assert.equal(latest.results[0].messages[0].text, text)
+  assert.equal(latest.results[0].messages[1].speaker, '规划师')
+
+  await app.sessionManager.closeAll()
+  app.dispose()
+  const restarted = createDesktopApp({ stateDir, homeDir: root, logger: quiet, config: { codexBin: bin.exe, defaultCwd: work } })
+  t.after(() => restarted.dispose())
+  const restored = restarted.readSession(session.id).session
+  assert.equal(restored.projectConversation, true)
+  assert.equal(restored.messages[0].mentions[0].id, other.id)
+  assert.equal(restored.messages.at(-1).speaker.id, other.id)
+  assert.equal(restarted.workspaceStore.getProject(project.projectId).defaultRoleId, other.id)
+})
+
+test('a plain project starts managed delegation from the named request, waits for approval, and writes in a separate Worktree', async (t) => {
+  const { work, app, project } = setup(t, { roster: null, git: true })
+  const opened = app.sessionManager.openOrCreate({ agentId: 'codex', scope: 'project', projectId: project.projectId, cwd: work })
+  assert.equal(opened.ok, true, opened.detail)
+  const session = opened.session
+  const proposalFile = join(work, 'delegate-args.json')
+  const args = delegateArgs({
+    reviewerId: 'cursor', title: '实现网页交付', objective: '修改 README.md 并验证结果',
+  })
+  writeFileSync(proposalFile, JSON.stringify({
+    tool: 'delegate_task', arguments: args, then: [
+      { tool: 'publish_view_object', arguments: {
+        id: 'first-delivery', type: 'checklist', title: '首次交付计划', expectedVersion: 0,
+        data: { items: [{ label: '修改并验证 README.md' }] },
+      } },
+      { tool: 'get_team_status', arguments: {} },
+      { tool: 'submit_decision', arguments: {
+        decisionId: 'first-delivery-v1', expectedPlanRevision: 'from-receipt', action: 'propose_plan',
+        payload: { planId: 'first-delivery', planVersion: 1 },
+      } },
+    ],
+  }))
+  const run = await sendAndCollect(app, session.id, '请让 Antigravity 修改 README.md，Cursor 独立审查。')
+  assert.equal(run.parsed.results[0].status, 'waiting_plan_approval', JSON.stringify(run.parsed.results))
+  const activeProject = app.workspaceStore.getProject(project.projectId)
+  const before = app.runtime.getStatus(activeProject.runId)
+  assert.equal(before.planGate.status, 'pending', JSON.stringify(run.parsed.results))
+  assert.equal(before.tasks.length, 0)
+  assert.equal(before.executions.length, 0)
+  assert.deepEqual(activeProject.roster, { commander: 'codex', workers: ['antigravity'], reviewers: ['cursor'] })
+  assert.deepEqual(activeProject.mounts.allowedServers, [])
+  assert.equal(app.readSession(session.id).session.messages[0].planProposalId, before.planGate.proposalId)
+
+  writeFileSync(proposalFile, JSON.stringify({ tool: 'delegate_task', arguments: args }))
+  const server = createServer(app.handler)
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise((resolve) => server.close(resolve)))
+  const openedApproval = await fetch(`http://127.0.0.1:${server.address().port}${app.apiBase}/runs/approve-plan`, {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-concerto-token': app.token },
+    body: JSON.stringify({ sessionId: session.id, proposalId: before.planGate.proposalId, commandId: 'approve-first-delivery' }),
+  }).then((response) => response.json())
+  assert.equal(openedApproval.ok, true, openedApproval.detail)
+  const worker = await waitFor(() => app.runtime.getStatus(activeProject.runId).executions.find((execution) => execution.memberId === 'antigravity'))
+  assert.ok(worker.worktree?.path, 'the first delegation must use a real Git Worktree')
+  assert.notEqual(worker.worktree.path.toLowerCase(), work.toLowerCase())
+  const after = app.runtime.getStatus(activeProject.runId)
+  assert.equal(after.tasks.length, 1)
+  assert.equal(after.tasks[0].requiresReview, true)
+  assert.equal(after.tasks[0].delegationSource.turnId, run.sent.turnId)
+  assert.equal(app.readSession(session.id).session.messages[0].delegations[0].taskId, after.tasks[0].taskId)
+})
+
+test('approving from a conversation resumes its original plan and archives only tasks without a live origin', async (t) => {
+  const { work, app, project } = setup(t)
+  const chat = openCommander(app, project, work)
+  const actor = { kind: 'member', id: 'codex', role: 'commander' }
+  const plan = app.runtime.publishViewObject(project.runId, {
+    id: 'chat-plan', type: 'checklist', title: '对话开工计划', expectedVersion: 0,
+    data: { items: [{ label: '完成第一项交付' }] },
+  }, actor)
+  assert.equal(plan.ok, true, plan.detail)
+  const planPath = join(work, 'delegate-args.json')
+  writeFileSync(planPath, JSON.stringify({
+    tool: 'submit_decision',
+    arguments: { decisionId: 'chat-plan-v1', expectedPlanRevision: app.runtime.getStatus(project.runId).planRevision,
+      action: 'propose_plan', payload: { planId: 'chat-plan', planVersion: 1 } },
+  }))
+  const original = await sendAndCollect(app, chat.id, '先确认开工计划。')
+  const { proposalId } = app.runtime.getStatus(project.runId).planGate
+  const origin = app.readSession(chat.id).session.messages.find((message) => message.turnId === original.sent.turnId && message.role === 'user')
+  assert.equal(origin.planProposalId, proposalId)
+  rmSync(planPath)
+
+  const server = createServer(app.handler)
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise((resolve) => server.close(resolve)))
+  const base = `http://127.0.0.1:${server.address().port}${app.apiBase}`
+  const headers = { 'content-type': 'application/json', 'x-concerto-token': app.token }
+  const response = await fetch(base + '/runs/approve-plan', {
+    method: 'POST', headers,
+    body: JSON.stringify({ sessionId: chat.id, proposalId, commandId: 'approve-directly-in-chat' }),
+  })
+  const approved = await response.json()
+  assert.equal(approved.ok, true, approved.detail)
+  assert.equal(approved.planGate.resume.sourceTurnId, origin.turnId)
+  assert.equal(approved.planGate.resume.sourceMessageId, origin.id)
+  await waitFor(() => app.sessionManager.get(chat.id).session.status === 'idle')
+
+  const direct = app.runtime.submit({
+    decisionId: 'older-unlinked-task', expectedPlanRevision: app.runtime.getStatus(project.runId).planRevision,
+    action: 'create_task',
+    payload: { title: '旧任务', objective: '保留历史', acceptance: ['可读'], constraints: [], dependsOn: [], assigneeRole: 'worker' },
+  }, project.runId, actor)
+  assert.equal(direct.ok, true, direct.detail)
+  writeFileSync(planPath, JSON.stringify({ tool: 'delegate_task', arguments: delegateArgs() }))
+  const linked = await sendAndCollect(app, chat.id, '把下一项交给 Antigravity。', 3)
+  assert.equal(linked.parsed.results[0].ok, true, linked.parsed.results[0].detail)
+
+  const history = await fetch(base + `/desktop/sessions/${chat.id}/project-history`, { headers }).then((result) => result.json())
+  assert.equal(history.ok, true)
+  assert.deepEqual(history.cards.map((card) => card.title), ['旧任务'])
+
+  const expectedContent = '截至交付时的内容'
+  const proofPath = join(work, 'older-proof.txt')
+  const expectedSha256 = createHash('sha256').update(expectedContent).digest('hex')
+  const previewProof = () => fetch(base + '/files/preview', {
+    method: 'POST', headers,
+    body: JSON.stringify({ sessionId: project.sessionId, taskId: history.cards[0].taskId, path: proofPath, expectedSha256 }),
+  })
+  writeFileSync(proofPath, expectedContent)
+  assert.equal((await (await previewProof()).json()).content, expectedContent)
+  writeFileSync(proofPath, '交付后修改的内容')
+  assert.equal((await previewProof()).status, 409)
+
+  const hub = app.sessionManager.openOrCreate({ agentId: 'codex', scope: 'hub', cwd: work })
+  assert.equal((await fetch(base + `/desktop/sessions/${hub.session.id}/project-history`, { headers })).status, 404)
+})
+
+test('project chats use live project settings and grant access to individual Skill and MCP resources', async (t) => {
+  const upstreamCalls = []
+  const { app, work, project } = setup(t, {
+    roster: null,
+    gatewayFetch: async (_url, request) => {
+      const { id, method, params } = JSON.parse(request.body)
+      upstreamCalls.push(method)
+      const result = method === 'tools/list'
+        ? { tools: [{ name: 'echo', inputSchema: { type: 'object' } }] }
+        : { content: [{ type: 'text', text: params.arguments.value }] }
+      return Response.json({ jsonrpc: '2.0', id, result })
+    },
+  })
+  const second = app.createProject({ name: '其他项目', cwd: work, context: '其他项目约定' })
+  assert.equal(second.ok, true, second.detail)
+  for (const id of ['layout-guide', 'color-guide']) {
+    const skill = app.globalRegistry.createSkill({
+      id, name: id, category: 'frontend-aesthetics', summary: id, content: `# ${id}`,
+    })
+    assert.equal(skill.ok, true, skill.detail)
+  }
+  const upstream = app.globalRegistry.upsertMcpServer({
+    id: 'echo', transport: 'http', url: 'http://127.0.0.1:7101/mcp',
+  })
+  assert.equal(upstream.ok, true, upstream.detail)
+  const server = createServer(app.handler)
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  t.after(() => new Promise((resolve) => server.close(resolve)))
+  const settingsUrl = `http://127.0.0.1:${server.address().port}${app.apiBase}/desktop/projects/${project.projectId}/settings`
+  const save = (settings, token = app.token) => fetch(settingsUrl, {
+    method: 'PATCH',
+    headers: { origin: 'http://other.test', 'content-type': 'application/json', 'x-concerto-token': token },
+    body: JSON.stringify(settings),
+  })
+  assert.deepEqual(project.mounts.skillIds, [])
+  assert.deepEqual(project.mounts.allowedServers, [])
+
+  const openChat = (projectId) => {
+    const opened = app.sessionManager.openOrCreate({ agentId: 'codex', scope: 'project', projectId, cwd: work, forceNew: true })
+    assert.equal(opened.ok, true, opened.detail)
+    let turns = 0
+    return async (tool, args = {}) => {
+      writeFileSync(join(work, 'delegate-args.json'), JSON.stringify({ tool, arguments: args }))
+      const { parsed } = await sendAndCollect(app, opened.session.id, tool, ++turns)
+      return parsed
+    }
+  }
+  const call = openChat(project.projectId)
+  const first = await call('concerto_search_global_tools', { server: 'echo' })
+  assert.equal(first.results[0].code, 'unauthorized')
+  assert.equal(first.threadParams.dynamicTools.find((tool) => tool.name === 'get_project_context').inputSchema.type, 'object')
+  assert.deepEqual(upstreamCalls, [])
+
+  const settings = { context: '  使用现有设计系统  ', skillIds: ['layout-guide'], allowedServers: ['echo'] }
+  assert.equal((await save(settings, 'invalid-token')).status, 401)
+  assert.equal((await save({ ...settings, skillIds: ['unknown'] })).status, 400)
+  const saved = await (await save(settings)).json()
+  assert.equal(saved.ok, true, saved.detail)
+  assert.equal(saved.project.context, '使用现有设计系统')
+  assert.deepEqual(saved.project.mounts.skillIds, ['layout-guide'])
+  assert.deepEqual(saved.project.mounts.allowedServers, ['echo'])
+  assert.deepEqual(upstreamCalls, [])
+
+  const context = (await call('get_project_context', { projectId: second.project.projectId })).results[0]
+  assert.equal(context.projectId, project.projectId)
+  assert.equal(context.context, saved.project.context)
+  const listed = (await call('concerto_list_skills')).results[0]
+  assert.deepEqual(listed.skills.map((skill) => skill.id), ['layout-guide'])
+  assert.equal(listed.skills[0].content, undefined)
+  assert.match((await call('concerto_read_skill', { skillId: 'layout-guide' })).results[0].content, /# layout-guide/)
+  assert.equal((await call('concerto_read_skill', { skillId: 'color-guide' })).results[0].code, 'unauthorized')
+
+  const mcpCall = { server: 'echo', tool: 'echo', arguments: { value: 'hello' } }
+  const found = (await call('concerto_search_global_tools', { server: 'echo' })).results[0]
+  assert.equal(found.results[0].tool, 'echo')
+  assert.equal((await call('concerto_call_global_tool', mcpCall)).results[0].text, 'hello')
+  const callInOtherProject = openChat(second.project.projectId)
+  assert.equal((await callInOtherProject('concerto_call_global_tool', mcpCall)).results[0].code, 'unauthorized')
+  assert.deepEqual(upstreamCalls, ['tools/list', 'tools/call'])
+
+  assert.equal((await save({ context: '', skillIds: [], allowedServers: [] })).status, 200)
+  assert.deepEqual((await call('concerto_list_skills')).results[0].skills, [])
+  assert.equal((await call('concerto_call_global_tool', mcpCall)).results[0].code, 'unauthorized')
+  assert.deepEqual(upstreamCalls, ['tools/list', 'tools/call'])
 })
 
 test('delegate_task creates one task and dispatches it to the named worker from a Codex commander session', async (t) => {
@@ -528,6 +997,33 @@ test('delegate_task reports the existing plan-approval gate without creating a t
   const sameMessage = cardRead.session.messages.find((m) => m.role === 'user' && m.turnId === sent.turnId)
   assert.equal(sameMessage.delegations?.[0]?.taskId, continued.taskId)
   assert.equal(sameMessage.delegationRequest?.status, 'applied')
+})
+
+test('one conversation batch persists both assignments through plan approval and replays each execution', async (t) => {
+  const { work, app, project } = setup(t, { git: true })
+  const session = openCommander(app, project, work)
+  const tasks = [
+    delegateArgs({ title: '界面任务', memberId: 'antigravity', objective: '修改界面样式文件并写入磁盘。' }),
+    delegateArgs({ title: '交互任务', memberId: 'cursor', objective: '修改交互文件并写入磁盘。' }),
+  ]
+  writeFileSync(join(work, 'delegate-args.json'), JSON.stringify({ tool: 'delegate_tasks', arguments: { tasks } }))
+  const { parsed, sent } = await sendAndCollect(app, session.id, '请把两个任务分别交给 Antigravity 和 Cursor 并行执行。')
+  const requestId = parsed.results[0].requestId
+  assert.equal(parsed.results[0].status, 'waiting_plan_approval')
+  assert.equal(app.runtime.getStatus(project.runId).executions.length, 0)
+  const message = app.readSession(session.id).session.messages.find((item) => item.role === 'user' && item.turnId === sent.turnId)
+  assert.deepEqual(message.delegationRequest.tasks.map((task) => task.memberId), ['antigravity', 'cursor'])
+  approveProjectPlan(app, project)
+  const first = await app.continueDelegation({ sessionId: session.id, requestId })
+  assert.ok(first.accepted, JSON.stringify(first))
+  assert.deepEqual(first.receipts.map((receipt) => receipt.memberId), ['antigravity', 'cursor'])
+  const second = await app.continueDelegation({ sessionId: session.id, requestId })
+  assert.deepEqual(second.receipts.map((receipt) => receipt.taskId), first.receipts.map((receipt) => receipt.taskId))
+  const snapshot = app.runtime.getStatus(project.runId)
+  assert.equal(snapshot.tasks.length, 2)
+  assert.equal(snapshot.executions.length, 2, JSON.stringify(first.receipts))
+  assert.deepEqual(snapshot.tasks.map((task) => task.delegationSource.turnId), [sent.turnId, sent.turnId])
+  assert.equal(new Set(snapshot.executions.map((entry) => entry.worktree?.path)).size, 2)
 })
 
 test('free chat requests a project choice and transfers the original message exactly once', async (t) => {

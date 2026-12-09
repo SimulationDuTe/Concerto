@@ -27,7 +27,8 @@ const argValue = (name) => {
 }
 
 const externalMode = argv.includes('--external')
-const autoMode = argv.includes('--auto') || Boolean(process.env.CONCERTO_HUB_FILE) || Boolean(argValue('hub'))
+const nativeMode = argv.includes('--native')
+const autoMode = nativeMode || argv.includes('--auto') || Boolean(process.env.CONCERTO_HUB_FILE) || Boolean(argValue('hub'))
 const agentId = argValue('agent') || process.env.CONCERTO_AGENT_ID || ''
 const credentialFile = argValue('credential-file') || process.env.CONCERTO_EXTERNAL_CREDENTIAL_FILE || ''
 const hubFile = externalMode
@@ -44,8 +45,8 @@ if (!autoMode && !externalMode) {
   }
   fixedEndpoint = { url, token }
 }
-if (externalMode && !credentialFile) {
-  process.stderr.write('[concerto-mcp-proxy] --credential-file is required with --external\n')
+if ((externalMode || nativeMode) && !credentialFile) {
+  process.stderr.write('[concerto-mcp-proxy] --credential-file is required for a scoped connection\n')
   process.exit(1)
 }
 
@@ -83,7 +84,7 @@ async function currentEndpoint() {
     hint.concertoOffline = true
     throw hint
   }
-  if (!externalMode) {
+  if (!externalMode && !nativeMode) {
     if (typeof hub.token !== 'string' || !hub.token) {
       const hint = new Error(`端点文件缺少 token：${hubFile}（请重启 Concerto 桌面端重写该文件）`)
       hint.concertoOffline = true
@@ -95,7 +96,7 @@ async function currentEndpoint() {
   try {
     credentialText = await readFile(credentialFile, 'utf8')
   } catch {
-    const hint = new Error(`找不到项目授权凭证：${credentialFile}（请确认该授权仍有效）`)
+    const hint = new Error(nativeMode ? '原厂接入已断开，请在 Concerto 重新连接' : `找不到项目授权凭证：${credentialFile}（请确认该授权仍有效）`)
     hint.concertoOffline = true
     throw hint
   }

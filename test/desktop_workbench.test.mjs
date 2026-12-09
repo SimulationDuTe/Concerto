@@ -245,21 +245,23 @@ test('desktop_server enforces auth, manages cross-project single-instance leases
   }
 })
 
-test('built renderer exposes desktop workbench hooks, DnD MIME type, and dark/light theme selectors', () => {
+test('built renderer exposes conversation workbench hooks and drops team panel navigation', () => {
   const bundle = readFileSync(resolve('dist/renderer/app.js'), 'utf8')
   const themeCss = readFileSync(resolve('dist/renderer/theme.css'), 'utf8')
 
   for (const hook of [
     'data-concerto-top-bar',
-    'data-concerto-blob-rail',
-    'data-concerto-role-stage',
-    'data-concerto-team-view',
+    'data-concerto-agent-bookmarks',
+    'data-concerto-project-sidebar',
     'data-concerto-agent-view',
     'data-concerto-collab-bar',
-    'application/x-concerto-agent',
+    'data-concerto-plan',
+    'data-concerto-delegation-evidence-section',
+    'cc-conversation-history',
   ]) {
     assert.ok(bundle.includes(hook), `expected built renderer bundle to include ${hook}`)
   }
+  assert.doesNotMatch(bundle, /data-concerto-(?:open-project-panel|role-stage|team-view)|cc-project-panel/)
   assert.match(themeCss, /:root\s*\{/)
   assert.match(themeCss, /html\[data-theme="dark"\]\s*\{/)
 })

@@ -849,7 +849,7 @@ export const HUB_TOOL_SCHEMAS = Object.freeze([
   Object.freeze({
     type: 'function',
     name: 'request_project_binding',
-    description: 'Free chat only: when the user asks another Agent to take on work but this conversation is not bound to a project, request a project choice from the user. This creates no task, no dispatch and no project access. The user picks one existing project where this agent is the commander; the app then reopens or reuses that project conversation and submits the original message there once.',
+    description: 'Free chat only: when the user asks another Agent to change files or deliver work, request that the user select a project. The list can include ordinary projects that have not started collaboration yet. The app reopens or reuses the selected project conversation and submits the original message there once. For an opinion or advice, use consult_agent directly.',
     inputSchema: {
       type: 'object',
       additionalProperties: false,

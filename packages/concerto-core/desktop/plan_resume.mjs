@@ -52,7 +52,7 @@ export function createPlanResumeCoordinator(options = {}) {
     return listProjects().find((project) => project.runId === teamSessionId) ?? null
   }
 
-  function resolveSourceSession({ sessionId, project, proposedAt }) {
+  function resolveSourceSession({ sessionId, project, proposalId, proposedAt }) {
     const direct = sessionManager?.get?.(sessionId)?.session ?? null
     const candidates = []
     if (hasUserTurn(direct)) candidates.push(direct)
@@ -62,6 +62,9 @@ export function createPlanResumeCoordinator(options = {}) {
       const candidate = sessionManager.get(summary.id)?.session
       if (hasUserTurn(candidate)) candidates.push(candidate)
     }
+    const origin = candidates.find((candidate) => candidate.projectId === project?.projectId
+      && candidate.messages.some((message) => message.role === 'user' && message.planProposalId === proposalId))
+    if (origin) return origin
     let best = direct
     let bestAt = ''
     for (const candidate of candidates) {
@@ -76,7 +79,7 @@ export function createPlanResumeCoordinator(options = {}) {
   }
 
   function captureSource({ sessionId, project, proposalId, planRef, proposedAt }) {
-    const live = resolveSourceSession({ sessionId, project, proposedAt })
+    const live = resolveSourceSession({ sessionId, project, proposalId, proposedAt })
     if (!live) {
       return {
         proposalId,
@@ -88,7 +91,8 @@ export function createPlanResumeCoordinator(options = {}) {
         sourceMissing: 'source_session_missing',
       }
     }
-    const message = sourceMessageOf(live, { before: proposedAt })
+    const message = live.messages.find((item) => item.role === 'user' && item.planProposalId === proposalId)
+      || sourceMessageOf(live, { before: proposedAt })
     const sourceTurnId = text(message?.turnId, 120)
     return {
       proposalId,
@@ -96,7 +100,7 @@ export function createPlanResumeCoordinator(options = {}) {
       projectId: project?.projectId ?? '',
       runId: project?.runId ?? '',
       sourceSessionId: live.id,
-      sourceAgentId: live.agentId ?? '',
+      sourceAgentId: message?.recipient?.id ?? live.agentId ?? '',
       sourceTurnId,
       sourceMessageId: text(message?.id, 120),
       sourceMissing: sourceTurnId ? '' : 'source_message_missing',
@@ -123,6 +127,7 @@ export function createPlanResumeCoordinator(options = {}) {
       `用户已确认开工计划 ${ref}（提案 ${gate.proposalId}）。这是同一条原请求的受管续接回合，不是新的用户消息。`,
       `来源会话 ${source.sourceSessionId}，来源轮次 ${source.sourceTurnId}，来源消息 ${source.sourceMessageId}。`,
       '请先调用 get_team_status：只有 planGate.status 为 approved 且 proposalId 与本通知一致时，才按该计划创建并派发尚未安排的任务；如果已有任务处于可派发状态，交给 Runtime 自动接力，不要重复创建。',
+      '如果原请求给多位 Agent 分配了多个任务，使用一次 delegate_tasks 提交全部分工；原轮次已保存的批量分工会原样继续。',
       '创建任务后立即派发一次，然后结束本回合；不要轮询等待 Worker，也不要重复派发同一请求。',
     ].join('\n')
   }

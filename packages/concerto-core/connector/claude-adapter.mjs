@@ -38,6 +38,7 @@ export function buildClaudeCliArgs({
   lastSessionId = null,
   mcpConfigPath = null,
   dynamicTools = [],
+  model = '',
 } = {}) {
   const mcpToolNames = Array.isArray(dynamicTools)
     ? dynamicTools.map((t) => (typeof t?.name === 'string' && t.name.trim() ? `mcp__concerto__${t.name.trim()}` : '')).filter(Boolean)
@@ -48,6 +49,7 @@ export function buildClaudeCliArgs({
     '--output-format', 'stream-json',
     '--permission-mode', mapPermissionMode(sandbox, approvals),
     ...(lastSessionId ? ['--resume', lastSessionId] : []),
+    ...(model ? ['--model', model] : []),
     ...(mcpConfigPath ? ['--mcp-config', mcpConfigPath, '--strict-mcp-config'] : []),
   ]
   if (sandbox === 'read-only') {
@@ -158,7 +160,7 @@ export function createClaudeAdapter({ bin = '', defaultCwd = '', probeTimeoutMs 
       }
     },
 
-    start({ cwd, prompt, sandbox = 'read-only', approvals = 'ask', dynamicTools, onToolCall, onEvent, afterTurn, resumeSessionId = null, strictResume = false } = {}) {
+    start({ cwd, prompt, sandbox = 'read-only', approvals = 'ask', dynamicTools, onToolCall, onEvent, afterTurn, resumeSessionId = null, strictResume = false, model = '' } = {}) {
       const resolved = resolveBin()
       if (!resolved) {
         throw new Error('未找到 claude 可执行文件，请先安装 Claude Code CLI 或在插件配置中指定路径')
@@ -197,6 +199,7 @@ export function createClaudeAdapter({ bin = '', defaultCwd = '', probeTimeoutMs 
               lastSessionId,
               mcpConfigPath,
               dynamicTools,
+              model,
             })
 
             emit({ type: 'execution.phase', phase: lastSessionId ? 'spawn.resume' : 'spawn' })

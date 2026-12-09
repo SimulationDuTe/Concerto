@@ -29,25 +29,23 @@ function MemberChips({ states }) {
 
 /**
  * 会话顶部的项目状态栏：只显示当前项目、成员状态和一项最需要用户处理的待办。
- * 其余待办交给项目面板；这里不复制任务详情，也不读取成果正文。
+ * 详细任务与计划显示在对话记录中。
  */
 export default function ProjectStatusBar({
   project,
   snapshot,
   members = [],
-  panelOpen = false,
-  onOpenPanel,
-  onOpenTask,
+  sessionId,
+  onOpenTodo,
 }) {
   const summary = React.useMemo(
     () => projectStatusSummary({ project, snapshot, members }),
     [project, snapshot, members],
   )
   const top = summary.topTodo
-  const openTop = () => {
-    if (top?.taskId) onOpenTask?.(top.taskId, top.detailTab)
-    else onOpenPanel?.()
-  }
+  const originSession = snapshot?.tasks?.find((task) => task.taskId === top?.taskId)?.delegationSource?.desktopSessionId
+  const canOpen = Boolean(sessionId && (top?.planProposalId || (top?.taskId && (!originSession || originSession === sessionId))))
+  const Todo = canOpen ? 'button' : 'div'
   return (
     <section
       className="cc-project-status"
@@ -58,16 +56,6 @@ export default function ProjectStatusBar({
       <div className="cc-project-status-head">
         <span className="cc-project-status-eyebrow">当前项目</span>
         <strong className="cc-project-status-name">{summary.projectName}</strong>
-        <button
-          type="button"
-          className="cc-ghost-btn cc-project-status-open"
-          data-concerto-open-project-panel="status-bar"
-          aria-expanded={panelOpen}
-          onClick={() => onOpenPanel?.()}
-        >
-          查看项目
-          {summary.hiddenCount > 0 ? <span className="cc-project-status-count">{summary.hiddenCount}</span> : null}
-        </button>
       </div>
 
       <MemberChips states={summary.memberStates} />
@@ -76,13 +64,13 @@ export default function ProjectStatusBar({
         {summary.loading ? (
           <span className="cc-project-status-empty" data-concerto-top-todo="loading">正在读取项目状态…</span>
         ) : top ? (
-          <button
-            type="button"
+          <Todo
             className="cc-project-todo"
+            type={canOpen ? 'button' : undefined}
+            onClick={canOpen ? () => onOpenTodo(top) : undefined}
             data-concerto-top-todo={top.kind}
             data-concerto-todo-task={top.taskId || undefined}
             data-tone={top.tone}
-            onClick={openTop}
             title={top.external ? `${top.title} · 外部来源 ${top.external.name}` : top.title}
           >
             <UiIcon name={top.icon} size={13} />
@@ -93,22 +81,15 @@ export default function ProjectStatusBar({
                 外部 · {top.external.name}
               </span>
             ) : null}
-            <span className="cc-project-todo-cta">{top.detailTab === 'review' ? '看审查' : '去处理'}</span>
-          </button>
+            {canOpen && <span className="cc-project-todo-cta">在对话中查看</span>}
+          </Todo>
         ) : (
           <span className="cc-project-status-empty" data-concerto-top-todo="none">
             <UiIcon name="check" size={13} /> 当前没有需要你处理的待办
           </span>
         )}
         {summary.hiddenCount > 0 ? (
-          <button
-            type="button"
-            className="cc-project-status-more"
-            data-concerto-project-todo-more="true"
-            onClick={() => onOpenPanel?.()}
-          >
-            还有 {summary.hiddenCount} 项
-          </button>
+          <span className="cc-project-status-more">另有 {summary.hiddenCount} 项</span>
         ) : null}
       </div>
     </section>

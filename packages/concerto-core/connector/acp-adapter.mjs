@@ -538,7 +538,7 @@ export function createAcpAdapter({
       }
     },
 
-    start({ cwd, prompt, sandbox = 'read-only', approvals = 'ask', dynamicTools, onToolCall, onEvent, afterTurn, resumeSessionId = null, strictResume = false } = {}) {
+    start({ cwd, prompt, sandbox = 'read-only', approvals = 'ask', dynamicTools, onToolCall, onEvent, afterTurn, resumeSessionId = null, strictResume = false, model = '' } = {}) {
       const resolved = resolveBin()
       if (!resolved) {
         throw new Error(`未找到 ${displayName || id} 可执行文件，请先安装或在插件配置中指定路径`)
@@ -690,6 +690,7 @@ export function createAcpAdapter({
 
           const mcpServers = mcpBridge ? [mcpBridge.toAcpServerConfig()] : []
           let resumed = false
+          let sessionRes
           const wantedResume = typeof resumeSessionId === 'string' && resumeSessionId.trim() ? resumeSessionId.trim() : ''
           if (wantedResume) {
             if (initRes?.agentCapabilities?.loadSession === false) {
@@ -700,7 +701,7 @@ export function createAcpAdapter({
             } else {
               try {
                 emit({ type: 'execution.phase', phase: 'session.load' })
-                await client.call('session/load', {
+                sessionRes = await client.call('session/load', {
                   sessionId: wantedResume,
                   cwd: workdir,
                   mcpServers,
@@ -721,11 +722,25 @@ export function createAcpAdapter({
           }
           if (!resumed) {
             emit({ type: 'execution.phase', phase: 'session.new' })
-            const sessionRes = await client.call('session/new', {
+            sessionRes = await client.call('session/new', {
               cwd: workdir,
               mcpServers,
             }, 20000)
             acpSessionId = sessionRes?.sessionId || `acp-${Date.now()}`
+          }
+          if (model) {
+            const option = sessionRes?.configOptions?.find((entry) => entry.category === 'model' && entry.type === 'select')
+            if (!option) throw new Error('此 ACP 会话未声明模型选择选项，请使用 Agent 的默认模型。')
+            const values = option.options.flatMap((entry) => entry.options ?? [entry])
+            if (!values.some((choice) => choice.value === model)) {
+              throw new Error(`Agent 未提供模型「${model}」。`)
+            }
+            if (model !== option.currentValue) {
+              const applied = await client.call('session/set_config_option', { sessionId: acpSessionId, configId: option.id, value: model }, 20000)
+              if (applied?.configOptions?.find((entry) => entry.id === option.id)?.currentValue !== model) {
+                throw new Error(`Agent 未应用模型「${model}」。`)
+              }
+            }
           }
 
           emit({

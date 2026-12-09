@@ -235,8 +235,10 @@ export function createTaskRunner({ runtime, registry, defaultCwd = '', hostedSta
           onEvent: record,
         })
       } else {
+        const model = runtime.getStatus?.(scope)?.metadata?.members?.find((member) => member.id === memberId)?.model
         handle = adapter.start({
           cwd,
+          ...(model ? { model } : {}),
           prompt,
           sandbox,
           approvals,

@@ -1,41 +1,39 @@
 import React from 'react'
 import { useTeamCss } from './styles.js'
-import { useHostTheme, useTeamSession, roster as snapshotRoster, memberState, writeSessionViewState } from './api.js'
-import { ConcertoTeamView } from './components/TeamHome.js'
+import { useHostTheme, useTeamSession, roster as snapshotRoster, memberState } from './api.js'
 import TopProjectBar from './components/TopProjectBar.jsx'
-import AgentBlobRail, { presenceLine } from './components/AgentBlobRail.jsx'
-import ProjectRoleStage from './components/ProjectRoleStage.jsx'
+import ProjectSidebar, { AgentBookmarks } from './components/ProjectSidebar.jsx'
+import { ProjectSetup } from './components/ProjectConversationSetup.jsx'
+import ConversationRoles from './components/ConversationRoles.jsx'
+import { sharedSessionUiStore } from './session_view_state.js'
+import ProjectSettings from './components/ProjectSettings.jsx'
 import AgentWorkspaceView from './components/AgentWorkspaceView.jsx'
 import GlobalCenter from './components/GlobalCenter.jsx'
-import { capabilityBadge } from '../concerto-core/desktop/agent_catalog.mjs'
 import { computeCanvasMode, defaultSurfaceMode } from './desktop_canvas.js'
-import { sharedSessionUiStore } from './session_view_state.js'
 import {
-  readProjectPanelMap,
   readProjectView,
   resolveProjectView,
-  writeProjectPanelOpen,
   writeProjectView,
 } from './project_workspace_state.js'
 import {
   bindAgentProtocol,
   clearAgentProtocol,
-  closeDesktopProjectTab,
   createDesktopProject,
   deleteCustomConnector,
   dockDesktopAgent,
   fetchDesktopBootstrap,
   fetchDesktopDiscovery,
   hideDockedDesktopAgents,
-  openDesktopProjectTab,
+  openDesktopSession,
   probeCustomConnector,
   removeDesktopProject,
   saveCustomConnector,
   setAutomationPause,
-  updateDesktopRoster,
+  updateDesktopProjectSettings,
 } from './desktop.js'
 
 const HUB = 'hub'
+const EMPTY = Object.freeze([])
 
 function readTheme() {
   try {
@@ -55,9 +53,8 @@ export default function App() {
   const [tab, setTab] = React.useState(HUB)
   const [hubAgentId, setHubAgentId] = React.useState('')
   const [projectView, setProjectView] = React.useState({})
-  const [projectPanels, setProjectPanels] = React.useState(() => readProjectPanelMap())
-  const [panelRequests, setPanelRequests] = React.useState({})
-  const panelInvokerRef = React.useRef(null)
+  const [projectSessions, setProjectSessions] = React.useState([])
+  const [conversationByProject, setConversationByProject] = React.useState({})
   const [stage, setStage] = React.useState(null)
   const [busy, setBusy] = React.useState(false)
   const [stageError, setStageError] = React.useState('')
@@ -75,6 +72,7 @@ export default function App() {
       const next = await fetchDesktopBootstrap()
       if (!next?.ok) throw new Error(next?.detail || 'bootstrap failed')
       setBoot(next)
+      setProjectSessions(next.projectSessions ?? [])
       setFatal('')
       setTab((prev) => {
         if (prev === HUB) return HUB
@@ -128,19 +126,30 @@ export default function App() {
   }, [theme])
 
   const projects = boot?.projects ?? []
-  const agents = boot?.agents ?? []
+  const agents = boot?.agents ?? EMPTY
+  const roles = boot?.conversationRoles ?? EMPTY
+  const roleOptions = React.useMemo(() => {
+    const byId = new Map(agents.map((agent) => [agent.id, agent]))
+    return [...agents, ...roles.map((role) => ({ ...byId.get(role.agentId), ...role, nativeEmbedding: false }))]
+  }, [agents, roles])
   const activeProject = projects.find((project) => project.projectId === tab) ?? null
-  const view = activeProject
-    ? resolveProjectView(activeProject, projectView[activeProject.projectId] || readProjectView(activeProject.projectId))
-    : 'team'
+  const selectedConversation = activeProject
+    ? projectSessions.find((item) => item.projectId === tab && item.id === (conversationByProject[tab] || sharedSessionUiStore.get(`project:${tab}`).activeSessionId))
+      ?? projectSessions.find((item) => item.projectId === tab)
+    : null
   const selectedAgentId = activeProject
-    ? (view === 'team' ? '' : view)
+    ? (selectedConversation && !selectedConversation.projectConversation ? selectedConversation.agentId : activeProject.effectiveDefaultRoleId)
+      ?? resolveProjectView(activeProject, projectView[activeProject.projectId] || readProjectView(activeProject.projectId))
     : hubAgentId
   const session = useTeamSession(activeProject?.sessionId ?? '')
-  const projectPanelOpen = Boolean(activeProject && projectPanels[activeProject.projectId])
-  const projectPanelRequest = activeProject ? (panelRequests[activeProject.projectId] || null) : null
 
-  const agentById = React.useMemo(() => new Map(agents.map((agent) => [agent.id, agent])), [agents])
+  const agentById = React.useMemo(() => new Map(roleOptions.map((agent) => [agent.id, agent])), [roleOptions])
+  const updateProjectFromConversation = React.useCallback((updated) => {
+    setBoot((previous) => ({
+      ...previous,
+      projects: previous.projects.map((project) => project.projectId === updated.projectId ? { ...project, ...updated } : project),
+    }))
+  }, [])
 
   const snapshot = session.info?.snapshot ?? null
   const members = React.useMemo(() => (snapshot ? snapshotRoster(snapshot) : []), [snapshot])
@@ -179,110 +188,24 @@ export default function App() {
     setProjectViewFor(nextTab, resolved)
   }
 
-  /**
-   * 同一工作区打开项目面板：写入项目页签/任务/成果目标，再让面板按 requestKey 重挂 TeamHome。
-   * 会话本身不卸载；草稿、流式输出、阅读位置和成员选择都留在原处。
-   */
-  const openProjectPanel = (projectId, navigation = {}) => {
-    const target = projectOf(projectId)
-    if (!target?.sessionId) return
-    panelInvokerRef.current = typeof document !== 'undefined' ? document.activeElement : null
-    if (navigation.state && Object.keys(navigation.state).length > 0) {
-      writeSessionViewState(target.sessionId, navigation.state)
-    }
-    const resolved = resolveProjectView(target, projectView[projectId] || readProjectView(projectId))
-    setProjectViewFor(projectId, resolved)
-    writeProjectPanelOpen(projectId, true)
-    setProjectPanels((prev) => (prev[projectId] ? prev : { ...prev, [projectId]: true }))
-    setPanelRequests((prev) => ({
-      ...prev,
-      [projectId]: {
-        key: (prev[projectId]?.key || 0) + 1,
-        originTaskId: navigation.originTaskId || '',
-      },
-    }))
-    setTab(projectId)
-    setCenter(null)
-    setStage(null)
-    setStageError('')
-  }
-
-  const closeProjectPanel = () => {
-    if (!activeProject?.projectId) return
-    const projectId = activeProject.projectId
-    writeProjectPanelOpen(projectId, false)
-    setProjectPanels((prev) => (prev[projectId] ? { ...prev, [projectId]: false } : prev))
-    const originTaskId = panelRequests[projectId]?.originTaskId || ''
-    const invoker = panelInvokerRef.current
-    // 宽窗面板不是原生 modal，需要显式把焦点还给发起控件；窄窗 dialog 已由浏览器归还。
-    requestAnimationFrame(() => {
-      if (invoker && invoker.isConnected) {
-        invoker.focus()
-        return
-      }
-      if (!originTaskId || typeof document === 'undefined') return
-      const card = document.querySelector(`[data-concerto-delegation-task="${String(originTaskId).replace(/"/g, '')}"]`)
-      card?.scrollIntoView({ block: 'center' })
-      card?.querySelector('button')?.focus()
-    })
-  }
-
-  /** 任务卡「查看任务 / 查看审查」：落到同一工作区面板的准确任务与子页签。 */
-  const openProjectTask = (projectId, taskId, detailTab = 'overview') => {
-    if (!taskId) return
-    openProjectPanel(projectId, {
-      state: { activeTab: 'tasks', selectedTaskId: taskId, detailTab, mapTaskId: '' },
-      originTaskId: taskId,
-    })
-  }
-
-  /** 任务卡「执行地图」：在项目面板概览内选中同一 taskId。 */
-  const openProjectMap = (projectId, taskId) => {
-    if (!taskId) return
-    openProjectPanel(projectId, {
-      state: { activeTab: 'overview', selectedTaskId: '', mapTaskId: taskId, detailTab: 'overview' },
-      originTaskId: taskId,
-    })
-  }
-
-  /** 计划门禁卡：打开项目面板现有计划/审批入口。 */
-  const openProjectPlan = (projectId) => {
-    openProjectPanel(projectId, {
-      state: { activeTab: 'overview', selectedTaskId: '', mapTaskId: '', detailTab: 'overview' },
-    })
-  }
-
-  /** 固定版本成果：落到项目成果页，并请求打开提交时的版本。 */
-  const openProjectArtifact = (projectId, taskId, artifact) => {
-    if (!artifact) return
-    // 交付引用可能指向计划图或其他项目级对象，并非任务自有产物；进入成果页时保留全量筛选，
-    // 由预览定位固定版本，避免面板显示「当前筛选下没有产物」。
-    const filterTaskId = 'all'
-    openProjectPanel(projectId, {
-      state: {
-        activeTab: 'artifacts',
-        selectedTaskId: taskId,
-        detailTab: 'overview',
-        mapTaskId: '',
-        artifactFilters: { taskId: filterTaskId, memberId: 'all', type: 'all' },
-        artifactRef: artifact.kind === 'view'
-          ? { type: artifact.type, id: artifact.id, version: artifact.version, ref: artifact.ref }
-          : null,
-        pendingFilePreview: artifact.kind === 'file'
-          ? { path: artifact.location || artifact.ref, taskId }
-          : null,
-      },
-      originTaskId: taskId,
-    })
-  }
-
   /** 自由会话转交成功后，直接打开/复用目标项目的对应聊天会话。 */
   const openProjectSession = (projectId, agentId, sessionId) => {
     if (!projectId || !agentId || !sessionId) return
-    sharedSessionUiStore.patch(`project:${projectId}:${agentId}`, { activeSessionId: sessionId })
     selectTab(projectId)
     setProjectViewFor(projectId, agentId)
+    sharedSessionUiStore.patch(`project:${projectId}`, { activeSessionId: sessionId })
+    setConversationByProject((prev) => ({ ...prev, [projectId]: sessionId }))
+    setProjectSessions((prev) => prev.some((item) => item.id === sessionId)
+      ? prev
+      : [{ projectId, agentId, id: sessionId, title: agentById.get(agentId)?.name ?? agentId }, ...prev])
   }
+
+  const syncAgentProjectSessions = React.useCallback((projectId, items) => {
+    setProjectSessions((prev) => [
+      ...items,
+      ...prev.filter((item) => item.projectId !== projectId),
+    ])
+  }, [])
 
   /** 从主工作台进入项目：恢复上次有效会话，没有则进入 Commander。 */
   const openProjectChat = (projectId) => {
@@ -294,7 +217,7 @@ export default function App() {
     ? `project:${activeProject.projectId}:${selectedAgentId}`
     : `hub:${selectedAgentId}`
   const activeSurfaceMode = selectedAgent
-    ? (surfaceOverrides[surfaceContextKey] ?? defaultSurfaceMode(selectedAgent))
+    ? (activeProject ? 'session' : surfaceOverrides[surfaceContextKey] ?? (selectedConversation ? 'session' : defaultSurfaceMode(selectedAgent)))
     : 'native'
   const setActiveSurfaceMode = (nextMode) => {
     if (!selectedAgentId) return
@@ -302,10 +225,10 @@ export default function App() {
   }
 
   // 画布策略：只有「具体 Agent 原厂兼容工作区」才保留真实 Win32 承载区；
-  // 统一协议会话 / 总览欢迎页 / 乐团总览 / 全局中心 / 选角舞台 / 命令面板 / 配置抽屉打开时隐藏贴合窗口。
+  // 切回统一对话或打开配置时隐藏贴合窗口。
   const canvasMode = computeCanvasMode({
     tab,
-    view,
+    view: selectedAgentId,
     selectedAgentId,
     center: Boolean(center),
     stage: Boolean(stage),
@@ -326,22 +249,19 @@ export default function App() {
     setConfigOpen(false)
   }, [selectedAgentId, tab])
 
-  // Phase 4：全局命令面板（Ctrl+K）。团队视图里的 Ctrl+K 归 TeamHome 自己的面板，
-  // 这里只在 Hub / 成员承载区 / 全局中心打开时接管，避免两个面板同时弹出。
+  // 全局中心快捷入口在项目和直接 Agent 工作区共用。
   React.useEffect(() => {
     const onKey = (event) => {
       if (event.key === 'Escape') { setPalette(false); setProtocolModal(null); return }
       const isK = String(event.key || '').toLowerCase() === 'k'
       if (!isK || !(event.ctrlKey || event.metaKey) || event.altKey) return
       if (stage) return
-      const teamVisible = Boolean(activeProject) && view === 'team' && !center
-      if (teamVisible) return
       event.preventDefault()
       setPalette((prev) => !prev)
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [stage, activeProject, view, center])
+  }, [stage])
 
   const openCenter = (tab = 'skills') => {
     setPalette(false)
@@ -355,32 +275,56 @@ export default function App() {
     setStage({ mode: 'create' })
     setStageError('')
   }
-  const openEdit = () => {
-    if (!activeProject) return
-    setCenter(null)
-    setStage({ mode: 'edit', projectId: activeProject.projectId })
+  const openProjectSettings = (projectId) => {
+    selectTab(projectId)
+    setStage({ mode: 'settings', projectId })
+  }
+
+  const saveProjectSettings = async (settings) => {
+    const projectId = stage.projectId
+    setBusy(true)
     setStageError('')
+    try {
+      const out = await updateDesktopProjectSettings(projectId, settings)
+      if (!out?.ok) throw new Error(out?.detail || '保存项目设置失败')
+      setBoot((prev) => ({
+        ...prev,
+        projects: prev.projects.map((project) => project.projectId === projectId ? { ...project, ...out.project } : project),
+      }))
+      setStage(null)
+      flash(out.detail || '项目设置已保存')
+    } catch (error) {
+      setStageError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const createConversation = async (projectId) => {
+    if (busy) return
+    setBusy(true)
+    setStageError('')
+    try {
+      const out = await openDesktopSession({ projectId, scope: 'project', projectConversation: true, forceNew: true })
+      if (!out?.ok) throw new Error(out?.detail || '创建对话失败')
+      setProjectSessions((prev) => [out.session, ...prev])
+      openProjectSession(projectId, out.session.agentId, out.session.id)
+    } catch (error) {
+      flash(error instanceof Error ? error.message : String(error))
+    } finally {
+      setBusy(false)
+    }
   }
 
   const submitStage = async (payload) => {
     setBusy(true)
     setStageError('')
     try {
-      if (stage?.mode === 'edit' && activeProject) {
-        const out = await updateDesktopRoster(activeProject.projectId, { ...payload.roster, mounts: payload.mounts })
-        if (!out?.ok) throw new Error(out?.detail || '编队保存失败')
-        setStage(null)
-        flash(out.detail || '编队已保存')
-      } else {
-        const out = await createDesktopProject(payload)
-        if (!out?.ok) throw new Error(out?.detail || '创建项目失败')
-        setStage(null)
-        await refresh()
-        setTab(out.project.projectId)
-        setProjectViewFor(out.project.projectId, resolveProjectView(out.project, ''))
-        const anyQueued = Boolean(out.lease?.queued || (out.leases ?? []).some((item) => item?.queued))
-        flash(anyQueued ? '项目已创建；部分桌面端正被其它项目占用，已自动排队' : '项目工作台已就绪')
-      }
+      const out = await createDesktopProject(payload)
+      if (!out?.ok) throw new Error(out?.detail || '创建项目失败')
+      setStage(null)
+      setTab(out.project.projectId)
+      flash('项目已创建')
       await refresh()
     } catch (error) {
       setStageError(error instanceof Error ? error.message : String(error))
@@ -396,30 +340,6 @@ export default function App() {
     const current = confirmRequest
     setConfirmRequest(null)
     current?.resolve?.(value)
-  }
-
-  const closeProjectTab = async (projectId) => {
-    try {
-      const out = await closeDesktopProjectTab(projectId)
-      if (!out?.ok) throw new Error(out?.detail || '关闭标签失败')
-      const next = await refresh()
-      const nextTab = out.activeTab ?? next?.activeTab ?? HUB
-      setTab((prev) => (prev === projectId ? (nextTab === HUB ? HUB : nextTab) : prev))
-      flash('标签已关闭；项目、任务与席位租约保持不变，可从主工作台重新打开')
-    } catch (error) {
-      flash(error instanceof Error ? error.message : String(error))
-    }
-  }
-
-  const openProjectTab = async (projectId) => {
-    try {
-      const out = await openDesktopProjectTab(projectId)
-      if (!out?.ok) throw new Error(out?.detail || '打开项目失败')
-      await refresh()
-      setTab(projectId)
-    } catch (error) {
-      flash(error instanceof Error ? error.message : String(error))
-    }
   }
 
   const endProject = async (projectId) => {
@@ -517,11 +437,7 @@ export default function App() {
   return (
     <div className="concerto-surface cc-workbench" style={hostTheme.cssVars} data-concerto-theme={theme} data-concerto-workbench="ready">
       <TopProjectBar
-        projects={projects}
         activeTab={tab}
-        onSelectTab={selectTab}
-        onCreate={openCreate}
-        onCloseTab={closeProjectTab}
         onEndProject={endProject}
         automationPaused={boot?.automationPaused === true}
         onToggleAutomation={toggleAutomation}
@@ -530,24 +446,31 @@ export default function App() {
         onToggleTheme={() => setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'))}
       />
       <div className="cc-workbench-body">
-        <AgentBlobRail
-          mode={activeProject ? 'project' : HUB}
-          agents={agents}
-          members={members}
-          snapshot={snapshot}
-          selectedAgentId={selectedAgentId}
-          onSelect={(agentId) => {
-            if (activeProject) {
-              setProjectViewFor(activeProject.projectId, agentId)
-            } else {
-              setHubAgentId(agentId)
+        <AgentBookmarks
+          agents={roleOptions}
+          activeAgentId={activeProject ? '' : hubAgentId}
+          onOpen={(agentId) => {
+            selectTab(HUB)
+            setHubAgentId(agentId)
+            const agent = agentById.get(agentId)
+            if (agent?.nativeEmbedding && agent.launchable) {
+              setSurfaceOverrides((prev) => ({ ...prev, [`hub:${agentId}`]: prev[`hub:${agentId}`] ?? 'native' }))
             }
-            setCenter(null)
-            setStage(null)
           }}
-          leases={boot?.leases ?? []}
+          onAdd={() => setProtocolModal({ mode: 'create' })}
+        />
+        <ProjectSidebar
           projects={projects}
-          onAddCustomAgent={() => setProtocolModal({ mode: 'create' })}
+          sessions={projectSessions}
+          agents={roleOptions}
+          onOpenProject={openProjectChat}
+          onOpenRoles={() => { setCenter(null); setStage({ mode: 'roles' }) }}
+          activeProjectId={activeProject?.projectId}
+          activeSessionId={selectedConversation?.id}
+          onCreateProject={openCreate}
+          onCreateSession={createConversation}
+          onOpenSession={openProjectSession}
+          onOpenSettings={openProjectSettings}
         />
         <main className="cc-canvas">
           {center ? (
@@ -558,41 +481,41 @@ export default function App() {
               onClose={() => setCenter(null)}
               onNotice={flash}
             />
-          ) : stage ? (
+          ) : stage?.mode === 'create' ? (
             <div className="cc-canvas-scroll">
-              <ProjectRoleStage
-                mode={stage.mode}
-                agents={agents}
-                categories={boot?.desktop?.global?.categories ?? []}
-                servers={boot?.desktop?.global?.servers ?? []}
-                skills={boot?.desktop?.global?.skills ?? []}
-                initial={stage.mode === 'edit' && activeProject
-                  ? { projectId: activeProject.projectId, name: activeProject.name, cwd: activeProject.cwd, roster: activeProject.roster, mounts: activeProject.mounts }
-                  : { name: '', cwd: '', roster: { commander: '', workers: [], reviewers: [] } }}
+              <ProjectSetup busy={busy} error={stageError} onSubmit={submitStage} onCancel={() => setStage(null)} />
+            </div>
+          ) : stage?.mode === 'settings' && activeProject ? (
+            <div className="cc-canvas-scroll">
+              <ProjectSettings
+                key={stage.projectId}
+                project={activeProject}
+                roleOptions={roleOptions}
                 busy={busy}
                 error={stageError}
-                onSubmit={submitStage}
-                onCancel={() => { setStage(null); setStageError('') }}
+                onSubmit={saveProjectSettings}
+                onCancel={() => setStage(null)}
               />
             </div>
+          ) : stage?.mode === 'roles' ? (
+            <div className="cc-canvas-scroll">
+              <ConversationRoles agents={agents} roles={roles} options={roleOptions}
+                defaultRoleId={boot?.defaultRoleId} onSaved={refresh} onClose={() => setStage(null)} />
+            </div>
           ) : activeProject ? (
-            view === 'team' ? (
-              <div className="cc-team-host" data-concerto-team-host={activeProject.projectId}>
-                <ConcertoTeamView
-                  sessionId={activeProject.sessionId}
-                  sessionInfo={session}
-                  openView={(next) => {
-                    if (next !== 'chat') return
-                    setProjectViewFor(
-                      activeProject.projectId,
-                      resolveProjectView(activeProject, activeProject.roster?.commander || ''),
-                    )
-                  }}
-                />
+            !selectedAgentId ? (
+              <div className="cc-canvas-scroll">
+                <div className="cc-project-setup">
+                  <h1>{activeProject.name}</h1>
+                  <p className="cc-project-setup-directory">{activeProject.cwd}</p>
+                  <button type="button" className="cc-primary-btn" onClick={() => { setCenter(null); setStage({ mode: 'roles' }) }}>
+                    设置默认角色
+                  </button>
+                </div>
               </div>
             ) : (
               <AgentWorkspaceView
-                key={`${activeProject.projectId}:${selectedAgentId}`}
+                key={activeProject.projectId}
                 mode="project"
                 agent={selectedAgent || { id: selectedAgentId, name: selectedAgentId }}
                 member={selectedMember}
@@ -604,13 +527,12 @@ export default function App() {
                 lease={(leasedByProject.get(activeProject.projectId) ?? []).find((item) => item.agentId === selectedAgentId) ?? null}
                 projects={projects}
                 hub={boot?.desktop?.mcpHub ?? null}
-                projectPanel={{
-                  open: projectPanelOpen,
-                  requestKey: projectPanelRequest?.key || 0,
-                  sessionInfo: session,
-                }}
-                onCloseProjectPanel={closeProjectPanel}
-                onEditRoster={openEdit}
+                onRefreshProject={session.refresh}
+                onProjectChanged={updateProjectFromConversation}
+                selectedConversationId={selectedConversation?.id}
+                projectConversation={!selectedConversation || selectedConversation.projectConversation === true}
+                mentionCandidates={boot?.mentionCandidates ?? EMPTY}
+                onProjectSessions={syncAgentProjectSessions}
                 onNotice={flash}
                 onDiscoveryChanged={refresh}
                 canvasActive={canvasMode === 'agent'}
@@ -619,11 +541,7 @@ export default function App() {
                 modalOpen={palette || Boolean(protocolModal) || Boolean(center) || Boolean(stage)}
                 configOpen={configOpen}
                 onToggleConfig={() => setConfigOpen((prev) => !prev)}
-                onConfigureProtocol={(targetAgent) => setProtocolModal({ mode: 'bind', agent: targetAgent })}
-                onOpenProjectTask={openProjectTask}
-                onOpenProjectMap={openProjectMap}
-                onOpenProjectPlan={openProjectPlan}
-                onOpenArtifact={openProjectArtifact}
+                onConfigureProtocol={(targetAgent) => setProtocolModal({ mode: 'bind', agent: agentById.get(targetAgent.baseAgentId || targetAgent.agentId) || targetAgent })}
                 onOpenProjectSession={openProjectSession}
                 onCreateProject={openCreate}
               />
@@ -648,23 +566,16 @@ export default function App() {
               onConfigureProtocol={(targetAgent) => setProtocolModal({ mode: 'bind', agent: targetAgent })}
               onDeleteCustomAgent={handleDeleteCustomAgent}
               onOpenProject={(projectId) => openProjectChat(projectId)}
-              onOpenProjectTask={openProjectTask}
-              onOpenProjectPlan={openProjectPlan}
-              onOpenArtifact={openProjectArtifact}
               onOpenProjectSession={openProjectSession}
               onCreateProject={openCreate}
             />
           ) : (
             <div className="cc-canvas-scroll">
-              <HubLanding
-                agents={agents}
-                projects={projects}
-                onCreate={openCreate}
-                onOpenProject={openProjectTab}
-                onEndProject={endProject}
-                onPickAgent={setHubAgentId}
-                onAddCustomAgent={() => setProtocolModal({ mode: 'create' })}
-              />
+              <div className="cc-project-setup" data-concerto-hub="landing">
+                <h1>Concerto</h1>
+                <p className="cc-project-setup-directory">从左侧打开项目、对话或 Agent。</p>
+                <button type="button" className="cc-primary-btn" onClick={openCreate}>新建项目</button>
+              </div>
             </div>
           )}
         </main>
@@ -1099,103 +1010,6 @@ function CustomConnectorModal({ targetAgent = null, onClose, onSaved, onCleared 
           </button>
         </div>
       </form>
-    </div>
-  )
-}
-
-function HubLanding({ agents, projects, onCreate, onOpenProject, onEndProject, onPickAgent, onAddCustomAgent }) {
-  const primary = agents.filter((agent) => agent.tier === 'primary')
-  const candidates = agents.filter((agent) => agent.tier !== 'primary')
-  return (
-    <div className="cc-hub" data-concerto-hub="landing">
-      <div className="cc-hub-hero">
-        <h1 className="cc-hub-title">把你的桌面 Agent 编成乐团</h1>
-        <p className="cc-hub-sub">
-          左侧是这台机器上的桌面端。先拖选出指挥者、工作者与审查者，进入项目工作台；
-          每个桌面端在任意时刻只服务一个项目，跨项目冲突会自动排队。
-        </p>
-        <div className="cc-stage-foot">
-          <button type="button" className="cc-primary-btn" data-concerto-action="create-project" onClick={onCreate}>
-            新建项目
-          </button>
-          {typeof onAddCustomAgent === 'function' ? (
-            <button type="button" className="cc-ghost-btn" data-concerto-action="add-custom-agent-hero" onClick={onAddCustomAgent}>
-              + 接入本地 Agent / API
-            </button>
-          ) : null}
-          <span className="cc-inline-hint">{projects.length} 个项目已开启</span>
-        </div>
-      </div>
-      {projects.length > 0 ? (
-        <section className="cc-hub-projects" data-concerto-hub-projects="true" aria-label="已有项目">
-          <div className="cc-hub-projects-head">
-            <strong>已有项目</strong>
-            <span className="cc-inline-hint">关闭标签不会结束项目：这里可以重新打开继续查看会话、任务与成果。</span>
-          </div>
-          <div className="cc-hub-project-list">
-            {projects.map((project) => (
-              <div
-                key={project.projectId}
-                className="cc-hub-project-row"
-                data-concerto-hub-project={project.projectId}
-                data-open={project.open === false ? 'false' : 'true'}
-              >
-                <span className="cc-hub-project-name">{project.name}</span>
-                <span className="cc-inline-hint">{project.open === false ? '标签已关闭' : '标签已打开'}</span>
-                <span className="cc-hub-project-actions">
-                  <button
-                    type="button"
-                    className="cc-ghost-btn"
-                    data-concerto-action="open-project-tab"
-                    onClick={() => onOpenProject?.(project.projectId)}
-                  >
-                    打开项目
-                  </button>
-                  <button
-                    type="button"
-                    className="cc-ghost-btn cc-danger-text"
-                    data-concerto-action="end-project"
-                    onClick={() => onEndProject?.(project.projectId)}
-                  >
-                    结束项目
-                  </button>
-                </span>
-              </div>
-            ))}
-          </div>
-        </section>
-      ) : null}
-      <div className="cc-hub-grid">
-        {[...primary, ...candidates].map((agent) => (
-          <button
-            key={agent.id}
-            type="button"
-            className="cc-agent-card"
-            data-concerto-agent-card={agent.id}
-            onClick={() => onPickAgent(agent.id)}
-          >
-            <span className="cc-agent-card-head">
-              <span className="cc-badge">{agent.shortBadge}</span>
-              <span>{agent.name}</span>
-            </span>
-            <span className="cc-badge-row">
-              <span className="cc-badge" data-kind={capabilityBadge(agent).key}>
-                {capabilityBadge(agent).label}
-              </span>
-              <span className="cc-badge" data-kind={agent.connectorReady ? 'protocol' : 'lite'}>
-                {agent.connectorReady ? '连接器已接入' : 'Phase 2 接入'}
-              </span>
-              {agent.installed !== undefined && agent.installed !== null ? (
-                <span className="cc-badge" data-kind={agent.lastMcpSeenAt || agent.mcpStatus === 'configured' ? 'mcp' : 'lite'}>
-                  {presenceLine(agent)}
-                </span>
-              ) : null}
-              {agent.tier !== 'primary' ? <span className="cc-badge">候选端</span> : null}
-            </span>
-            <span className="cc-agent-card-note">{agent.note}</span>
-          </button>
-        ))}
-      </div>
     </div>
   )
 }

@@ -35,6 +35,50 @@ import {
 
 const codexFixture = fileURLToPath(new URL('./fixtures/app-server.mjs', import.meta.url))
 
+test('a directory project opens conversations with different Agents without creating a team', async (t) => {
+  const dir = mkdtempSync(join(os.tmpdir(), 'concerto-project-conversations-'))
+  const options = { stateDir: join(dir, 'state'), homeDir: dir, discovery: { enabled: false } }
+  let server = await createDesktopServer(options)
+  t.after(async () => {
+    await server.close()
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 })
+  })
+  const request = (path, body) => fetch(`${server.url}/concerto/desktop/${path}`, {
+    ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }),
+    headers: { Authorization: `Bearer ${server.authToken}`, 'Content-Type': 'application/json' },
+  })
+
+  const missing = await request('projects', { name: '无效目录', cwd: join(dir, 'missing') })
+  assert.equal(missing.status, 400)
+  const created = await (await request('projects', { name: '官网改版', cwd: dir, context: '沿用现有品牌色' })).json()
+  assert.equal(created.ok, true)
+  assert.equal(created.project.context, '沿用现有品牌色')
+  assert.equal(created.project.teamId, '')
+  assert.equal(created.project.roster.commander, null)
+  assert.deepEqual(created.project.mounts.allowedServers, [])
+  const projectId = created.project.projectId
+  const input = { scope: 'project', projectId, forceNew: true, cwd: os.tmpdir(), roleKind: 'commander' }
+  const first = await (await request('sessions', { ...input, agentId: 'codex', title: '首页架构' })).json()
+  const second = await (await request('sessions', { ...input, agentId: 'opencode', title: '视觉方向' })).json()
+  assert.equal(first.ok, true)
+  assert.equal(second.ok, true)
+  assert.notEqual(first.session.id, second.session.id)
+  for (const { session } of [first, second]) {
+    assert.equal(session.cwd, dir)
+    assert.equal(session.projectId, projectId)
+    assert.equal(session.roleKind, null)
+  }
+  assert.equal((await request('sessions', { ...input, agentId: 'codex', projectId: 'unknown' })).status, 404)
+
+  await server.close()
+  server = await createDesktopServer(options)
+  const restored = await (await request('bootstrap')).json()
+  assert.equal(restored.projects.find((item) => item.projectId === projectId).context, '沿用现有品牌色')
+  assert.equal(restored.teams.length, 0)
+  assert.equal(restored.runs, 0)
+  assert.deepEqual(new Set(restored.projectSessions.map((item) => item.id)), new Set([first.session.id, second.session.id]))
+})
+
 test('codex adapter advertises streaming + resume, emits output.delta, and handles strict thread/resume', async () => {
   const adapter = createCodexAdapter({
     timeoutMs: 3000,
@@ -255,14 +299,17 @@ test('session_manager persists multi-turn sessions, isolates events, enforces ap
   assert.equal(mid.status, 'waiting_approval')
   assert.equal(mid.pendingRequests.length, 1)
 
+  let t2
+  const continueOnComplete = mgr.subscribe((event) => {
+    if (event.type === 'turn.completed' && event.sessionId === sessId && event.turnId === t1.turnId) {
+      t2 = mgr.sendMessage(sessId, { text: 'second turn' })
+    }
+  })
   const resp = await mgr.respond(sessId, { requestId: 'req-1', decision: 'accept' })
   assert.equal(resp.ok, true)
   await new Promise((r) => setTimeout(r, 40))
-
-  // Turn 2 on SAME warm process (no second adapter.start call!)
-  const t2 = mgr.sendMessage(sessId, { text: 'second turn' })
-  assert.equal(t2.ok, true)
-  await new Promise((r) => setTimeout(r, 40))
+  continueOnComplete()
+  assert.equal(t2?.ok, true, t2?.detail)
   const after2 = mgr.get(sessId).session
   assert.equal(after2.status, 'idle')
   assert.equal(after2.nativeSessionId, 'thr-live-001')

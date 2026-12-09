@@ -98,17 +98,15 @@ export function normalizeMounts(raw) {
     .map((item) => (typeof item === 'string' ? item.trim() : ''))
     .filter(Boolean))]
   const mode = MCP_MODES.includes(raw?.mcpMode) ? raw.mcpMode : 'lazy'
-  const allowedServers = raw?.allowedServers === undefined || raw?.allowedServers === null
-    ? null
-    : list(raw.allowedServers)
   return {
     skillCategories: {
       commander: list(cats.commander),
       worker: list(cats.worker),
       reviewer: list(cats.reviewer),
     },
+    skillIds: raw?.skillIds == null ? null : list(raw.skillIds),
     mcpMode: mode,
-    allowedServers,
+    allowedServers: raw?.allowedServers == null ? null : list(raw.allowedServers),
     directServers: list(raw?.directServers),
   }
 }

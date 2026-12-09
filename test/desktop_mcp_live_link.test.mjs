@@ -10,7 +10,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import { join } from 'node:path'
 import { createDesktopServer } from '../packages/concerto-core/desktop/desktop_server.mjs'
@@ -78,6 +78,85 @@ function startProxy(argv, env = {}) {
   const send = (payload) => child.stdin.write(`${JSON.stringify(payload)}\n`)
   return { child, lines, errors, waitFor, send }
 }
+
+test('OpenCode native connection preserves JSONC, survives Hub restart and revokes an open client', async (t) => {
+  const root = tmpRoot('opencode')
+  const options = serverOptions(root, { mcp: { env: { XDG_CONFIG_HOME: join(root, 'config') } } })
+  const configPath = join(root, 'config', 'opencode', 'opencode.jsonc')
+  mkdirSync(join(root, 'config', 'opencode'), { recursive: true })
+  const original = '{\n  // User configuration\n  "mcp": {"servers": {"existing": {"type": "local", "command": ["node", "existing.mjs"]}}},\n  "model": "user/example"\n}\n'
+  writeFileSync(configPath, original)
+  let server = await createDesktopServer(options)
+  let proxy
+  t.after(async () => {
+    proxy?.child.kill()
+    await server?.close()
+    rmSync(root, { recursive: true, force: true, maxRetries: 8, retryDelay: 50 })
+  })
+  const nativeLink = async (method) => {
+    const hub = JSON.parse(readFileSync(server.hubFile, 'utf8'))
+    const response = await fetch(`http://127.0.0.1:${server.port}/concerto/desktop/native-mcp-link?agentId=opencode`, {
+      method,
+      headers: { 'x-concerto-token': hub.token, 'content-type': 'application/json' },
+      ...(method !== 'GET' ? { body: JSON.stringify({ agentId: 'opencode' }) } : {}),
+    })
+    return { status: response.status, body: await response.json() }
+  }
+  const call = (id, method, params = {}) => proxy.send({ jsonrpc: '2.0', id, method, params })
+  assert.equal((await nativeLink('GET')).body.configured, false)
+  const connected = await nativeLink('POST')
+  assert.equal(connected.status, 200, JSON.stringify(connected.body))
+  assert.equal(connected.body.configured, true)
+  assert.equal(connected.body.lastSeenAt, null)
+  const written = readFileSync(configPath, 'utf8')
+  assert.match(written, /\/\/ User configuration/)
+  assert.match(written, /"model": "user\/example"/)
+  assert.equal(readFileSync(`${configPath}.concerto-native.bak`, 'utf8'), original)
+  const entry = JSON.parse(written.replace(/\/\/ User configuration/g, '')).mcp.servers.concerto_collaboration
+  const credentialPath = entry.command.find((value) => value.startsWith('--credential-file=')).split('=')[1]
+  const credential = readFileSync(credentialPath, 'utf8')
+  assert.equal(connected.body.token, undefined)
+  assert.ok(!written.includes(JSON.parse(credential).token))
+  assert.equal((await nativeLink('POST')).status, 200)
+  assert.equal(readFileSync(configPath, 'utf8'), written)
+  assert.equal(readFileSync(credentialPath, 'utf8'), credential)
+
+  proxy = startProxy([...entry.command.slice(1), '--agent=codex'])
+  call(1, 'initialize')
+  call(2, 'tools/list')
+  call(3, 'tools/call', { name: 'concerto_pull_task', arguments: {} })
+  call(4, 'tools/call', { name: 'list_collaboration_agents', arguments: {} })
+  assert.equal(await proxy.waitFor(4), true)
+  const reply = (id) => proxy.lines.find((line) => line.id === id)
+  assert.deepEqual(reply(2).result.tools.map((tool) => tool.name), [
+    'list_collaboration_agents', 'consult_agent', 'get_agent_consultation',
+  ])
+  assert.equal(reply(3).result.structuredContent.code, 'unauthorized')
+  assert.ok(!reply(4).result.structuredContent.agents.some((agent) => agent.id === 'opencode'))
+  assert.ok((await nativeLink('GET')).body.lastSeenAt)
+
+  await server.close()
+  server = await createDesktopServer(options)
+  call(5, 'tools/list')
+  assert.equal(await proxy.waitFor(5), true)
+  assert.ok(reply(5).result.tools.some((tool) => tool.name === 'consult_agent'))
+  assert.equal((await nativeLink('DELETE')).body.configured, false)
+  call(6, 'tools/list')
+  assert.equal(await proxy.waitFor(6), true)
+  assert.match(reply(6).error.message, /原厂接入已断开/)
+  assert.equal(existsSync(credentialPath), false)
+  const oldToken = JSON.parse(credential).token
+  const rejected = await fetch(JSON.parse(readFileSync(server.hubFile, 'utf8')).url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', authorization: `Bearer ${oldToken}` },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 7, method: 'tools/list' }),
+  })
+  assert.equal(rejected.status, 401)
+  const remaining = readFileSync(configPath, 'utf8')
+  assert.match(remaining, /existing.mjs/)
+  assert.match(remaining, /\/\/ User configuration/)
+  assert.doesNotMatch(remaining, /concerto_collaboration/)
+})
 
 const doubaoOf = (srv) => srv.bootstrap().agents.find((agent) => agent.id === 'doubao')
 

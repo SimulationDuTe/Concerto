@@ -13,6 +13,7 @@
 import { spawn, spawnSync } from 'node:child_process'
 import readline from 'node:readline'
 import { parseHarvestProposal, summarizeProposal } from './asset_harvester.mjs'
+import { canReadGlobalSkill } from './resource_access.mjs'
 
 export const GATEWAY_PROTOCOL_VERSION = '2024-11-05'
 export const GATEWAY_DEFAULT_IDLE_MS = 60_000
@@ -511,9 +512,12 @@ export function buildGatewayTools(gateway, registry, { resolveAccess = null } = 
         if (wantedCategory && !categoryVisible(access, wantedCategory)) {
           return { ok: false, code: 'unauthorized', detail: `当前席位未获准读取分类 "${wantedCategory}"` }
         }
-        const categories = registry.listCategories().filter((item) => categoryVisible(access, item.id))
         const skills = registry.listSkills({ category: wantedCategory, keyword: args.keyword ?? '' })
-          .filter((skill) => categoryVisible(access, skill.category))
+          .filter((skill) => canReadGlobalSkill(access, skill))
+        const usedCategories = new Set(skills.map((skill) => skill.category))
+        const categories = registry.listCategories().filter((item) => (
+          access.skillIds == null ? categoryVisible(access, item.id) : usedCategories.has(item.id)
+        ))
         return { ok: true, categories, skills }
       },
     },
@@ -534,9 +538,12 @@ export function buildGatewayTools(gateway, registry, { resolveAccess = null } = 
         if (!skillId) return { ok: false, code: 'invalid', detail: 'skillId 必填' }
         const access = await accessOf(agentId)
         if (!access.ok) return access
+        if (access.skillIds != null && !access.skillIds.includes(skillId)) {
+          return { ok: false, code: 'unauthorized', detail: `当前项目未启用 Skill "${skillId}"` }
+        }
         const out = registry.getSkill(skillId)
         if (!out.ok) return out
-        if (!categoryVisible(access, out.skill.category)) {
+        if (!canReadGlobalSkill(access, out.skill)) {
           return { ok: false, code: 'unauthorized', detail: `当前席位未获准读取 Skill "${skillId}"` }
         }
         if (args.referencePath) return registry.readSkillReference(skillId, args.referencePath)

@@ -54,6 +54,9 @@ export function createDesktopMcpHub({
   catalog,
   proxyPath = PROXY_PATH,
   pluginTools = [],
+  standaloneTools = [],
+  nativeLinks = null,
+  nativeProjectDelivery = null,
   directTools = null,
   callGlobalTool = null,
   resolveResourceAccess = null,
@@ -255,6 +258,8 @@ export function createDesktopMcpHub({
       .filter((tool) => tool && typeof tool.name === 'string' && tool.name)
       .map((tool) => [tool.name, tool]),
   )
+  const standaloneByName = new Map(standaloneTools.map((tool) => [tool.name, tool]))
+  const knownAgent = (agentId) => catalog.some((agent) => agent.id === agentId)
   const directCache = new Map()
   const directCacheAt = new Map()
 
@@ -314,7 +319,7 @@ export function createDesktopMcpHub({
         },
       },
     ]
-    const globals = [...pluginByName.values()].map((tool) => ({
+    const globals = [...pluginByName.values(), ...(knownAgent(agentId) ? standaloneTools : [])].map((tool) => ({
       name: tool.name,
       description: tool.description ?? '',
       inputSchema: tool.inputSchema ?? { type: 'object', properties: {} },
@@ -351,6 +356,11 @@ export function createDesktopMcpHub({
       const out = getSteers(agentId, { taskId: args.taskId ?? null, markDelivered: args.markDelivered !== false })
       if (out.ok) remember(agentId, toolName, null)
       return out
+    }
+
+    const standalone = standaloneByName.get(toolName)
+    if (standalone && knownAgent(agentId)) {
+      return jsonish(await standalone.handler(agentId, args))
     }
 
     // 受管资源工具也先解析租约、项目与席位；模型传入的 agentId 只是查询键。
@@ -457,7 +467,7 @@ export function createDesktopMcpHub({
   }
 
   /** 处理单条 JSON-RPC 消息；通知返回 null。 */
-  async function handleMessage(message, { headers = {} } = {}) {
+  async function handleMessage(message, { headers = {}, nativeConnection = null } = {}) {
     if (!message || typeof message !== 'object' || Array.isArray(message)) {
       return { status: 400, body: { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } } }
     }
@@ -484,7 +494,22 @@ export function createDesktopMcpHub({
     }
     if (method === 'ping') return { status: 200, body: { jsonrpc: '2.0', id, result: {} } }
 
+    const nativeDelivery = /^concerto\/project-delivery\/(preview|start|read|recover)$/.exec(method)
+    if (nativeDelivery && nativeProjectDelivery) {
+      if (!nativeConnection) {
+        return { status: 403, body: { jsonrpc: '2.0', id, error: { code: -32001, message: 'Native connection required' } } }
+      }
+      nativeLinks.markSeen(nativeConnection)
+      const result = await nativeProjectDelivery(nativeDelivery[1], message.params, nativeConnection.agentId)
+      return { status: 200, body: { jsonrpc: '2.0', id, result } }
+    }
+
     if (method === 'tools/list') {
+      if (nativeConnection) {
+        nativeLinks.markSeen(nativeConnection)
+        const tools = standaloneTools.map(({ handler, ...tool }) => tool)
+        return { status: 200, body: { jsonrpc: '2.0', id, result: { tools } } }
+      }
       const agentId = agentIdFrom(message, headers)
       const ctx = resolveContext(agentId)
       const roleKind = ctx.ok ? ctx.roleKind : 'worker'
@@ -505,7 +530,7 @@ export function createDesktopMcpHub({
     }
 
     if (method === 'tools/call') {
-      const agentId = agentIdFrom(message, headers)
+      const agentId = nativeConnection?.agentId ?? agentIdFrom(message, headers)
       const params = message.params ?? {}
       const name = typeof params.name === 'string' ? params.name : ''
       const args = params.arguments && typeof params.arguments === 'object' ? params.arguments : {}
@@ -515,7 +540,15 @@ export function createDesktopMcpHub({
       if (!name) return { status: 200, body: { jsonrpc: '2.0', id, error: { code: -32602, message: 'params.name is required' } } }
       let payload
       try {
-        payload = await callTool(agentId, name, args)
+        if (nativeConnection) {
+          nativeLinks.markSeen(nativeConnection)
+          const tool = standaloneByName.get(name)
+          payload = tool
+            ? await tool.handler(agentId, args)
+            : { ok: false, code: 'unauthorized', detail: '原厂连接未获该项目工具的授权。' }
+        } else {
+          payload = await callTool(agentId, name, args)
+        }
       } catch (error) {
         payload = { ok: false, code: 'internal_error', detail: String(error?.message || error) }
       }
@@ -540,7 +573,9 @@ export function createDesktopMcpHub({
   async function handleHttp(req, res) {
     const header = req.headers.authorization
     const token = typeof header === 'string' && header.startsWith('Bearer ') ? header.slice(7).trim() : ''
-    if (!authToken || token !== authToken) {
+    const memberConnection = Boolean(authToken && token === authToken)
+    const nativeConnection = memberConnection ? null : nativeLinks?.authorize(token) ?? null
+    if (!memberConnection && !nativeConnection) {
       sendJson(res, 401, { jsonrpc: '2.0', id: null, error: { code: -32001, message: 'Unauthorized' } })
       return
     }
@@ -559,7 +594,12 @@ export function createDesktopMcpHub({
     const results = []
     let lastStatus = 200
     for (const message of messages) {
-      const out = await handleMessage(message, { headers: req.headers })
+      if (nativeConnection && !nativeLinks.authorize(token)) {
+        results.push({ jsonrpc: '2.0', id: message?.id ?? null, error: { code: -32001, message: 'Native connection revoked' } })
+        lastStatus = 401
+        continue
+      }
+      const out = await handleMessage(message, { headers: req.headers, nativeConnection })
       lastStatus = out.status
       if (out.body !== null) results.push(out.body)
     }

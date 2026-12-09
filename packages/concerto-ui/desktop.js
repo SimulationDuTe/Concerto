@@ -16,6 +16,21 @@ export const updateDesktopRoster = (projectId, roster) => request(
   { method: 'PATCH', body: JSON.stringify(roster) },
 )
 
+export const saveConversationRole = (role) => request('/desktop/roles', {
+  method: 'POST',
+  body: JSON.stringify(role),
+})
+
+export const setDefaultConversationRole = (defaultRoleId) => request('/desktop/roles', {
+  method: 'PATCH',
+  body: JSON.stringify({ defaultRoleId }),
+})
+
+export const updateDesktopProjectSettings = (projectId, settings) => request(
+  `/desktop/projects/${encodeURIComponent(projectId)}/settings`,
+  { method: 'PATCH', body: JSON.stringify(settings) },
+)
+
 export const removeDesktopProject = (projectId) => request(
   `/desktop/projects/${encodeURIComponent(projectId)}`,
   { method: 'DELETE' },
@@ -61,6 +76,13 @@ export const setAutomationPause = (paused) => request('/desktop/automation-pause
 /* ------------------------------------------------------------------ */
 
 export const fetchDesktopDiscovery = (refresh = false) => request(`/desktop/discovery${refresh ? '?refresh=1' : ''}`)
+
+export const fetchNativeMcpLink = (agentId) => request(`/desktop/native-mcp-link?agentId=${encodeURIComponent(agentId)}`)
+
+export const setNativeMcpLink = (agentId, connected) => request('/desktop/native-mcp-link', {
+  method: connected ? 'POST' : 'DELETE',
+  body: JSON.stringify({ agentId }),
+})
 
 export const previewAgentMcp = (agentId) => request('/desktop/mcp/preview', {
   method: 'POST',
@@ -251,6 +273,7 @@ export const openDesktopSession = (payload) => request('/desktop/sessions', {
 })
 
 export const fetchDesktopSession = (sessionId) => request(`/desktop/sessions/${encodeURIComponent(sessionId)}`)
+export const fetchDesktopProjectHistory = (sessionId) => request(`/desktop/sessions/${encodeURIComponent(sessionId)}/project-history`)
 
 export const updateDesktopSession = (sessionId, patch) => request(`/desktop/sessions/${encodeURIComponent(sessionId)}`, {
   method: 'PATCH',

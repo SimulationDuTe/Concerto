@@ -381,37 +381,6 @@ export const TEAM_CSS = `
   .concerto-turn-task { margin-top: 10px; padding: 10px 0 0; border-top: 1px solid var(--cc-border); overflow-wrap: anywhere; }
   .concerto-turn-events { margin: 10px 0 0; padding-left: 20px; color: var(--cc-text-secondary); }
 
-  /* 团队主页（常驻粘顶 + 概览 / 任务 / 成果） */
-  .concerto-team-view {
-    container: concerto / inline-size;
-    overflow-anchor: none;
-    height: 100%;
-    overflow: auto;
-    padding: 0 clamp(12px, 2%, 24px) 36px;
-    border-radius: var(--cc-radius-card);
-    background: var(--dsw-alias-bg-base, var(--cc-fb-bg-base));
-    display: flex;
-    flex-direction: column;
-    gap: var(--cc-space-6);
-  }
-  .concerto-team-view > :is(.concerto-hero, .concerto-flow-top, .concerto-tab-content) { width: 100%; max-width: 1440px; margin-inline: auto; flex: none; min-width: 0; }
-  /* 团队页彻底清场：DSH 把 conversation.view 与底部输入区 [data-composer-seat] 渲染在同一个
-     [data-conversation-scroll] 容器下，这里只在团队视图处于该滚动容器内时隐藏同级输入区。
-     :has() 让规则随视图卸载自动失效——切回「对话」页签后宿主输入区无损恢复，无需任何 JS 回滚。
-     注意：TeamHome 根容器的 data-conversation-composer-overlay 必须保留，DSH 依赖它隐藏窄聊天
-     宽度拖拽手柄 .an3WzG_widthHandle 并给自定义视图全宽内部滚动。 */
-  [data-conversation-scroll]:has([data-concerto-team-view]) > [data-composer-seat] {
-    display: none !important;
-  }
-  /* 兼容新版 DSH 把底部输入区作为 [data-conversation-scroll] 同级节点或 [data-conversation-region="composer"] 渲染的布局；
-     依然严格绑定 :has([data-concerto-team-view])，切回「对话」页签后自动恢复。 */
-  [data-conversation-scroll]:has([data-concerto-team-view]) > [data-conversation-region="composer"],
-  [data-conversation-scroll]:has([data-concerto-team-view]) ~ [data-composer-seat],
-  [data-conversation-scroll]:has([data-concerto-team-view]) ~ [data-conversation-region="composer"],
-  :has(> [data-conversation-scroll] [data-concerto-team-view]) > [data-composer-seat],
-  :has(> [data-conversation-scroll] [data-concerto-team-view]) > [data-conversation-region="composer"] {
-    display: none !important;
-  }
   .concerto-flow-top { display: flex; flex-direction: column; gap: var(--cc-space-3); }
   .concerto-flow-top:empty { display: none; }
   .concerto-overview-stage-card { display: flex; flex-direction: column; gap: var(--cc-space-3); padding: var(--cc-space-4) var(--cc-space-5); border: 1px solid var(--cc-border); border-radius: var(--cc-radius-lg); background: var(--cc-card-bg); backdrop-filter: var(--cc-backdrop-blur); -webkit-backdrop-filter: var(--cc-backdrop-blur); }

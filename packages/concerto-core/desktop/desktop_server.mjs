@@ -14,7 +14,7 @@ import http from 'node:http'
 import os from 'node:os'
 import { AsyncLocalStorage } from 'node:async_hooks'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
-import { dirname, extname, join, resolve } from 'node:path'
+import { dirname, extname, isAbsolute, join, resolve } from 'node:path'
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createTeamStore } from '../runtime/team_store.mjs'
 import { createTeamRuntime } from '../runtime/team_runtime.mjs'
@@ -61,6 +61,7 @@ import { buildDesktopDiagnostics, renderDiagnosticsMarkdown } from './diagnostic
 import { createAgentLeaseManager } from './agent_lease.mjs'
 import { createSeatLeaseGuard } from './seat_dispatch_lease.mjs'
 import { createWorkspaceStore } from './workspace_store.mjs'
+import { projectMentionInstructions, resolveProjectMentions } from './project_chat.mjs'
 import { createWindowDocker } from './window_docker.mjs'
 import { createTriggerEngine, checkStaleSubmissions } from './trigger_engine.mjs'
 import { createWin32Bridge } from './win32_bridge.mjs'
@@ -82,9 +83,12 @@ import { createDesktopMcpHub } from './mcp_hub.mjs'
 import { createDesktopSessionManager } from './session_manager.mjs'
 import { createPlanResumeCoordinator } from './plan_resume.mjs'
 import { createGlobalRegistry, normalizeMounts } from './global_registry.mjs'
-import { resolveSeatResourceAccess, roleInProject } from './resource_access.mjs'
+import { canReadGlobalSkill, resolveProjectResourceAccess, resolveSeatResourceAccess, roleInProject } from './resource_access.mjs'
 import { createSkillJunctions } from './skill_junction.mjs'
 import { buildGatewayTools, createMcpGateway } from './mcp_gateway.mjs'
+import { CONSULT_AGENT, createAgentConsultations, findCollaborationAgent, LIST_COLLABORATION_AGENTS, NATIVE_CONSULT_AGENT, READ_CONSULTATION } from './agent_consultations.mjs'
+import { createNativeMcpLinks } from './native_mcp_links.mjs'
+import { createNativeProjectDelivery } from './native_project_delivery.mjs'
 import {
   applyHarvestProposal,
   buildHarvestPrompt,
@@ -388,12 +392,13 @@ export function createDesktopApp(options = {}) {
   const resolveAgentConnectorId = (agentId) => {
     const clean = String(agentId ?? '').trim()
     if (!clean) return ''
-    const overrideId = agentProtoConnectorId(clean)
+    const baseId = workspaceStore.getConversationRole(clean)?.agentId || clean
+    const overrideId = agentProtoConnectorId(baseId)
     if (agentProtocolStore.get(overrideId) && connectorRegistry.get(overrideId)) {
       return overrideId
     }
-    const builtin = catalog.find((item) => item.id === clean)
-    return builtin?.connectorId || clean
+    const builtin = catalog.find((item) => item.id === baseId)
+    return builtin?.connectorId || baseId
   }
 
   const saveCustomConnector = (input) => {
@@ -783,6 +788,7 @@ export function createDesktopApp(options = {}) {
           const scope = { teamId: metadata.teamId, teamSessionId, sessionId: commanderHostSessionByRun.get(teamSessionId) }
           const out = await tasks.dispatchReview({
             taskId: pending.taskId, commandId: `auto-review-${pending.resultId}`,
+            ...(pending.reviewerId ? { memberId: pending.reviewerId } : {}),
           }, { kind: 'runtime', actorId: 'concerto' }, { scope, metadata, pending })
           if (out.ok) autoDispatchedTaskId = pending.taskId
           else runtime.recordReviewDispatchBlock(teamSessionId, pending, out)
@@ -1589,7 +1595,18 @@ export function createDesktopApp(options = {}) {
         }
       }
     }
+    const priorProposalId = args?.action === 'propose_plan' ? runtime.getStatus(activeTeamSessionId)?.planGate?.proposalId : null
     const out = await runner.submitDecision(args, activeTeamSessionId, actor)
+    if (args?.action === 'propose_plan' && out?.ok && !out.replayed && out.result?.status === 'pending'
+      && out.result.proposalId !== priorProposalId && scope?.desktopSessionId) {
+      const desktopSessionId = scope.desktopSessionId
+      const live = sessionManager.get(desktopSessionId)?.session
+      const origin = live?.messages?.find((message) => message.role === 'user' && message.turnId === (scope.delegationTurnId || scope.turnId))
+      const proposalId = out.result.proposalId
+      if (origin && proposalId && sessionManager.updateMessage(desktopSessionId, origin.id, { planProposalId: proposalId }).ok) {
+        sessionManager.publish({ type: 'plan.proposal.linked', sessionId: desktopSessionId, messageId: origin.id, proposalId })
+      }
+    }
     const withContinuation = (res) => (continuedFrom && res?.ok
       ? { ...res, continuedFromRun: continuedFrom, teamSessionId: activeTeamSessionId }
       : res)
@@ -1610,10 +1627,10 @@ export function createDesktopApp(options = {}) {
     const detail = [
       `计划：${planRef?.type || 'blueprint'}:${planRef?.id || args.planId}@v${version}`,
       ...summaryLines,
-      '如已在对话卡片或团队页确认，可直接选择“暂缓”。',
+      '如已在对话卡片确认，可直接选择“暂缓”。',
     ].join('\n')
     const approveLabel = `确认开工 v${version}`
-    const deferLabel = '暂缓 / 在聊天卡片或团队页确认'
+    const deferLabel = '暂缓 / 在对话中确认'
     try {
       const response = await ask({
         agent: exec.agent,
@@ -1821,7 +1838,7 @@ export function createDesktopApp(options = {}) {
       if (target.roleKind !== 'worker') return { ok: false, code: 'unsupported', detail: 'use dispatch_review to dispatch a reviewer member' }
       if (input.connector && target.connector !== input.connector) return { ok: false, code: 'invalid', detail: 'connector does not match member' }
 
-      const worktreeMode = input.worktreeMode ?? 'auto'
+      const worktreeMode = input.worktreeMode ?? (metadata.onDemandCollaboration ? 'worktree' : 'auto')
       if (!['auto', 'worktree', 'isolated_clean', 'shared'].includes(worktreeMode)) {
         return { ok: false, code: 'invalid', detail: 'worktreeMode must be auto | worktree | isolated_clean | shared' }
       }
@@ -2073,7 +2090,8 @@ export function createDesktopApp(options = {}) {
       const capabilitiesFor = (member) => inspectMemberCapabilitySync(scope.teamId, member, snapshot, 'reviewer')
       let autoTarget
       if (automatic) {
-        const candidates = members.filter((member) => member.roleKind === 'reviewer' && member.id !== automatic.pending.memberId)
+        const candidates = members.filter((member) => member.roleKind === 'reviewer' && member.id !== automatic.pending.memberId
+          && (!automatic.pending.reviewerId || member.id === automatic.pending.reviewerId))
           .filter((member) => {
             if (member.source !== 'hosted') return connectorRegistry.get(member.connector)?.capabilities.dynamicTools === true
             const cap = capabilitiesFor(member)
@@ -2886,6 +2904,12 @@ export function createDesktopApp(options = {}) {
         }
       }
       const actual = bytesRead === toRead ? slice : slice.subarray(0, bytesRead)
+      if (input.expectedSha256) {
+        if (st.size > MAX_BYTES) return { ok: false, code: 'precondition_failed', detail: '文件超出可验证预览大小，请对照交付记录中的 SHA-256。' }
+        if (createHash('sha256').update(actual).digest('hex') !== input.expectedSha256) {
+          return { ok: false, code: 'conflict', detail: '文件内容已变化，无法验证为交付时的版本。' }
+        }
+      }
       if (actual.subarray(0, 1024).includes(0)) {
         return { ok: false, code: 'invalid', detail: '二进制文件暂不支持文本预览' }
       }
@@ -3138,7 +3162,7 @@ export function createDesktopApp(options = {}) {
     const digest = createHash('sha256').update(JSON.stringify({
       memberId, title, objective, acceptance, constraints, dependsOn,
     })).digest('hex').slice(0, 16)
-    const sourceBase = `delegate-${projectId}-${project.sessionId}-${delegationTurnId}-${digest}`
+    const sourceBase = `delegate-${projectId}-${project.sessionId}-${delegationTurnId}${scope.nativeConversation ? '' : `-${digest}`}`
     const source = {
       projectId,
       sessionId: project.sessionId,
@@ -3155,10 +3179,11 @@ export function createDesktopApp(options = {}) {
         }
         : {}),
       ...(scope?.externalRequestId ? { externalRequestId: String(scope.externalRequestId).slice(0, 128) } : {}),
+      ...(scope.nativeConversation ? { nativeConversation: scope.nativeConversation } : {}),
     }
     const actor = { kind: 'member', id: scope.memberId, role: 'commander' }
     const persistDelegationRequest = (status, extra = {}) => {
-      if (!desktopSessionId) return
+      if (!desktopSessionId || scope.batchDelegation) return
       const live = sessionManager?.get?.(desktopSessionId)
       const message = live?.session?.messages?.find((m) => m.role === 'user' && m.turnId === delegationTurnId)
       if (!message) return
@@ -3197,6 +3222,7 @@ export function createDesktopApp(options = {}) {
       dependsOn,
       assigneeRole: 'worker',
       preferredMemberId: memberId,
+      ...(scope.nativeConversation ? { requiresReview: true } : {}),
     }
 
     // 4. 走既有 create_task 决策；计划版本冲突只重读一次，内容不变。
@@ -3296,7 +3322,7 @@ export function createDesktopApp(options = {}) {
     }
     const gate = afterCreate.planGate
     if (gate && gate.status !== 'approved') {
-      return receipt('pending', { reason: '请先在团队页确认当前计划版本，再创建或派发任务。', gate: 'plan_approval' })
+      return receipt('pending', { reason: '请先在项目对话确认当前计划版本，再创建或派发任务。', gate: 'plan_approval' })
     }
     if (afterCreate.paused) {
       return receipt('pending', { reason: '团队已暂停新派发，请先恢复派发。', gate: 'paused' })
@@ -3310,6 +3336,7 @@ export function createDesktopApp(options = {}) {
         taskId,
         memberId,
         commandId: source.commandId,
+        ...(scope.nativeConversation ? { worktreeMode: 'worktree', sandbox: 'workspace-write' } : {}),
       }, caller)
     } catch (error) {
       return receipt('pending', { reason: `派发未完成：${String(error?.message || error)}` })
@@ -3460,12 +3487,13 @@ export function createDesktopApp(options = {}) {
     const access = resourceAccessOf(project, scope.memberId, scope.roleKind)
     if (!access.ok) return access
     const wanted = typeof args.category === 'string' ? args.category.trim() : ''
-    if (wanted && !access.skillCategories.includes(wanted)) {
+    if (wanted && access.skillCategories && !access.skillCategories.includes(wanted)) {
       return { ok: false, code: 'unauthorized', detail: `当前席位未获准读取分类 "${wanted}"` }
     }
-    const categories = registry.listCategories().filter((item) => access.skillCategories.includes(item.id))
     const skills = registry.listSkills({ category: wanted, keyword: typeof args.keyword === 'string' ? args.keyword : '' })
-      .filter((skill) => access.skillCategories.includes(skill.category))
+      .filter((skill) => canReadGlobalSkill(access, skill))
+    const categories = registry.listCategories().filter((item) => access.skillCategories
+      ? access.skillCategories.includes(item.id) : skills.some((skill) => skill.category === item.id))
     return { ok: true, categories, skills, seat: access.roleKind }
   }
 
@@ -3477,7 +3505,7 @@ export function createDesktopApp(options = {}) {
     if (!access.ok) return access
     const found = registry.getSkill(skillId)
     if (!found.ok) return found
-    if (!access.skillCategories.includes(found.skill.category)) {
+    if (!canReadGlobalSkill(access, found.skill)) {
       return { ok: false, code: 'unauthorized', detail: `当前席位未获准读取 Skill "${skillId}"` }
     }
     if (typeof args.referencePath === 'string' && args.referencePath.trim()) {
@@ -3528,7 +3556,7 @@ export function createDesktopApp(options = {}) {
       const known = id ? registry.getSkill(id) : { ok: false }
       if (kind === 'global' || (known.ok && kind === undefined)) {
         if (!known.ok) return { ok: false, code: 'not_found', detail: `global skill "${id}" not found` }
-        if (!Array.isArray(access.skillCategories) || !access.skillCategories.includes(known.skill.category)) {
+        if (!canReadGlobalSkill(access, known.skill)) {
           return { ok: false, code: 'unauthorized', detail: `当前席位未获准使用 Skill "${id}"` }
         }
         const built = globalSkillDelivery({ id })
@@ -3543,13 +3571,11 @@ export function createDesktopApp(options = {}) {
   }
 
   const globalSkillIndexFor = (access) => {
-    const ids = registry.skillIdsForCategories(access.skillCategories)
-    const out = []
-    for (const id of ids) {
-      const built = globalSkillDelivery({ id })
-      if (built.ok) out.push(built.delivery)
-    }
-    return out
+    return registry.listSkills()
+      .filter((skill) => canReadGlobalSkill(access, skill))
+      .map((skill) => globalSkillDelivery(skill))
+      .filter((built) => built.ok)
+      .map((built) => built.delivery)
   }
 
   /** 某 Agent 当前归属项目的席位挂载（无租约或已离开席位时为空挂载）。 */
@@ -3624,7 +3650,7 @@ export function createDesktopApp(options = {}) {
       const id = typeof agentId === 'string' ? agentId.trim() : ''
       if (!id) return
       const set = byAgent.get(id) ?? new Set()
-      for (const category of categories ?? []) set.add(category)
+      if (mounts.skillIds === null) for (const category of categories ?? []) set.add(category)
       byAgent.set(id, set)
     }
     add(project?.roster?.commander, mounts.skillCategories.commander)
@@ -3655,6 +3681,64 @@ export function createDesktopApp(options = {}) {
     return resourceAccessOf(project, agentId)
   }
 
+  const consultationAdapterFor = (agentId) => {
+    const adapter = connectorRegistry.get(resolveAgentConnectorId(agentId))
+    return adapter && (adapter.id === 'codex' || ['acp', 'openai-api', 'stream-json'].includes(adapter.protocol)) ? adapter : null
+  }
+  const collaborationAgents = () => [...new Map([
+    ...catalog,
+    ...workspaceStore.listConversationRoles(),
+    ...customConnectorStore.list().map((record) => ({ id: record.id, name: record.displayName })),
+    { id: 'gemini', name: 'Gemini CLI' },
+  ].map((agent) => [agent.id, {
+    id: agent.id,
+    name: agent.name,
+    consultation: Boolean(consultationAdapterFor(agent.id)),
+    projectWork: Boolean(findAgent(agent.id)?.capabilities.canWork),
+    ...(agent.avatar ? { avatar: agent.avatar } : {}),
+    ...(agent.agentId ? { agentName: findBaseAgent(agent.agentId)?.name } : {}),
+    connectorId: resolveAgentConnectorId(agent.id),
+  }])).values()].filter((agent) => agent.consultation || agent.projectWork)
+
+  const consultations = createAgentConsultations({
+    statePath: join(stateDir, 'desktop', 'consultations.json'),
+    listAgents: () => collaborationAgents().filter((agent) => agent.consultation),
+    adapterFor: consultationAdapterFor,
+    personaFor: (id) => workspaceStore.getConversationRole(id),
+    onChange: (consultation) => {
+      if (consultation.sessionId) sessionManager.publish({
+        type: 'consultation.updated', sessionId: consultation.sessionId, messageId: consultation.messageId, consultation,
+      })
+    },
+    logger,
+  })
+  const chatCollaborationNames = new Set([LIST_COLLABORATION_AGENTS.name, CONSULT_AGENT.name, READ_CONSULTATION.name])
+  const chatCollaboration = (session, name, args, context) => {
+    if (name === LIST_COLLABORATION_AGENTS.name) return { ok: true, agents: collaborationAgents().filter((agent) => agent.id !== session.agentId) }
+    if (name === READ_CONSULTATION.name) return consultations.read(session.id, args?.consultationId)
+    const live = sessionManager.get(session.id)?.session
+    const originalTurn = context.resumeOf?.sourceTurnId || context.turnId
+    const message = live?.messages.find((item) => item.role === 'user' && item.turnId === originalTurn && item.origin !== 'plan-resume')
+    if (!message) return { ok: false, code: 'invalid', detail: '找不到发起咨询的用户消息。' }
+    const reply = consultations.start(args, { owner: live.id, sessionId: live.id, agentId: session.agentId, messageId: message.id })
+    return reply.ok && args?.requiredForPlan === true ? consultations.finish(live.id, reply.consultation.id) : reply
+  }
+  const chatCollaborationSchemas = [LIST_COLLABORATION_AGENTS, CONSULT_AGENT, READ_CONSULTATION]
+
+  const nativeLinks = createNativeMcpLinks({
+    stateDir,
+    homeDir: injectionOptions.homeDir ?? globalHomeDir,
+    env: injectionOptions.env ?? process.env,
+  })
+  const nativeProjectDelivery = createNativeProjectDelivery({
+    workspaceStore, runtime, delegateTask,
+    candidates: () => collaborationAgents().map((agent) => ({
+      ...agent,
+      projectReview: findAgent(agent.id)?.capabilities.canReview === true
+        && Boolean(connectorRegistry.get(resolveAgentConnectorId(agent.id))),
+    })),
+    prepare: (...args) => prepareConversationDelegation(...args),
+  })
   const mcpHub = createDesktopMcpHub({
     runtime,
     workspaceStore,
@@ -3663,7 +3747,15 @@ export function createDesktopApp(options = {}) {
     toolDeps: memberToolDeps,
     catalog,
     proxyPath: injectionOptions.proxyPath ?? PROXY_PATH,
+    nativeLinks,
+    nativeProjectDelivery,
     pluginTools: buildGatewayTools(mcpGateway, registry, { resolveAccess: resourceAccessForAgent }),
+    standaloneTools: [
+      { ...LIST_COLLABORATION_AGENTS, handler: (id) => ({ ok: true, agents: collaborationAgents().filter((agent) => agent.id !== id) }) },
+      { ...NATIVE_CONSULT_AGENT, handler: (id, args) => consultations.consultNative(args, id) },
+      { ...READ_CONSULTATION, description: 'Read a prior consultation receipt when the user wants to continue or see its answer. Use the consultationId from your earlier tool result.',
+        handler: (id, args) => consultations.read(`native:${id}`, args?.consultationId) },
+    ],
     directTools: directToolsForAgent,
     callGlobalTool: (payload) => mcpGateway.callTool(payload),
     resolveResourceAccess: (project, { memberId, roleKind }) => resourceAccessOf(project, memberId, roleKind),
@@ -3674,31 +3766,156 @@ export function createDesktopApp(options = {}) {
   //
   // 授权不在开会话时一次定死：连接器可能长期复用同一个进程，期间项目席位会被移出或改派。
   // 因此每次工具调用都重新读取项目、席位与运行绑定，调用者身份只取会话自身的 agentId。
-  const projectRoleOf = (project, session) => {
-    const agentId = session?.agentId
-    if (!project || !agentId) return null
-    if (project.roster?.commander === agentId) return 'commander'
-    if ((project.roster?.reviewers ?? []).includes(agentId)) return 'reviewer'
-    if ((project.roster?.workers ?? []).includes(agentId)) return 'worker'
-    return null
+  const conversationDelegateSchema = (() => {
+    const tool = COMMANDER_TOOL_SCHEMAS.find((item) => item.name === 'delegate_task')
+    return {
+      ...tool,
+      description: 'Use only when the user explicitly asks another named Agent to carry out project work. This prepares managed execution for this project on first use. Resolve the named worker via list_collaboration_agents. If the receipt says waiting_plan_approval, publish a project blueprint and submit propose_plan, then let the user approve in the original chat. After dispatch, end the turn and do not poll.',
+      inputSchema: {
+        ...tool.inputSchema,
+        properties: {
+          ...tool.inputSchema.properties,
+          reviewerId: { type: 'string', description: 'An independent reviewer, when explicitly named by the user while establishing this project’s delivery policy.' },
+        },
+      },
+    }
+  })()
+  const conversationBatchSchema = {
+    ...conversationDelegateSchema,
+    name: 'delegate_tasks',
+    description: 'When the user assigns several project tasks in one message, use this tool exactly once instead of delegate_task. Assign each task to its named worker and provide the shared independent reviewer if named. If it returns waiting_plan_approval, publish a project blueprint describing all assignments and submit propose_plan. After approval use delegate_tasks again. On acceptance end the turn. Runtime dispatches independent tasks in parallel, starts review, and updates the original message without polling.',
+    inputSchema: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['tasks'],
+      properties: {
+        tasks: {
+          type: 'array', minItems: 2, maxItems: 8,
+          items: COMMANDER_TOOL_SCHEMAS.find((tool) => tool.name === 'delegate_task').inputSchema,
+        },
+        reviewerId: conversationDelegateSchema.inputSchema.properties.reviewerId,
+      },
+    },
   }
-  const projectToolsOf = (session, roleKind) => {
+  const initialProjectTools = COMMANDER_TOOL_SCHEMAS.filter((tool) => ['get_team_status', 'publish_view_object', 'submit_decision'].includes(tool.name))
+    .concat(conversationDelegateSchema, conversationBatchSchema)
+  const projectToolsOf = (project, roleKind) => {
+    if (!project.runId) return initialProjectTools
     if (!roleKind) return []
-    return roleKind === 'commander'
-      ? COMMANDER_TOOL_SCHEMAS
-      : (roleKind === 'reviewer' ? REVIEWER_TOOL_SCHEMAS : WORKER_TOOL_SCHEMAS)
+    if (roleKind !== 'commander') return roleKind === 'reviewer' ? REVIEWER_TOOL_SCHEMAS : WORKER_TOOL_SCHEMAS
+    const tools = project.onDemandCollaboration
+      ? COMMANDER_TOOL_SCHEMAS.map((item) => item.name === 'delegate_task' ? conversationDelegateSchema : item)
+      : COMMANDER_TOOL_SCHEMAS
+    return [...tools, conversationBatchSchema]
   }
+  const projectResourceTools = new Map(buildGatewayTools(mcpGateway, registry, {
+    resolveAccess: (session) => {
+      const project = workspaceStore.getProject(session.projectId)
+      const role = roleInProject(project, session.agentId)
+      return role || session.roleKind
+        ? resourceAccessOf(project, session.agentId, session.roleKind ?? role)
+        : resolveProjectResourceAccess(project, enabledServerIds())
+    },
+  }).filter((tool) => tool.name !== 'concerto_propose_global_import').map((tool) => [tool.name, tool]))
+  const projectChatHistorySchema = {
+    name: 'read_project_chat',
+    description: 'Read recent user and assistant messages in this project conversation when you need earlier discussion. Omit beforeTurnId to read the latest messages.',
+    inputSchema: {
+      type: 'object', additionalProperties: false,
+      properties: { beforeTurnId: { type: 'string' }, limit: { type: 'integer', minimum: 1, maximum: 12 } },
+    },
+  }
+  const projectResourceSchemas = [
+    {
+      name: 'get_project_context',
+      description: '按需读取当前项目的共享上下文。遇到需要遵守项目约定或理解已有决策的任务时读取。',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    },
+    ...[...projectResourceTools.values()].map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
+  ]
+  async function delegateConversationBatch(project, session, input, context) {
+    const turnId = context.resumeOf?.sourceTurnId || context.turnId
+    const original = sessionManager.get(session.id)?.session?.messages?.find((message) => message.role === 'user' && message.turnId === turnId)
+    if (!original) return { ok: false, code: 'invalid', detail: '找不到原始分工消息。' }
+    const previous = original.delegationRequest
+    const items = context.resumeOf && previous?.tasks ? previous.tasks : input?.tasks
+    const reviewerId = context.resumeOf && previous?.tasks ? previous.reviewerId : input?.reviewerId
+    const namedWorkers = collaborationAgents().filter((agent) => agent.projectWork)
+    if (!Array.isArray(items) || items.length < 2 || items.length > 8) {
+      return { ok: false, code: 'invalid', detail: '一次分工需要 2 至 8 项任务。' }
+    }
+    const tasks = []
+    for (const item of items) {
+      const found = findCollaborationAgent(namedWorkers, item?.memberId)
+      if (!found.ok) return found
+      if (found.agent.id === session.agentId || ![item.title, item.objective].every((text) => typeof text === 'string' && text.trim())
+        || !Array.isArray(item.acceptance) || !item.acceptance.some((text) => typeof text === 'string' && text.trim())) {
+        return { ok: false, code: 'invalid', detail: '每项分工需要另一位执行 Agent、标题、目标和验收条件。' }
+      }
+      tasks.push({
+        memberId: found.agent.id, title: item.title, objective: item.objective, acceptance: item.acceptance,
+        constraints: Array.isArray(item.constraints) ? item.constraints : [],
+        dependsOn: Array.isArray(item.dependsOn) ? item.dependsOn : [],
+      })
+    }
+    if (!project.runId || project.onDemandCollaboration) {
+      for (const item of tasks) {
+        const out = prepareConversationDelegation(project, session, { ...item, reviewerId })
+        if (!out.ok) return out
+        project = out.project
+      }
+    }
+    const binding = runtime.getBinding(project.sessionId)
+    if (project.roster?.commander !== session.agentId || binding?.memberId !== session.agentId
+      || binding.roleKind !== 'commander') {
+      return { ok: false, code: 'unauthorized', detail: '项目指挥会话已失去绑定。' }
+    }
+    const requestId = `batch-${createHash('sha256').update(JSON.stringify([session.id, turnId, tasks, reviewerId])).digest('hex').slice(0, 24)}`
+    const snapshot = runtime.getStatus(binding.teamSessionId)
+    const knownTasks = new Set((snapshot.tasks ?? []).map((task) => task.taskId))
+    if (tasks.some((task) => (task.dependsOn ?? []).some((id) => !knownTasks.has(id)))) {
+      return { ok: false, code: 'invalid', detail: '分工包含不属于此项目的前置任务。' }
+    }
+    const persist = (status, detail, receipts = []) => {
+      const request = {
+        requestId, projectId: project.projectId, turnId, title: `${tasks.length} 项协作任务`,
+        memberId: tasks.map((task) => task.memberId).join('、'), tasks, reviewerId, status, detail, receipts,
+        planGate: snapshot.planGate, updatedAt: new Date().toISOString(),
+      }
+      sessionManager.updateMessage(session.id, original.id, { delegationRequest: request })
+      sessionManager.publish({ type: 'delegation.request.updated', sessionId: session.id, turnId, messageId: original.id, request })
+    }
+    if (snapshot.planGate && snapshot.planGate.status !== 'approved') {
+      const detail = '请发布一份包含全部分工的项目计划，并在原对话确认开工。'
+      persist('waiting_plan_approval', detail)
+      return { ok: false, code: 'precondition_failed', status: 'waiting_plan_approval', detail, requestId }
+    }
+    persist('ready', '')
+    const scope = {
+      ...binding, projectId: project.projectId, sessionId: project.sessionId, desktopSessionId: session.id, teamId: project.teamId,
+      turnId, batchDelegation: true,
+    }
+    const caller = { kind: 'model', actorId: session.agentId, roleKind: 'commander', hostSessionId: project.sessionId }
+    const receipts = []
+    for (const item of tasks) receipts.push(await delegateTask(item, caller, scope))
+    const accepted = receipts.every((receipt) => receipt.ok && receipt.status !== 'blocked')
+    const detail = accepted ? '' : '部分分工受阻。检查各任务回执后可在原对话继续。'
+    persist(accepted ? 'applied' : 'ready', detail, receipts)
+    return { ok: accepted, accepted, requestId, receipts, detail, ...(accepted ? { nextAction: 'end_turn', doNotPoll: true } : { code: 'precondition_failed' }) }
+  }
+
   const resolveProjectSessionTools = (session) => {
     if (!session) return null
-    // 自由会话只拿到「请求选择项目」这一项受限工具；项目工具仍只注入项目席位。
+    // 自由会话只拿到「请求选择项目」工具，项目会话绑定后才能读取项目资源。
     if (session.scope === 'hub') {
       const hubCwd = session.cwd || defaultCwd || process.cwd()
       return {
         cwd: hubCwd,
         allowHub: true,
-        dynamicTools: HUB_TOOL_SCHEMAS,
+        dynamicTools: [...HUB_TOOL_SCHEMAS, ...chatCollaborationSchemas],
         onToolCall: async (name, args, context = {}) => {
           const turnId = typeof context?.turnId === 'string' ? context.turnId.trim() : ''
+          if (chatCollaborationNames.has(name) && turnId) return chatCollaboration(session, name, args, context)
           if (name !== 'request_project_binding') {
             return { ok: false, code: 'unauthorized', detail: '自由会话没有受管项目工具' }
           }
@@ -3721,22 +3938,56 @@ export function createDesktopApp(options = {}) {
     if (session.scope !== 'project' || !session.projectId) return null
     const project = workspaceStore.getProject(session.projectId)
     if (!project) return null
-    const roleKind = projectRoleOf(project, session)
+    const roleKind = roleInProject(project, session.agentId)
     const cwd = project.cwd || defaultCwd || process.cwd()
     const unauthorized = (detail) => ({ ok: false, code: 'unauthorized', detail })
     return {
       cwd,
-      dynamicTools: projectToolsOf(session, roleKind),
+      dynamicTools: [...projectToolsOf(project, session.projectConversation && roleKind !== 'commander' ? null : roleKind), ...projectResourceSchemas, ...chatCollaborationSchemas, ...(session.projectConversation ? [projectChatHistorySchema] : [])],
       onToolCall: async (name, args, context = {}) => {
         // 每次调用重新核对：项目仍在、席位仍在、运行绑定仍指向本项目。
-        const liveProject = workspaceStore.getProject(session.projectId)
+        let liveProject = workspaceStore.getProject(session.projectId)
         if (!liveProject) return unauthorized('项目已不存在或当前会话已失去项目绑定')
-        const liveRole = projectRoleOf(liveProject, session)
+        const turnId = typeof context?.turnId === 'string' ? context.turnId.trim() : ''
+        if (!turnId) return { ok: false, code: 'invalid', detail: '当前会话没有活动轮次，受管工具调用被拒绝' }
+        let liveRole = roleInProject(liveProject, session.agentId)
+        if (session.roleKind && session.roleKind !== liveRole) return unauthorized('该会话的项目席位已失效')
+        if (chatCollaborationNames.has(name)) return chatCollaboration(session, name, args, context)
+        if (name === projectChatHistorySchema.name) {
+          if (!session.projectConversation) return unauthorized('此工具限于项目对话')
+          const messages = sessionManager.get(session.id).session?.messages ?? []
+          const beforeTurnId = args?.beforeTurnId || turnId
+          const index = messages.findIndex((message) => message.turnId === beforeTurnId)
+          if (index < 0) return { ok: false, code: 'not_found', detail: '找不到此对话的指定回合。' }
+          const limit = Number.isInteger(args?.limit) ? Math.max(1, Math.min(12, args.limit)) : 6
+          return { ok: true, messages: messages.slice(0, index)
+            .filter((message) => ['user', 'assistant'].includes(message.role) && message.origin !== 'plan-resume' && message.text)
+            .slice(-limit).map(({ role, speaker, text, turnId }) => ({ role, speaker: speaker?.name, text: text.slice(0, 1800), turnId })),
+          }
+        }
+        if (name === 'get_project_context') {
+          return { ok: true, projectId: liveProject.projectId, name: liveProject.name, context: liveProject.context }
+        }
+        const projectResourceTool = projectResourceTools.get(name)
+        if (projectResourceTool) return projectResourceTool.handler(session, args)
+        if (session.projectConversation && liveProject.runId && liveRole !== 'commander') {
+          return unauthorized('这条对话的接话角色可以讨论与咨询。交付仍由项目已绑定的指挥角色管理。')
+        }
+        if (name === 'delegate_tasks') {
+          if (liveProject.runId && liveRole !== 'commander') return unauthorized('只有项目指挥者可以批量分工')
+          return delegateConversationBatch(liveProject, session, args, context)
+        }
+        if (name === 'delegate_task' && (!liveProject.runId || (liveProject.onDemandCollaboration && liveRole === 'commander'))) {
+          const prepared = prepareConversationDelegation(liveProject, session, args)
+          if (!prepared.ok) return prepared
+          liveProject = prepared.project
+          liveRole = 'commander'
+          args = { ...args, memberId: prepared.memberId }
+        }
+        if (!liveProject.runId) return { ok: false, code: 'precondition_failed', detail: '请先发起一项有明确执行 Agent 的委派。' }
         if (!liveRole) return unauthorized('当前会话已不在该项目席位中，请从项目页重新打开')
         const binding = runtime.getBinding(liveProject.sessionId)
         if (!binding?.teamSessionId) return unauthorized('项目运行绑定不可用，请从项目页重新打开')
-        const turnId = typeof context?.turnId === 'string' ? context.turnId.trim() : ''
-        if (!turnId) return { ok: false, code: 'invalid', detail: '当前会话没有活动轮次，受管工具调用被拒绝' }
         const snapshot = runtime.getStatus(binding.teamSessionId)
         const tasksList = Array.isArray(snapshot?.tasks) ? snapshot.tasks : []
         const execList = Array.isArray(snapshot?.executions) ? snapshot.executions : []
@@ -3775,6 +4026,35 @@ export function createDesktopApp(options = {}) {
     defaultCwd,
     resolveAgentConnector: resolveAgentConnectorId,
     resolveProjectTools: resolveProjectSessionTools,
+    resolveConversationTurn: (session, input) => {
+      const project = session.projectConversation ? workspaceStore.getProject(session.projectId) : null
+      const directRole = session.scope === 'hub' ? workspaceStore.getConversationRole(session.agentId) : null
+      if (!session.projectConversation && !directRole) return null
+      if (session.projectConversation && !project) return { ok: false, code: 'not_found', detail: '项目不存在。' }
+      const original = input.origin === 'plan-resume' && input.resumeOf
+        ? session.messages.find((message) => message.turnId === input.resumeOf.sourceTurnId && message.role === 'user')
+        : null
+      const participant = findAgent(directRole?.id || original?.recipient?.id || projectDefaultRoleId(project))
+      if (!participant) return { ok: false, code: 'not_found', detail: '请在项目设置选择可用的默认角色。' }
+      const selected = resolveProjectMentions(input.text, input.mentions, collaborationAgents())
+      if (!selected.ok) return selected
+      const mentions = original?.mentions ?? selected.mentions
+      const rules = [
+        participant.roleDuties && `Your Concerto role is ${participant.name}. Duties: ${participant.roleDuties}`,
+        project && 'This is a project conversation. Read project context and past conversation on demand. Do not modify the project checkout directly.',
+        directRole && 'This is a standalone role conversation. For changes that need another Agent, request the project through the project binding tool.',
+        'For questions addressed to another role, use consult_agent. For project changes, use managed delegation and preserve each named participant.',
+        'A role at the beginning of a question is ordinarily the person the user wants to hear from. If the speaker is that role, reply directly.',
+        'Use the requested sequence. For a consultation needed to make this turn’s plan, use requiredForPlan. Respect plan approval and independent review.',
+        'If a named role is unavailable or returns an error, report it. Do not retry that request or substitute someone without the user’s choice.',
+        projectMentionInstructions(mentions),
+      ].filter(Boolean).join('\n')
+      return {
+        ok: true, mentions: selected.mentions, model: participant.roleModel, duties: participant.roleDuties,
+        speaker: { id: participant.id, name: participant.name, avatar: participant.avatar, agentId: participant.baseAgentId ?? participant.id },
+        prompt: `${rules}\n\nUser message:\n${input.text.trim()}`,
+      }
+    },
     logger,
   })
 
@@ -3896,6 +4176,8 @@ export function createDesktopApp(options = {}) {
       attempt: Number.isInteger(execution.attempt) ? execution.attempt : null,
       createdAt: execution.createdAt || null,
       updatedAt: execution.updatedAt || null,
+      planRef: execution.planRef || null,
+      worktreePath: execution.worktree?.path || null,
       verification: verificationOf(execution.verification),
     }
   }
@@ -4064,6 +4346,10 @@ export function createDesktopApp(options = {}) {
       blockedReason: task.blockedReason || null,
       gate: waitingOn.length > 0 ? 'dependency' : (task.state === 'pending' ? 'queued' : null),
       waitingOn,
+      progress: (task.progress ?? []).slice(-5).map((item) => ({
+        label: shortCardText(item.note || item.phase || '', 160),
+        at: item.at || null,
+      })).filter((item) => item.label),
       attempt: Number.isInteger(task.attempt) ? task.attempt : 0,
       updatedAt: task.updatedAt || null,
       ...(task.result ? {
@@ -4096,26 +4382,51 @@ export function createDesktopApp(options = {}) {
     }
   }
 
-  const listDelegationCards = (session) => {
-    if (!session || session.scope !== 'project' || !session.projectId) return []
-    const project = workspaceStore.getProject(session.projectId)
-    if (!project) return []
+  const projectDelegationCards = (project, includesTask) => {
+    if (!project?.runId) return []
     const snapshot = runtime.getStatus(project.runId)
     if (!snapshot) return []
     const tasksById = new Map((snapshot.tasks ?? []).map((task) => [task.taskId, task]))
     const executionsById = new Map((snapshot.executions ?? []).map((execution) => [execution.executionId, execution]))
     const viewsById = new Map((snapshot.viewObjects ?? []).map((view) => [view.id, view]))
     return (snapshot.tasks ?? [])
-      .filter((task) => task.delegationSource?.desktopSessionId === session.id)
+      .filter(includesTask)
       .map((task) => delegationCardOf(task, project.projectId, project.name, tasksById, executionsById, viewsById))
       .sort((a, b) => String(a.updatedAt || '').localeCompare(String(b.updatedAt || '')))
+  }
+
+  const listDelegationCards = (session) => {
+    if (session?.scope !== 'project') return []
+    return projectDelegationCards(workspaceStore.getProject(session.projectId),
+      (task) => task.delegationSource?.desktopSessionId === session.id)
+  }
+
+  const readProjectHistory = (sessionId) => {
+    const session = sessionManager.get(sessionId)?.session
+    const project = session?.scope === 'project' ? workspaceStore.getProject(session.projectId) : null
+    if (!project) return { ok: false, code: 'not_found', detail: '当前对话未绑定项目' }
+    const origins = new Map()
+    const cards = projectDelegationCards(project, (task) => {
+      const source = task.delegationSource
+      if (!source?.desktopSessionId || !source.turnId) return true
+      if (!origins.has(source.desktopSessionId)) {
+        const chat = sessionManager.get(source.desktopSessionId)?.session
+        const turns = chat?.projectId === project.projectId
+          ? chat.messages.filter((msg) => msg.role === 'user' && msg.origin !== 'plan-resume').map((msg) => msg.turnId)
+          : []
+        origins.set(source.desktopSessionId, new Set(turns))
+      }
+      return !origins.get(source.desktopSessionId).has(source.turnId)
+    })
+    return { ok: true, cards: cards.reverse() }
   }
 
   /** GET 会话时按持久 Runtime 事实重建卡片；卡片不复制正文，也不新增第二份任务记录。 */
   const decorateSession = (session) => {
     if (!session) return session
     const cards = listDelegationCards(session)
-    if (cards.length === 0) return session
+    const advice = consultations.forSession(session.id)
+    if (!cards.length && !advice.length) return session
     const byTurn = new Map()
     for (const card of cards) {
       if (!card.turnId) continue
@@ -4125,22 +4436,28 @@ export function createDesktopApp(options = {}) {
     }
     return {
       ...session,
-      messages: (session.messages ?? []).map((message) => (
-        message.role === 'user' && message.turnId && byTurn.has(message.turnId)
-          ? { ...message, delegations: byTurn.get(message.turnId) }
-          : message
-      )),
+      messages: (session.messages ?? []).map((message) => {
+        if (message.role !== 'user') return message
+        const delegations = byTurn.get(message.turnId)
+        const consultationCards = advice.filter((record) => record.messageId === message.id)
+        return {
+          ...message,
+          ...(delegations ? { delegations } : {}),
+          ...(consultationCards.length ? { consultations: consultationCards } : {}),
+        }
+      }),
     }
   }
 
   const readDesktopSession = (sessionId) => {
     const out = sessionManager.get(sessionId)
     if (!out?.ok) return out
-    return { ...out, session: decorateSession(out.session) }
+    const project = out.session.scope === 'project' ? workspaceStore.getProject(out.session.projectId) : null
+    return { ...out, session: decorateSession(out.session), ...(project ? { project } : {}) }
   }
 
   const bindingCandidatesFor = (agentId) => workspaceStore.listProjects()
-    .filter((project) => project.roster?.commander === agentId)
+    .filter((project) => canTransferToProject(project, agentId))
     .map((project) => ({
       projectId: project.projectId,
       name: project.name,
@@ -4152,6 +4469,10 @@ export function createDesktopApp(options = {}) {
   const publishBindingRequest = (sessionId, messageId, turnId, request) => {
     sessionManager.publish({ type: 'binding.requested', sessionId, turnId, messageId, request })
   }
+
+  const canTransferToProject = (project, agentId) => (
+    project.runId ? project.roster?.commander === agentId : !!findAgent(agentId)?.capabilities.canLead
+  )
 
   const requestProjectBinding = (args = {}, caller = {}, scope = {}) => {
     const sessionId = String(scope?.sessionId ?? '').trim()
@@ -4211,8 +4532,8 @@ export function createDesktopApp(options = {}) {
     }
     const project = workspaceStore.getProject(pid)
     if (!project) return { ok: false, code: 'not_found', detail: '项目已不存在' }
-    if (project.roster?.commander !== session.agentId) {
-      return { ok: false, code: 'unauthorized', detail: '当前 Agent 已不再拥有该项目的指挥者席位' }
+    if (!canTransferToProject(project, session.agentId)) {
+      return { ok: false, code: 'unauthorized', detail: '当前 Agent 无法在该项目受管委派。' }
     }
     if (request.status !== 'pending') {
       return { ok: false, code: 'conflict', detail: `请求当前状态为 ${request.status}，请刷新会话后重试` }
@@ -4221,7 +4542,7 @@ export function createDesktopApp(options = {}) {
       agentId: session.agentId,
       scope: 'project',
       projectId: project.projectId,
-      roleKind: 'commander',
+      roleKind: project.runId ? 'commander' : null,
       cwd: project.cwd,
     })
     if (!opened?.ok) return opened
@@ -4256,12 +4577,13 @@ export function createDesktopApp(options = {}) {
     const rid = String(requestId || '').trim()
     const found = sessionManager.get(sid)
     if (!found?.ok) return found
-    const session = found.session
+    let session = found.session
     if (session.scope !== 'project' || !session.projectId) {
       return { ok: false, code: 'unauthorized', detail: '只有项目指挥者会话可以继续委派' }
     }
     const message = (session.messages ?? []).find((m) => m.delegationRequest?.requestId === rid)
     if (!message) return { ok: false, code: 'not_found', detail: '该次委派请求已不存在' }
+    if (session.projectConversation && message.recipient?.id) session = { ...session, agentId: message.recipient.id }
     const request = message.delegationRequest
     const project = workspaceStore.getProject(session.projectId)
     if (!project) return { ok: false, code: 'unauthorized', detail: '项目已不存在' }
@@ -4272,6 +4594,7 @@ export function createDesktopApp(options = {}) {
     if (!binding?.teamSessionId || binding.roleKind !== 'commander' || binding.memberId !== session.agentId) {
       return { ok: false, code: 'unauthorized', detail: '会话运行绑定已失效，请从项目页重新打开' }
     }
+    if (request.tasks) return delegateConversationBatch(project, session, request, { turnId: request.turnId })
     const scope = {
       ...binding,
       sessionId: project.sessionId,
@@ -4418,7 +4741,7 @@ export function createDesktopApp(options = {}) {
     return { ok: true, agentId: cleanId, cleared: true, probe }
   }
 
-  const findAgent = (agentId) => {
+  const findBaseAgent = (agentId) => {
     const id = String(agentId ?? '').trim()
     const builtin = catalog.find((item) => item.id === id)
     if (builtin) {
@@ -4446,6 +4769,23 @@ export function createDesktopApp(options = {}) {
     }
   }
 
+  const findAgent = (agentId) => {
+    const role = workspaceStore.getConversationRole(agentId)
+    if (!role) return findBaseAgent(agentId)
+    const base = findBaseAgent(role.agentId)
+    return base ? {
+      ...base, id: role.id, name: role.name, baseAgentId: role.agentId, avatar: role.avatar,
+      roleDuties: role.duties, roleModel: role.model, nativeEmbedding: false, launchable: false,
+      connectorId: resolveAgentConnectorId(role.id),
+      ...(base.category === 'work_mcp' ? { dispatchable: false } : {}),
+    } : null
+  }
+
+  function projectDefaultRoleId(project) {
+    return project?.defaultRoleId || project?.roster?.commander || workspaceStore.getDefaultRoleId()
+      || catalog.find((agent) => agent.capabilities.canLead && connectorRegistry.get(resolveAgentConnectorId(agent.id)))?.id || ''
+  }
+
   const agentToMember = (agentId, roleKind) => {
     const agent = findAgent(agentId)
     if (!agent) return { ok: false, code: 'invalid', detail: `未识别的桌面端 "${agentId}"` }
@@ -4469,7 +4809,8 @@ export function createDesktopApp(options = {}) {
         source: 'external',
         connector: agent.connectorId || agent.id,
         ...(agent.category === 'work_mcp' && agent.capabilities?.mcp === true ? { workerChannel: 'mcp' } : {}),
-        persona: agent.note,
+        persona: agent.roleDuties || agent.note,
+        ...(agent.roleModel ? { model: agent.roleModel } : {}),
         toolProfile: roleKind === 'commander' ? 'none' : (roleKind === 'reviewer' ? 'readonly' : 'coding'),
       },
     }
@@ -4527,11 +4868,80 @@ export function createDesktopApp(options = {}) {
     return candidate
   }
 
+  const prepareConversationDelegation = (project, session, input) => {
+    if (![input?.title, input?.objective].every((text) => typeof text === 'string' && text.trim())
+      || !Array.isArray(input.acceptance) || !input.acceptance.some((item) => typeof item === 'string' && item.trim())) {
+      return { ok: false, code: 'invalid', detail: '委派需要标题、目标和至少一条验收条件。' }
+    }
+    const agents = collaborationAgents().filter((agent) => agent.projectWork)
+    const target = findCollaborationAgent(agents, input.memberId)
+    if (!target.ok) return target
+    const memberId = target.agent.id
+    const worker = agentToMember(memberId, 'worker')
+    if (!worker.ok) return worker
+    if (memberId === session.agentId) return { ok: false, code: 'invalid', detail: '请选择另一位 Agent 执行。' }
+
+    const reviewer = input.reviewerId ? findCollaborationAgent(collaborationAgents(), input.reviewerId) : null
+    if (reviewer && !reviewer.ok) return reviewer
+    const reviewerId = reviewer?.agent.id || ''
+    if (!project.runId) {
+      if (workspaceStore.isAutomationPaused()) return { ok: false, code: 'precondition_failed', detail: '全局自动唤醒已暂停。' }
+      if (input.dependsOn?.length) return { ok: false, code: 'invalid', detail: '项目尚无前置任务。' }
+      if (config.policyRequiresReview && !reviewerId) return { ok: false, code: 'precondition_failed', detail: '当前策略需要独立审查，请先确认审查 Agent。' }
+      const roster = { commander: session.agentId, workers: [memberId], reviewers: reviewerId ? [reviewerId] : [] }
+      const teamId = `conversation-${project.projectId}`
+      const built = buildTeamFromRoster(teamId, project.name, roster)
+      if (!built.ok) return built
+      for (const member of [built.team.commander, ...built.team.members]) {
+        member.connector = resolveAgentConnectorId(member.id)
+      }
+      let record = store.getTeam(teamId)
+      if (!record) {
+        const saved = store.saveTeam({ team: built.team })
+        if (!saved.ok) return { ok: false, code: saved.body?.code || 'invalid', detail: saved.body?.detail || '无法保存项目协作运行。' }
+        record = store.getTeam(teamId)
+      }
+      if (record.team.commander.id !== session.agentId
+        || !record.team.members.some((member) => member.id === memberId && member.roleKind === 'worker')
+        || (record.team.members.find((member) => member.roleKind === 'reviewer')?.id || '') !== reviewerId) {
+        return { ok: false, code: 'conflict', detail: '项目已有不同的协作准备记录，请使用原请求继续。' }
+      }
+      const sessionId = `desk-${project.projectId}`
+      const runId = `run-${sessionId}`
+      const bound = runtime.bindSession(sessionId, runId, {
+        ...commanderMetadata(record, project.projectId, project.cwd),
+        onDemandCollaboration: true,
+      })
+      if (!bound.ok) return bound
+      setSession(sessionId, { id: sessionId, header: { cwd: project.cwd } })
+      const updated = workspaceStore.updateProject(project.projectId, { teamId, sessionId, runId, roster, onDemandCollaboration: true })
+      if (!updated.ok) return updated
+      if (session.id) {
+        const role = sessionManager.bindProjectRole(session.id, project.projectId, 'commander')
+        if (!role.ok) return role
+        sessionManager.publish({ type: 'project.collaboration.bound', sessionId: session.id, project: updated.project })
+      }
+      return { ok: true, project: updated.project, memberId }
+    }
+
+    if (reviewerId && !project.roster.reviewers.includes(reviewerId)) {
+      return { ok: false, code: 'conflict', detail: '该项目已有验收安排。当前委派不能更换审查者。' }
+    }
+    worker.member.connector = resolveAgentConnectorId(memberId)
+    const added = runtime.enrollConversationWorker(project.runId, worker.member, { kind: 'member', role: 'commander', id: session.agentId })
+    if (!added.ok) return added
+    if (project.roster.workers.includes(memberId)) return { ok: true, project, memberId }
+    const updated = workspaceStore.updateRoster(project.projectId, { ...project.roster, workers: [...project.roster.workers, memberId] })
+    if (!updated.ok) return updated
+    if (session.id) sessionManager.publish({ type: 'project.collaboration.bound', sessionId: session.id, project: updated.project })
+    return { ok: true, project: updated.project, memberId }
+  }
+
   const bootstrap = () => {
     const projects = workspaceStore.listProjects().map((project) => {
       const snapshot = project.runId ? runtime.getStatus(project.runId) : null
       const runningTaskCount = (snapshot?.tasks ?? []).filter((task) => ['running', 'review'].includes(task.state)).length
-      return { ...project, runningTaskCount }
+      return { ...project, effectiveDefaultRoleId: projectDefaultRoleId(project), runningTaskCount }
     })
     const leases = agentLease.snapshot()
     const leaseByAgent = new Map(leases.map((slot) => [slot.agentId, slot]))
@@ -4551,6 +4961,14 @@ export function createDesktopApp(options = {}) {
       automationPaused: workspaceStore.isAutomationPaused(),
       activeTab: workspaceStore.getActiveTab(),
       projects,
+      conversationRoles: workspaceStore.listConversationRoles().map((role) => {
+        const agent = findAgent(role.id)
+        const { id, name, avatar, agentId, duties, model } = role
+        return { id, name, avatar, agentId, duties, model, connectorId: agent?.connectorId ?? '', connectorAvailable: Boolean(connectorRegistry.get(agent?.connectorId)) }
+      }),
+      defaultRoleId: workspaceStore.getDefaultRoleId(),
+      mentionCandidates: collaborationAgents(),
+      projectSessions: sessionManager.list({ scope: 'project' }),
       agents: [
         ...catalog.map((agent) => {
           const slot = leaseByAgent.get(agent.id) ?? { state: 'idle', lease: null, queue: [] }
@@ -4719,12 +5137,23 @@ export function createDesktopApp(options = {}) {
   }
 
   const createDesktopProject = (input = {}) => {
-    if (workspaceStore.isAutomationPaused()) {
-      return { ok: false, code: 'precondition_failed', detail: '全局「暂停自动唤醒」已开启，请先恢复再创建项目' }
-    }
     const name = typeof input.name === 'string' ? input.name.trim() : ''
     if (!name) return { ok: false, code: 'invalid', detail: '项目名称不能为空' }
     const cwd = typeof input.cwd === 'string' ? input.cwd.trim() : ''
+    if (input.roster === undefined) {
+      if (!isAbsolute(cwd) || !statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) {
+        return { ok: false, code: 'invalid', detail: '请选择一个存在的本地目录' }
+      }
+      return workspaceStore.createProject({
+        name,
+        cwd,
+        context: typeof input.context === 'string' ? input.context.trim() : '',
+        mounts: { skillIds: [], allowedServers: [] },
+      })
+    }
+    if (workspaceStore.isAutomationPaused()) {
+      return { ok: false, code: 'precondition_failed', detail: '全局「暂停自动唤醒」已开启，请先恢复再创建项目' }
+    }
     const rosterInput = input.roster ?? {}
     const roster = {
       commander: typeof rosterInput.commander === 'string' ? rosterInput.commander.trim() : '',
@@ -4827,7 +5256,7 @@ export function createDesktopApp(options = {}) {
     let skillSync = null
     let freshProject = updated.project
     try {
-      if (rosterInput.mounts) workspaceStore.updateMounts(projectId, rosterInput.mounts)
+      if (rosterInput.mounts) workspaceStore.updateMounts(projectId, { ...project.mounts, ...rosterInput.mounts })
       freshProject = workspaceStore.getProject(projectId) ?? updated.project
       skillSync = junctions.reconcile(junctionAssignmentsFor(freshProject))
     } catch (error) {
@@ -4842,6 +5271,45 @@ export function createDesktopApp(options = {}) {
       skillSync,
       detail: '编队已保存；进行中的执行仍按启动时的名单收口，新的派发使用新编队',
     }
+  }
+
+  const updateProjectSettings = (projectId, input) => {
+    const project = workspaceStore.getProject(projectId)
+    if (!project) return { ok: false, code: 'not_found', detail: '项目不存在' }
+    if (typeof input.context !== 'string') return { ok: false, code: 'invalid', detail: '项目上下文必须是文本' }
+    if (input.defaultRoleId && !findAgent(input.defaultRoleId)?.capabilities.canLead) {
+      return { ok: false, code: 'invalid', detail: '此角色无法接管项目对话。' }
+    }
+    const knownSkills = new Set(registry.listSkills().map((item) => item.id))
+    const knownServers = new Set(registry.listMcpServers().map((item) => item.id))
+    const { skillIds, allowedServers } = input
+    if (!Array.isArray(skillIds) || !skillIds.every((id) => knownSkills.has(id))) {
+      return { ok: false, code: 'invalid', detail: '请从全局库选择项目 Skill' }
+    }
+    if (!Array.isArray(allowedServers) || !allowedServers.every((id) => knownServers.has(id))) {
+      return { ok: false, code: 'invalid', detail: '请从全局库选择项目 MCP' }
+    }
+
+    const changed = workspaceStore.updateProject(projectId, {
+      context: input.context.trim(),
+      ...(typeof input.defaultRoleId === 'string' ? { defaultRoleId: input.defaultRoleId } : {}),
+      mounts: { ...project.mounts, skillIds, allowedServers },
+    })
+    const saved = changed.ok ? { ...changed, project: { ...changed.project, effectiveDefaultRoleId: projectDefaultRoleId(changed.project) } } : changed
+    // 从旧分类挂载切换到逐项授权时，收回原来映射的整类 Skill。
+    if (saved.ok && project.runId && project.mounts.skillIds === null) {
+      const syncWarning = '项目设置已保存，旧 Skill 映射同步失败。请在全局中心重新同步。'
+      try {
+        const assignments = workspaceStore.listProjects().flatMap(junctionAssignmentsFor)
+        const sync = junctions.reconcile(mergeJunctionAssignments(assignments))
+        const syncFailed = !sync.ok || sync.applied.some((item) => item.errors.length > 0)
+        return { ...saved, skillSync: sync, ...(syncFailed ? { detail: syncWarning } : {}) }
+      } catch (error) {
+        logger?.warn?.('[skill-junction]', String(error?.message || error))
+        return { ...saved, detail: syncWarning }
+      }
+    }
+    return saved
   }
 
   const removeDesktopProject = (projectId) => {
@@ -4860,7 +5328,7 @@ export function createDesktopApp(options = {}) {
       if (unknownMcp.length > 0) {
         return {
           ok: false, code: 'adjudication_required',
-          detail: `项目 "${project.name || projectId}" 有已领取但状态未知的 MCP 执行（${unknownMcp[0].executionId}）；请先在项目面板完成人工裁决或等待成员停止确认，不能直接删除项目`,
+          detail: `项目 "${project.name || projectId}" 有已领取但状态未知的 MCP 执行（${unknownMcp[0].executionId}）；请先在项目对话完成人工裁决或等待成员停止确认，不能直接删除项目`,
           executionId: unknownMcp[0].executionId, taskId: unknownMcp[0].taskId,
         }
       }
@@ -5130,6 +5598,31 @@ export function createDesktopApp(options = {}) {
   }
 
   const desktopRoutes = new Map([
+    ['/desktop/roles', async (req, res) => {
+      const method = req.method || 'GET'
+      if (method === 'GET') {
+        return sendJson(res, 200, { ok: true, roles: workspaceStore.listConversationRoles(), defaultRoleId: workspaceStore.getDefaultRoleId() })
+      }
+      if (method !== 'POST' && method !== 'PATCH') return sendJson(res, 405, { ok: false, code: 'method_not_allowed' })
+      const body = await readJsonBody(req)
+      if (method === 'PATCH') {
+        if (typeof body.defaultRoleId !== 'string' || (body.defaultRoleId && !findAgent(body.defaultRoleId)?.capabilities.canLead)) {
+          return sendJson(res, 400, { ok: false, code: 'invalid', detail: '请选择能够接话的默认角色。' })
+        }
+        return sendJson(res, 200, workspaceStore.setDefaultRoleId(body.defaultRoleId))
+      }
+      const base = findBaseAgent(body.agentId)
+      if (!base || !connectorRegistry.get(base.connectorId)) {
+        return sendJson(res, 400, { ok: false, code: 'invalid', detail: '请先接入角色使用的 Agent 协议。' })
+      }
+      const adapter = connectorRegistry.get(resolveAgentConnectorId(base.id))
+      if (typeof body.model === 'string' && body.model.trim() && adapter.id !== 'codex'
+        && !['acp', 'openai-api', 'stream-json'].includes(adapter.protocol)) {
+        return sendJson(res, 400, { ok: false, code: 'invalid', detail: '此协议由客户端配置模型，请将角色模型留空。' })
+      }
+      const out = workspaceStore.saveConversationRole({ ...body, agentId: base.id })
+      return sendJson(res, out.ok ? 200 : statusOf(out.code), out)
+    }],
     ['/desktop/bootstrap', async (req, res) => {
       if ((req.method || 'GET').toUpperCase() !== 'GET') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
       return sendJson(res, 200, bootstrap())
@@ -5176,6 +5669,17 @@ export function createDesktopApp(options = {}) {
         status: seenAt ? 'connected' : 'waiting',
         lastMcpSeenAt: seenAt,
       })
+    }],
+    ['/desktop/native-mcp-link', async (req, res) => {
+      const method = req.method || 'GET'
+      if (method === 'GET') {
+        const out = nativeLinks.view(new URL(req.url, 'http://localhost').searchParams.get('agentId'))
+        return sendJson(res, out.ok ? 200 : statusOf(out.code), out)
+      }
+      if (method !== 'POST' && method !== 'DELETE') return sendJson(res, 405, { ok: false, code: 'method_not_allowed' })
+      const { agentId } = await readJsonBody(req)
+      const out = method === 'POST' ? nativeLinks.connect(agentId, mcpHub.hubInfo()) : nativeLinks.disconnect(agentId)
+      return sendJson(res, out.ok ? 200 : statusOf(out.code), out)
     }],
     ['/desktop/mcp/preview', async (req, res) => {
       if ((req.method || 'GET').toUpperCase() !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
@@ -5579,6 +6083,16 @@ export function createDesktopApp(options = {}) {
       }
       if (method === 'POST') {
         const body = await json()
+        if (body.scope === 'project' || body.projectId) {
+          const project = workspaceStore.getProject(body.projectId)
+          if (!project) return sendJson(res, 404, { ok: false, code: 'not_found', detail: '项目不存在' })
+          if (body.projectConversation === true || !body.agentId) {
+            body.projectConversation = true
+            body.agentId = projectDefaultRoleId(project)
+          }
+          body.cwd = project.cwd
+          body.roleKind = roleInProject(project, body.agentId)
+        }
         const out = sessionManager.openOrCreate(body)
         return sendJson(res, out.ok ? 200 : codeStatus(out.code), out)
       }
@@ -5620,6 +6134,12 @@ export function createDesktopApp(options = {}) {
     if (!match) return sendJson(res, 404, { ok: false, code: 'not_found' })
     const sessionId = decodeURIComponent(match[1])
     const sub = match[2] || ''
+
+    if (sub === 'project-history') {
+      if (method !== 'GET') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
+      const out = readProjectHistory(sessionId)
+      return sendJson(res, out.ok ? 200 : codeStatus(out.code), out)
+    }
 
     if (sub === 'binding') {
       if (method !== 'POST') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
@@ -5738,15 +6258,15 @@ export function createDesktopApp(options = {}) {
       return sendJson(res, out.ok ? 200 : statusOf(out.code), out)
     }
 
-    const projectMatch = rest.match(/^\/desktop\/projects\/([^/]+)(\/roster)?$/)
+    const projectMatch = rest.match(/^\/desktop\/projects\/([^/]+)(?:\/(roster|settings))?$/)
     if (projectMatch) {
       const projectId = decodeURIComponent(projectMatch[1])
-      const isRoster = Boolean(projectMatch[2])
+      const subresource = projectMatch[2]
       const method = (req.method || 'GET').toUpperCase()
-      if (isRoster) {
+      if (subresource) {
         if (method !== 'PATCH') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
         const body = await readJsonBody(req)
-        const out = updateDesktopRoster(projectId, body)
+        const out = subresource === 'settings' ? updateProjectSettings(projectId, body) : updateDesktopRoster(projectId, body)
         return sendJson(res, out.ok ? 200 : statusOf(out.code), out)
       }
       if (method !== 'DELETE') return sendJson(res, 405, { ok: false, code: 'invalid', detail: 'method not allowed' })
@@ -5842,6 +6362,7 @@ export function createDesktopApp(options = {}) {
     if (disposed) return
     disposed = true
     disposing = true
+    consultations.close()
     try { unsubscribePlanResume() } catch { /* ignore */ }
     try { uiActionBridge.dispose() } catch { /* ignore */ }
     try { runner.dispose() } catch { /* ignore */ }

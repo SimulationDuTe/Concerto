@@ -96,9 +96,11 @@ export function createApiAdapter({
     start({
       prompt = '',
       systemPrompt: turnSystemPrompt = '',
+      model: turnModel = '',
       onEvent = null,
       afterTurn = null,
     } = {}) {
+      const selectedModel = turnModel.trim() || cleanModel
       let cancelled = false
       let disposed = false
       let activeController = null
@@ -109,7 +111,7 @@ export function createApiAdapter({
       }
 
       const completion = (async () => {
-        if (!endpoint || !cleanModel) {
+        if (!endpoint || !selectedModel) {
           const detail = 'API 连接器缺少 baseUrl 或 model'
           emit({ type: CONNECTOR_EVENT.failed, detail })
           return { ok: false, status: 'failed', detail, text: '' }
@@ -146,7 +148,7 @@ export function createApiAdapter({
                 ...(resolvedKey ? { authorization: `Bearer ${resolvedKey}` } : {}),
               },
               body: JSON.stringify({
-                model: cleanModel,
+                model: selectedModel,
                 messages: history.slice(-32),
                 stream: true,
               }),

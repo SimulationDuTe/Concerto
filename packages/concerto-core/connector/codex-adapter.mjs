@@ -399,8 +399,12 @@ export function createCodexAdapter({ bin = '', defaultCwd = '', planModel = '', 
         try { server?.close?.() } catch { /* ignore */ }
       }
     },
-    start({ cwd, prompt, sandbox = 'read-only', approvals = 'ask', dynamicTools = [], developerInstructions = null, onToolCall = null, onEvent = () => {}, afterTurn = null, resumeSessionId = null, strictResume = false, persistThread = true, effort = 'low' }) {
+    start({ cwd, prompt, sandbox = 'read-only', approvals = 'ask', dynamicTools = [], developerInstructions = null, onToolCall = null, onEvent = () => {}, afterTurn = null, resumeSessionId = null, strictResume = false, persistThread = true, effort = 'low', model = '' }) {
       if (!['ask', 'accept', 'decline'].includes(approvals)) throw new Error('approvals must be ask, accept or decline')
+      // Send flat function definitions for compatibility with both versions of app-server.
+      const toolParams = Array.isArray(dynamicTools) && dynamicTools.length > 0
+        ? { dynamicTools: dynamicTools.map(({ type, ...tool }) => tool) }
+        : {}
       let threadId, turnId, activeTurn = false, cancelRequested = false, text = '', resumed = false
       let planning = Boolean(planModel)
       const plannedQuestions = new Map()
@@ -520,7 +524,7 @@ export function createCodexAdapter({ bin = '', defaultCwd = '', planModel = '', 
                   sandbox,
                   approvalPolicy,
                   ...(typeof developerInstructions === 'string' && developerInstructions.trim() ? { developerInstructions: developerInstructions.trim() } : {}),
-                  ...(Array.isArray(dynamicTools) && dynamicTools.length > 0 ? { dynamicTools } : {}),
+                  ...toolParams,
                 })
               } catch (firstErr) {
                 if (firstErr?.rpcCode === -32602) {
@@ -546,8 +550,9 @@ export function createCodexAdapter({ bin = '', defaultCwd = '', planModel = '', 
               sandbox,
               approvalPolicy,
               ephemeral: persistThread === false,
+              ...(model ? { model } : {}),
               ...(typeof developerInstructions === 'string' && developerInstructions.trim() ? { developerInstructions: developerInstructions.trim() } : {}),
-              ...(Array.isArray(dynamicTools) && dynamicTools.length > 0 ? { dynamicTools } : {}),
+              ...toolParams,
             })
             threadId = thread.thread.id
             emit({ type: 'execution.phase', phase: 'thread.ack' })
@@ -565,8 +570,9 @@ export function createCodexAdapter({ bin = '', defaultCwd = '', planModel = '', 
             emit({ type: 'execution.phase', phase: 'turn.sent' })
             const turn = await server.call('turn/start', {
               threadId, input: [{ type: 'text', text: next.prompt }], effort,
+              ...(model ? { model } : {}),
               ...(planModel ? { collaborationMode: { mode: planning ? 'plan' : 'default',
-                settings: { model: planModel, reasoning_effort: null, developer_instructions: null } } } : {}),
+                settings: { model: model || planModel, reasoning_effort: null, developer_instructions: null } } } : {}),
             })
             turnId = turn.turn.id
             activeTurn = true

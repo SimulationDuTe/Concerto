@@ -3038,6 +3038,12 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
         }
         : {}),
       ...(source?.externalRequestId ? { externalRequestId: String(source.externalRequestId).slice(0, 128) } : {}),
+      ...(source?.nativeConversation ? { nativeConversation: {
+        agentId: String(source.nativeConversation.agentId ?? '').slice(0, 128),
+        sessionId: String(source.nativeConversation.sessionId ?? '').slice(0, 160),
+        messageId: String(source.nativeConversation.messageId ?? '').slice(0, 160),
+        reviewerId: String(source.nativeConversation.reviewerId ?? '').slice(0, 128),
+      } } : {}),
     }
     if (!clean.sessionId || !clean.turnId) return fail('invalid', 'sessionId and turnId required')
     const current = task.delegationSource
@@ -3089,6 +3095,17 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     }
     appendEvent(scope, 'session.bound', binding)
     return { ok: true, binding }
+  }
+
+  function enrollConversationWorker(scope, worker, actor) {
+    const state = sessions.get(scope)
+    if (!state?.metadata?.onDemandCollaboration || actor?.role !== 'commander' || state.metadata.commanderId !== actor.id
+      || worker?.roleKind !== 'worker' || worker.id === actor.id) return fail('unauthorized', 'project does not allow this assignment')
+    const existing = state.metadata.members.find((member) => member.id === worker.id)
+    if (existing) return existing.roleKind === 'worker' ? { ok: true } : fail('conflict', 'Agent already has a different role')
+    state.metadata.members.push(structuredClone(worker))
+    appendEvent(scope, 'member.enrolled', { memberId: worker.id, roleKind: 'worker' }, actor)
+    return { ok: true }
   }
 
   function continueCompletedRun(sessionId, { decisionId = null, carryBlueprintId = null } = {}) {
@@ -4417,6 +4434,7 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     if (!task) return null
     const workerExec = state.executions.get(task.executionId)
     return { taskId: task.taskId, executionId: task.executionId, resultId: task.result.resultId, memberId: task.memberId,
+      reviewerId: task.delegationSource?.nativeConversation?.reviewerId || null,
       cwd: workerExec.worktree?.path || workerExec.writeScope }
   }
 
@@ -4987,6 +5005,7 @@ export function createTeamRuntime({ policyRequiresReview = false, statePath = ''
     prepareReviewExemption,
     settleReviewExemption: transaction(settleReviewExemption),
     bindSession: transaction(bindSession),
+    enrollConversationWorker: transaction(enrollConversationWorker),
     continueCompletedRun: transaction(continueCompletedRun),
     getBinding: (id) => structuredClone(bindings.get(id) ?? null),
     authorizeTask,

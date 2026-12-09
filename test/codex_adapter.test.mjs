@@ -111,6 +111,21 @@ test('adapter timestamps request receipt and separates handshake / turn phases',
 })
 
 
+test('start and resume send one flat dynamic tool format even with mixed input definitions', async () => {
+  const inputSchema = { type: 'object', properties: {} }
+  const dynamicTools = [
+    { type: 'function', name: 'get_team_status', description: 'Read project status', inputSchema },
+    { name: 'consult_agent', description: 'Consult an Agent', inputSchema },
+  ]
+  for (const resumeSessionId of [null, 'thread-fixture']) {
+    const result = await adapterFor('legacy_dynamic_tools').start({
+      prompt: 'fixture', dynamicTools, resumeSessionId, strictResume: true,
+    }).completion
+    assert.equal(result.ok, true, result.detail)
+  }
+  assert.equal(dynamicTools[0].type, 'function')
+})
+
 test('item/tool/call invokes onToolCall and replies with DynamicToolCallResponse', async () => {
   let receivedTool = null
   const result = await adapterFor('item/tool/call').start({

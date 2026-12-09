@@ -19,6 +19,24 @@ export function roleInProject(project, agentId) {
   return null
 }
 
+/** 普通项目会话从其服务端绑定取得显式项目授权。 */
+export function resolveProjectResourceAccess(project, availableServers) {
+  if (!project) return { ok: false, code: 'not_found', detail: '项目不存在' }
+  const mounts = normalizeMounts(project.mounts)
+  return {
+    ok: true,
+    skillIds: mounts.skillIds ?? [],
+    skillCategories: null,
+    allowedServers: (mounts.allowedServers ?? []).filter((id) => availableServers.includes(id)),
+  }
+}
+
+export function canReadGlobalSkill(access, skill) {
+  return (access.skillCategories === null || access.skillCategories?.includes(skill.category))
+    && (access.skillIds == null || access.skillIds.includes(skill.id))
+    && !access.legacyNoProject
+}
+
 /**
  * @param {object} project workspaceStore 项目
  * @param {object} input
@@ -56,7 +74,8 @@ export function resolveSeatResourceAccess(project, { memberId, roleKind = '', av
     memberId: id,
     roleKind: actualRole,
     seat: actualRole,
-    skillCategories: [...(mounts.skillCategories[actualRole] ?? [])],
+    skillCategories: project.onDemandCollaboration ? null : [...(mounts.skillCategories[actualRole] ?? [])],
+    skillIds: mounts.skillIds,
     allowedServers,
     explicitServerGrant: mounts.allowedServers,
     legacyServerAccess,

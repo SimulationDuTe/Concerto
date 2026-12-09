@@ -94,6 +94,9 @@ function sanitizeMessage(raw) {
     id,
     role,
     text: typeof raw.text === 'string' ? raw.text : '',
+    ...(raw.speaker && typeof raw.speaker === 'object' ? { speaker: structuredClone(raw.speaker) } : {}),
+    ...(raw.recipient && typeof raw.recipient === 'object' ? { recipient: structuredClone(raw.recipient) } : {}),
+    ...(Array.isArray(raw.mentions) ? { mentions: structuredClone(raw.mentions) } : {}),
     turnId: typeof raw.turnId === 'string' ? raw.turnId : null,
     status,
     error: typeof raw.error === 'string' ? raw.error : '',
@@ -102,6 +105,7 @@ function sanitizeMessage(raw) {
     ...(typeof raw.origin === 'string' && raw.origin ? { origin: raw.origin } : {}),
     ...(raw.resumeOf && typeof raw.resumeOf === 'object' ? { resumeOf: structuredClone(raw.resumeOf) } : {}),
     ...(raw.delegationRequest && typeof raw.delegationRequest === 'object' ? { delegationRequest: raw.delegationRequest } : {}),
+    ...(typeof raw.planProposalId === 'string' ? { planProposalId: raw.planProposalId } : {}),
     ...(raw.bindingRequest && typeof raw.bindingRequest === 'object' ? { bindingRequest: raw.bindingRequest } : {}),
     createdAt: typeof raw.createdAt === 'string' ? raw.createdAt : nowIso(),
     updatedAt: typeof raw.updatedAt === 'string' ? raw.updatedAt : nowIso(),
@@ -138,11 +142,16 @@ function sanitizeSession(raw, getCapabilities) {
     agentId,
     connectorId,
     scope: raw.scope === 'project' ? 'project' : 'hub',
+    ...(raw.projectConversation === true ? {
+      projectConversation: true,
+      routeKey: typeof raw.routeKey === 'string' ? raw.routeKey : '',
+      roleSessions: raw.roleSessions && typeof raw.roleSessions === 'object' ? { ...raw.roleSessions } : {},
+    } : {}),
     projectId: typeof raw.projectId === 'string' && raw.projectId.trim() ? raw.projectId.trim() : null,
     roleKind: ['commander', 'worker', 'reviewer'].includes(raw.roleKind) ? raw.roleKind : null,
     title: typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim() : `${agentId} 会话`,
     cwd: typeof raw.cwd === 'string' ? raw.cwd : '',
-    sandbox: normalizeSandbox(raw.sandbox, raw.roleKind),
+    sandbox: raw.projectConversation === true ? 'read-only' : normalizeSandbox(raw.sandbox, raw.roleKind),
     approvals: normalizeApprovals(raw.approvals),
     nativeSessionId,
     nativeSessionHasTurn,
@@ -192,6 +201,7 @@ export function createDesktopSessionManager({
   defaultCwd = '',
   resolveAgentConnector = null,
   resolveProjectTools = null,
+  resolveConversationTurn = null,
   logger = console,
 } = {}) {
   const targetPath = filePath || (stateDir ? join(stateDir, 'desktop', 'sessions.json') : '')
@@ -229,6 +239,7 @@ export function createDesktopSessionManager({
       agentId: session.agentId,
       connectorId: session.connectorId,
       scope: session.scope,
+      ...(session.projectConversation ? { projectConversation: true } : {}),
       projectId: session.projectId,
       roleKind: session.roleKind,
       title: session.title,
@@ -257,6 +268,7 @@ export function createDesktopSessionManager({
         ...m,
         toolEvents: Array.isArray(m.toolEvents) ? m.toolEvents.map((e) => ({ ...e })) : [],
         ...(m.delegationRequest ? { delegationRequest: structuredClone(m.delegationRequest) } : {}),
+        ...(m.planProposalId ? { planProposalId: m.planProposalId } : {}),
         ...(m.bindingRequest ? { bindingRequest: structuredClone(m.bindingRequest) } : {}),
         ...(Array.isArray(m.delegations) ? { delegations: structuredClone(m.delegations) } : {}),
       }))
@@ -274,6 +286,9 @@ export function createDesktopSessionManager({
           agentId: s.agentId,
           connectorId: s.connectorId,
           scope: s.scope,
+          ...(s.projectConversation ? {
+            projectConversation: true, routeKey: s.routeKey, roleSessions: s.roleSessions,
+          } : {}),
           projectId: s.projectId,
           roleKind: s.roleKind,
           title: s.title,
@@ -363,22 +378,24 @@ export function createDesktopSessionManager({
     const roleKind = scope === 'project' && ['commander', 'worker', 'reviewer'].includes(input.roleKind)
       ? input.roleKind
       : null
+    const projectConversation = scope === 'project' && input.projectConversation === true
     const requestedCwd = typeof input.cwd === 'string' && input.cwd.trim() ? input.cwd.trim() : ''
     const resolvedCwd = requestedCwd || defaultCwd || process.cwd()
 
     // 若未强制新建，优先复用同一 (agentId, scope, projectId) 最近一次会话。
     if (input.forceNew !== true) {
       const existing = [...sessions.values()]
-        .filter((s) => s.agentId === agentId && s.scope === scope && s.projectId === projectId)
+        .filter((s) => s.scope === scope && s.projectId === projectId
+          && (projectConversation ? s.projectConversation : !s.projectConversation && s.agentId === agentId))
         .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)))[0]
       if (existing) {
         if (requestedCwd && !live.has(existing.id) && existing.messages.length === 0) {
           existing.cwd = requestedCwd
         }
         if (roleKind) existing.roleKind = roleKind
-        if (input.sandbox) existing.sandbox = normalizeSandbox(input.sandbox, roleKind)
+        if (input.sandbox && !projectConversation) existing.sandbox = normalizeSandbox(input.sandbox, roleKind)
         if (input.approvals) existing.approvals = normalizeApprovals(input.approvals)
-        if (!live.has(existing.id) && connectorId && existing.connectorId !== connectorId) {
+        if (!projectConversation && !live.has(existing.id) && connectorId && existing.connectorId !== connectorId) {
           existing.connectorId = connectorId
         }
         existing.capabilities = getCapabilities(existing.connectorId)
@@ -397,13 +414,14 @@ export function createDesktopSessionManager({
       agentId,
       connectorId,
       scope,
+      ...(projectConversation ? { projectConversation: true, routeKey: '', roleSessions: {} } : {}),
       projectId,
       roleKind,
       title: typeof input.title === 'string' && input.title.trim()
         ? input.title.trim()
-        : `${agent?.name ?? agentId}${scope === 'project' ? ' · 项目会话' : ' · 会话'}`,
+        : (projectConversation ? '项目对话' : `${agent?.name ?? agentId}${scope === 'project' ? ' · 项目会话' : ' · 会话'}`),
       cwd: resolvedCwd,
-      sandbox: normalizeSandbox(input.sandbox, roleKind),
+      sandbox: projectConversation ? 'read-only' : normalizeSandbox(input.sandbox, roleKind),
       approvals: normalizeApprovals(input.approvals),
       nativeSessionId: null,
       nativeSessionHasTurn: false,
@@ -433,7 +451,7 @@ export function createDesktopSessionManager({
     if (typeof patch.cwd === 'string' && patch.cwd.trim() && session.scope !== 'project') {
       session.cwd = patch.cwd.trim()
     }
-    if (patch.sandbox) session.sandbox = normalizeSandbox(patch.sandbox, session.roleKind)
+    if (patch.sandbox && !session.projectConversation) session.sandbox = normalizeSandbox(patch.sandbox, session.roleKind)
     if (patch.approvals) session.approvals = normalizeApprovals(patch.approvals)
     if (typeof patch.title === 'string' && patch.title.trim()) session.title = patch.title.trim()
     session.updatedAt = nowIso()
@@ -468,7 +486,8 @@ export function createDesktopSessionManager({
     const id = typeof sessionId === 'string' ? sessionId.trim() : ''
     const session = sessions.get(id)
     if (!session) return { ok: false, code: 'not_found', detail: `会话 "${id}" 不存在` }
-    const text = typeof input.text === 'string' ? input.text.trim() : ''
+    const rawText = typeof input.text === 'string' ? input.text : ''
+    const text = rawText.trim()
     if (!text) return { ok: false, code: 'invalid', detail: '消息内容不能为空' }
     // 自由会话转交：同一 transferId 只提交一次；重试/双击返回原消息与轮次。
     const transferId = typeof input.transferId === 'string' && input.transferId.trim() ? input.transferId.trim() : ''
@@ -490,7 +509,42 @@ export function createDesktopSessionManager({
       return { ok: false, code: 'conflict', detail: '当前回合尚未结束，请等待完成、处理待办审批或点击停止' }
     }
 
-    const resolvedConnectorId = resolveConnectorId(session.agentId)
+    const route = (session.projectConversation || session.scope === 'hub') && resolveConversationTurn
+      ? resolveConversationTurn(session, { ...input, text: rawText }) : null
+    if (route && !route.ok) return route
+    const turnAgentId = route?.speaker.id ?? session.agentId
+    const resolvedConnectorId = resolveConnectorId(turnAgentId)
+    const chosenAdapter = connectorRegistry?.get?.(resolvedConnectorId)
+    if (route && !chosenAdapter) {
+      return { ok: false, code: 'unsupported_connector', detail: `「${route.speaker.name}」的运行端尚未连接。` }
+    }
+    if (route) {
+      const nextKey = JSON.stringify([turnAgentId, resolvedConnectorId, route.model || '', route.duties || ''])
+      if (session.routeKey !== nextKey || input.resumeMode === 'fresh') {
+        const previous = live.get(session.id)
+        if (previous) {
+          live.delete(session.id)
+          previous.closing = true
+          previous.resolveNextTurn?.(null)
+          try { previous.handle?.dispose?.() } catch (error) {
+            logger?.warn?.('[session-manager] participant cleanup failed:', String(error?.message || error))
+          }
+        }
+        if (session.routeKey && session.nativeSessionId) {
+          session.roleSessions[session.routeKey] = {
+            nativeSessionId: session.nativeSessionId, nativeSessionHasTurn: session.nativeSessionHasTurn,
+          }
+        }
+        const saved = input.resumeMode === 'fresh' ? null : session.roleSessions[nextKey]
+        session.nativeSessionId = saved?.nativeSessionId ?? null
+        session.nativeSessionHasTurn = saved?.nativeSessionHasTurn === true
+        session.resumeState = session.nativeSessionHasTurn ? 'ready' : 'new'
+        session.resumeDetail = ''
+        session.routeKey = nextKey
+        session.connectorId = resolvedConnectorId
+        session.capabilities = getCapabilities(resolvedConnectorId)
+      }
+    }
     if (resolvedConnectorId && resolvedConnectorId !== session.connectorId && !live.has(session.id)) {
       session.connectorId = resolvedConnectorId
       session.capabilities = getCapabilities(resolvedConnectorId)
@@ -521,7 +575,8 @@ export function createDesktopSessionManager({
     const userMessage = {
       id: `msg-${randomUUID().slice(0, 8)}`,
       role: 'user',
-      text,
+      text: route ? rawText : text,
+      ...(route ? { recipient: route.speaker, mentions: route.mentions, text: rawText } : {}),
       turnId,
       status: 'completed',
       error: '',
@@ -538,6 +593,7 @@ export function createDesktopSessionManager({
       text: '',
       turnId,
       status: 'streaming',
+      ...(route ? { speaker: route.speaker } : {}),
       error: '',
       toolEvents: [],
       createdAt: at,
@@ -567,7 +623,7 @@ export function createDesktopSessionManager({
         session: publicSession(session, { includeMessages: false }),
       })
       resolver({
-        prompt: text,
+        prompt: route?.prompt ?? text,
         accepted() {
           session.phase = 'turn.ack'
           emit({ type: 'session.phase', sessionId: session.id, turnId, phase: 'turn.ack' })
@@ -581,14 +637,15 @@ export function createDesktopSessionManager({
       && Boolean(session.nativeSessionId)
       && session.nativeSessionHasTurn === true
       && adapter.capabilities?.resume === true
+    const toolSession = route ? { ...session, agentId: turnAgentId, roleKind: null } : session
     const resolvedTools = typeof resolveProjectTools === 'function'
-      ? resolveProjectTools(session)
+      ? resolveProjectTools(toolSession)
       : null
     // 自由会话默认没有受管工具；只有显式声明 allowHub 的受限工具集才注入。
     const projectBinding = session.scope === 'project'
       ? resolvedTools
       : (resolvedTools?.allowHub === true ? resolvedTools : null)
-    const developerInstructions = session.scope === 'project' && session.roleKind === 'commander'
+    const developerInstructions = session.scope === 'project' && (route || session.roleKind === 'commander')
       ? PROJECT_COMMANDER_DEVELOPER_INSTRUCTIONS
       : null
     const effectiveCwd = projectBinding?.cwd || session.cwd || defaultCwd || process.cwd()
@@ -625,6 +682,7 @@ export function createDesktopSessionManager({
     })
 
     const onEvent = (ev) => {
+      if (entry.closing && live.get(session.id) !== entry) return
       if (!ev || typeof ev !== 'object') return
       const msg = currentAssistant()
       const activeTurn = entry.turnId
@@ -799,6 +857,7 @@ export function createDesktopSessionManager({
     }
 
     const afterTurn = async (turnRef) => {
+      if (entry.closing && live.get(session.id) !== entry) return null
       const msg = currentAssistant()
       const finishedTurnId = entry.turnId
       if (turnRef?.threadId) session.nativeSessionId = String(turnRef.threadId)
@@ -813,6 +872,11 @@ export function createDesktopSessionManager({
       session.phase = 'idle'
       session.updatedAt = nowIso()
       persist()
+      // Approval subscriptions can immediately resume the original turn during emit.
+      const nextTurn = entry.closing || closingAll ? null : new Promise((resolve) => {
+        entry.waitingNextTurn = true
+        entry.resolveNextTurn = resolve
+      })
       emit({
         type: 'turn.completed',
         sessionId: session.id,
@@ -820,18 +884,15 @@ export function createDesktopSessionManager({
         messageId: msg?.id ?? null,
         session: publicSession(session, { includeMessages: false }),
       })
-      if (entry.closing || closingAll) return null
-      return await new Promise((resolve) => {
-        entry.waitingNextTurn = true
-        entry.resolveNextTurn = resolve
-      })
+      return nextTurn
     }
 
     try {
       const handle = adapter.start({
         cwd: effectiveCwd,
-        prompt: text,
-        sandbox: session.sandbox,
+        prompt: route?.prompt ?? text,
+        sandbox: route ? 'read-only' : session.sandbox,
+        ...(route?.model ? { model: route.model } : {}),
         approvals: session.approvals,
         ...(developerInstructions ? { developerInstructions } : {}),
         ...(wantResume ? { resumeSessionId: session.nativeSessionId, strictResume: true } : {}),
@@ -855,6 +916,7 @@ export function createDesktopSessionManager({
 
       Promise.resolve(handle.completion)
         .then((result) => {
+          if (entry.closing && live.get(session.id) !== entry) return
           if (live.get(session.id) === entry) live.delete(session.id)
           const msg = currentAssistant()
           if (result?.threadId && !session.nativeSessionId) session.nativeSessionId = String(result.threadId)
@@ -914,6 +976,7 @@ export function createDesktopSessionManager({
           })
         })
         .catch((error) => {
+          if (entry.closing && live.get(session.id) !== entry) return
           if (live.get(session.id) === entry) live.delete(session.id)
           const msg = currentAssistant()
           const detail = String(error?.message || error)
@@ -1086,6 +1149,7 @@ export function createDesktopSessionManager({
     if (patch.delegationRequest && typeof patch.delegationRequest === 'object') {
       message.delegationRequest = structuredClone(patch.delegationRequest)
     }
+    if (typeof patch.planProposalId === 'string') message.planProposalId = patch.planProposalId
     if (patch.bindingRequest && typeof patch.bindingRequest === 'object') {
       message.bindingRequest = structuredClone(patch.bindingRequest)
     }
@@ -1093,6 +1157,16 @@ export function createDesktopSessionManager({
     session.updatedAt = at
     persist()
     return { ok: true, message: { ...message } }
+  }
+
+  const bindProjectRole = (sessionId, projectId, roleKind) => {
+    const session = sessions.get(sessionId)
+    if (session?.scope !== 'project' || session.projectId !== projectId || (session.roleKind && session.roleKind !== roleKind)) {
+      return { ok: false, code: 'unauthorized', detail: '会话与项目角色不匹配。' }
+    }
+    session.roleKind = roleKind
+    persist()
+    return { ok: true }
   }
 
   /** 供桌面服务把 Runtime 事实广播到该会话的 SSE 订阅者。 */
@@ -1404,6 +1478,7 @@ export function createDesktopSessionManager({
     remove,
     pushSystemNotice,
     updateMessage,
+    bindProjectRole,
     publish,
     subscribe,
     activeProcessSummary,

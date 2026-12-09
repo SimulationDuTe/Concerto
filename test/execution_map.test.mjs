@@ -313,19 +313,17 @@ test('extractLiveStreamPreview: tool count, latest label, tail lines trimmed to 
   assert.equal(extractLiveStreamPreview().toolCount, 0)
 })
 
-test('built bundle ships the execution map hooks without breaking hosted-theme invariants', () => {
+test('conversation execution map keeps task anchors, controls and themed motion', () => {
   const raw = readUiSources()
   // esbuild 以 ascii charset 输出，中文与 emoji 均为 \uXXXX 转义，比对前先解码。
   const bundle = raw
     .replace(/\\u\{([0-9A-Fa-f]+)\}/g, (_, hex) => String.fromCodePoint(Number.parseInt(hex, 16)))
     .replace(/\\u([0-9A-Fa-f]{4})/g, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)))
-  assert.ok(/data-concerto-section["']?\s*[:=]\s*["']execution-map["']/.test(bundle), '概览里必须有执行地图分区')
+  assert.ok(/data-concerto-section["']?\s*[:=]\s*["']execution-map["']/.test(bundle), '对话里必须有执行地图分区')
   assert.ok(bundle.includes('data-concerto-map-node'), '任务节点必须有稳定 data 钩子')
   assert.ok(bundle.includes('data-concerto-exec-map-toolbar'), '必须有紧凑工具栏')
   assert.ok(bundle.includes('readExecutionMapCamera('), '相机记忆读取必须由组件承载')
-  assert.ok(bundle.includes('data-concerto-live-stage'), '支柱 1 的实时舞台钩子必须保留')
-  assert.ok(bundle.includes('data-concerto-task-id'), '支柱 1 划选追问锚点必须保留')
-  assert.ok(bundle.includes('data-conversation-scroll'), '支柱 1 的限域隐藏规则必须仍在')
+  assert.ok(bundle.includes('data-concerto-task-id'), '任务节点必须保留可选中的任务 ID')
   for (const nodeType of ['.concerto-exec-map', '.concerto-map-workspace', '.concerto-map-node', '.concerto-map-edge']) {
     assert.ok(bundle.includes(nodeType), `缺少样式 ${nodeType}`)
   }

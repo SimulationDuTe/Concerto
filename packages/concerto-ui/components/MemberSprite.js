@@ -46,7 +46,7 @@ function resolveInstrument(member) {
  * - Standard sizes (§2.4): 20 (Kanban card) / 32 (Roster) / 48 (Chat avatar) / 72 (Drawer header)
  */
 export function MemberGlyph({ member, state = 'idle', size = 32 }) {
-  const color = member?.roleKind === 'commander' ? 'var(--cc-accent)' : memberColor(member?.id)
+  const color = member?.roleKind === 'commander' ? 'var(--cc-accent)' : member?.color || memberColor(member?.id)
   const ring = stateRingColor(state)
   const instrument = resolveInstrument(member)
   const isRunning = state === 'running' || state === '协调'

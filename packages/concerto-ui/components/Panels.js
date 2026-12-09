@@ -1649,7 +1649,7 @@ export function AdjudicationCard({ execution, disabled, onSubmit, bare = false }
     h('div', { style: { ...styles.muted, fontSize: 'var(--cc-fs-meta)' } }, (execution.memberId || '') + ' · ' + (timedOut
       ? (execution.timeout?.stopConfirmed === true ? '执行超时（后端进程已停止，未产生可审查交付）' : '执行超时（后端进程停止状态未确认）')
       : '状态未知（上次运行结果尚未确认）')),
-    h('div', { style: { ...styles.muted, fontSize: 'var(--cc-fs-caption)', marginTop: 2 } }, '在团队页裁决后会自动唤醒指挥者继续推进，无需切回对话页。'),
+    h('div', { style: { ...styles.muted, fontSize: 'var(--cc-fs-caption)', marginTop: 2 } }, '提交裁决后，Runtime 会按当前状态继续处理。'),
     execution.writeScope && h('p', { style: { ...styles.muted, fontSize: 'var(--cc-fs-caption)', overflowWrap: 'anywhere' } }, '工作目录被上次未确认的运行占用：' + execution.writeScope),
     delivery && h(DeliveryRecoveryNote, { delivery }),
     h('label', { style: { display: 'flex', gap: 6, alignItems: 'center', marginTop: 6, fontSize: 'var(--cc-fs-meta)' } },

@@ -147,18 +147,16 @@ test('buildTaskArtifactBadges: aggregated by taskId with latest version', () => 
   assert.equal(list.find((item) => item.id === 'graph').type, 'mindmap')
 })
 
-test('built bundle ships structured-workspace hooks without breaking pillar-1 invariants', () => {
+test('structured workspace exposes fixed evidence and reviews alongside the original conversation', () => {
   const raw = readUiSources()
   const bundle = raw
     .replace(/\\u\{([0-9A-Fa-f]+)\}/g, (_, hex) => String.fromCodePoint(Number.parseInt(hex, 16)))
     .replace(/\\u([0-9A-Fa-f]{4})/g, (_, hex) => String.fromCharCode(Number.parseInt(hex, 16)))
   assert.ok(bundle.includes('concerto-checklist-detail'), '清单长细则折叠样式必须进包')
   assert.ok(bundle.includes('data-concerto-checklist-view'), '清单/阶段流程切换钩子必须进包')
-  assert.ok(bundle.includes('data-concerto-pulse-feed'), '实时脉搏钩子必须保留')
-  assert.ok(bundle.includes('has([data-concerto-team-view])'), '支柱 1 限域清场 CSS 必须保留')
-  assert.ok(bundle.includes('[data-composer-seat]'), '支柱 1 清场目标必须保留')
-  assert.ok(bundle.includes('concerto-task-detail-tabs'), '任务详情子页签必须进包')
-  assert.ok(bundle.includes('data-concerto-live-stage'), '乐团舞台钩子必须保留')
-  assert.ok(bundle.includes('data-concerto-key-task'), '重点任务钩子必须保留')
+  assert.ok(bundle.includes('data-concerto-delegation-evidence-section'), '交付证据须直接在对话展开')
+  assert.ok(bundle.includes('data-concerto-review'), '审查结论须留在对应交付下')
+  assert.ok(bundle.includes('data-concerto-artifact-ref'), '成果须携带固定引用')
+  assert.ok(bundle.includes('data-concerto-session-timeline'), '对话时间线须承载这些组件')
   assert.ok(bundle.includes('prefers-reduced-motion'), '动效降级必须保留')
 })

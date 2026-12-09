@@ -10,6 +10,8 @@ import {
   fetchDesktopDiscovery,
   fetchGlobalStatus,
   fetchManualMcpConfig,
+  fetchNativeMcpLink,
+  setNativeMcpLink,
   injectAgentMcp,
   previewAgentMcp,
   removeAgentMcp,
@@ -18,7 +20,6 @@ import {
 } from '../desktop.js'
 import AgentGlyph from './AgentGlyph.jsx'
 import UnifiedSessionPane from './UnifiedSessionPane.jsx'
-import ProjectPanel from './ProjectPanel.jsx'
 import { capabilityBadge, categoryLabel, DESKTOP_WINDOW_WAIT_MS } from '../../concerto-core/desktop/agent_catalog.mjs'
 import { shouldAttemptDock, agentRunState, needsConfigHint, protocolProbeLabel } from '../desktop_canvas.js'
 
@@ -27,6 +28,57 @@ const LITE_ACTIONABLE_STATES = new Set(['pending', 'blocked', ...ACTIVE_STATES])
 const DOCK_POLL_MS = 600
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
+
+function NativeMcpControl({ agentId }) {
+  const [link, setLink] = React.useState(null)
+  const [busy, setBusy] = React.useState(false)
+  const [error, setError] = React.useState('')
+  const waiting = link?.configured && !link.lastSeenAt
+
+  React.useEffect(() => {
+    let active = true
+    const read = async () => {
+      try {
+        const out = await fetchNativeMcpLink(agentId)
+        if (!out.ok) throw new Error(out.detail)
+        if (active) setLink(out)
+      } catch (reason) {
+        if (active) setError(reason.message)
+      }
+    }
+    if (!link) void read()
+    const timer = waiting ? setInterval(read, 2000) : null
+    return () => { active = false; clearInterval(timer) }
+  }, [agentId, waiting, Boolean(link)])
+
+  const toggle = async () => {
+    setBusy(true)
+    setError('')
+    try {
+      const out = await setNativeMcpLink(agentId, !link?.configured)
+      if (!out.ok) throw new Error(out.detail)
+      setLink(out)
+    } catch (reason) {
+      setError(reason.message)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return <>
+    <button
+      type="button"
+      className="cc-ghost-btn"
+      data-concerto-action="native-mcp-link"
+      disabled={busy || (!link && !error)}
+      onClick={toggle}
+    >{busy ? '正在更新连接…' : link?.configured ? '断开原厂连接' : '连接原厂应用'}</button>
+    <span role="status" data-concerto-native-link-status={link?.lastSeenAt ? 'connected' : waiting ? 'waiting' : 'disconnected'}>
+      {link?.lastSeenAt ? '原厂已连接' : waiting ? '已配置，打开或重启 OpenCode 即可生效' : ''}
+    </span>
+    {error && <span className="cc-inline-error" role="alert">{error}</span>}
+  </>
+}
 
 function activeTaskOf(snapshot, memberId) {
   const tasks = Array.isArray(snapshot?.tasks) ? snapshot.tasks : []
@@ -140,7 +192,9 @@ function AgentLocalPanel({ agent, hub, onNotice, onChanged }) {
     ? '未扫描'
     : (agent.nativeEmbedding && !agent.launchable ? '未检测到桌面 App' : (agent.launchPath || agent.executablePath || (agent.installed ? '已安装' : '未检测到')))
   const runningText = pids.length > 0 ? `运行中 · PID ${pids.join(', ')}` : (agent?.running ? '运行中（PID 未知）' : '未运行')
-  const mcpText = lite ? '无本地 MCP 通道' : (MCP_STATUS_LABEL[agent?.mcpStatus] ?? '未检测')
+  const mcpText = agent?.id === 'opencode'
+    ? '由「连接原厂应用」管理'
+    : lite ? '无本地 MCP 通道' : (MCP_STATUS_LABEL[agent?.mcpStatus] ?? '未检测')
 
   // 应用内配置型：连接器参数由服务端按真实 stateDir 现场生成（hubFile / 固定路径代理）。
   const [manual, setManual] = React.useState(null)
@@ -389,14 +443,13 @@ export default function AgentWorkspaceView({
   lease,
   projects = [],
   hub = null,
-  projectPanel = null,
-  onCloseProjectPanel,
-  onEditRoster,
+  selectedConversationId = '',
+  projectConversation = false,
+  mentionCandidates,
+  onProjectSessions,
+  onRefreshProject,
+  onProjectChanged,
   onOpenProject,
-  onOpenProjectTask,
-  onOpenProjectMap,
-  onOpenProjectPlan,
-  onOpenArtifact,
   onOpenProjectSession,
   onCreateProject,
   onNotice,
@@ -431,20 +484,6 @@ export default function AgentWorkspaceView({
   const [liteBusy, setLiteBusy] = React.useState('')
   const [liteMessage, setLiteMessage] = React.useState('')
   const [liteConfirmRaw, setLiteConfirmRaw] = React.useState(false)
-  const workspaceRef = React.useRef(null)
-  const [splitWide, setSplitWide] = React.useState(false)
-
-  // 宽窗并排、窄窗抽屉：按工作区实际可用宽度判断，不依赖整屏宽度。
-  React.useEffect(() => {
-    const node = workspaceRef.current
-    if (!node || typeof ResizeObserver === 'undefined') return undefined
-    const measure = () => setSplitWide(node.getBoundingClientRect().width >= 1000)
-    measure()
-    const observer = new ResizeObserver(measure)
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [surfaceMode])
-
   React.useLayoutEffect(() => {
     canvasActiveRef.current = canvasActive
     return () => { canvasActiveRef.current = false }
@@ -764,8 +803,9 @@ export default function AgentWorkspaceView({
     <section className="cc-agentview" data-concerto-agent-view={`${mode}:${agent?.id ?? ''}`} aria-label={`${agent?.name ?? agent?.id} 工作区`}>
       <div className="cc-agentview-toolbar" data-concerto-agent-toolbar="true">
         <div className="cc-agentview-identity">
-          <AgentGlyph agentId={agent?.id} connector={agent?.connectorId} roleKind={roleKind} size={28} state={state} />
-          <strong className="cc-agentview-name">{agent?.name ?? agent?.id}</strong>
+          <AgentGlyph agentId={agent?.id} avatar={agent?.avatar} connector={agent?.connectorId} roleKind={roleKind} size={28} state={state} />
+          <strong className="cc-agentview-name">{projectConversation ? project.name : (agent?.name ?? agent?.id)}</strong>
+          {projectConversation && <span className="cc-badge">默认接话 · {agent?.name ?? agent?.id}</span>}
           <span className="cc-run-state" data-state={run.key} data-concerto-run-state="true">
             <span className="cc-run-dot" aria-hidden="true" />
             {run.label}
@@ -784,6 +824,7 @@ export default function AgentWorkspaceView({
           ) : null}
         </div>
         <div className="cc-agentview-actions">
+          {agent?.id === 'opencode' && <NativeMcpControl agentId={agent.id} />}
           {surfaceMode === 'session' && !agent?.customConnector && typeof onConfigureProtocol === 'function' ? (
             <button
               type="button"
@@ -795,7 +836,7 @@ export default function AgentWorkspaceView({
               {agent?.protocolBinding ? '已绑协议' : '配置协议'}
             </button>
           ) : null}
-          {agent?.unifiedSession && agent?.nativeEmbedding !== false ? (
+          {mode !== 'project' && agent?.unifiedSession && agent?.nativeEmbedding !== false ? (
             surfaceMode === 'session' ? (
               <button
                 type="button"
@@ -844,9 +885,6 @@ export default function AgentWorkspaceView({
               {launchBusy ? '启动中…' : '启动'}
             </button>
           ) : null}
-          {mode === 'project' && onEditRoster ? (
-            <button type="button" className="cc-ghost-btn" onClick={onEditRoster}>调整编队</button>
-          ) : null}
           {surfaceMode !== 'session' && mode === 'project' ? (
             <button type="button" className="cc-ghost-btn" data-concerto-action="wake" disabled={wakeBusy} onClick={wakeAgent}>
               {wakeBusy ? '唤醒中…' : '轻唤醒'}
@@ -868,11 +906,8 @@ export default function AgentWorkspaceView({
       <div className="cc-agentview-canvas">
         {surfaceMode === 'session' ? (
           <div
-            ref={workspaceRef}
             className="cc-session-workspace"
             data-concerto-session-workspace={mode}
-            data-panel-open={projectPanel?.open ? 'true' : 'false'}
-            data-panel-mode={projectPanel?.open ? (splitWide ? 'split' : 'drawer') : 'closed'}
           >
             <div className="cc-session-main">
               <UnifiedSessionPane
@@ -880,32 +915,23 @@ export default function AgentWorkspaceView({
                 agent={agent}
                 project={project}
                 roleKind={roleKind}
+                selectedConversationId={selectedConversationId}
+                projectConversation={projectConversation}
+                mentionCandidates={mentionCandidates}
+                onProjectSessions={onProjectSessions}
                 configOpen={configOpen}
                 modalOpen={modalOpen}
                 onConfigureProtocol={onConfigureProtocol}
-                onOpenNativeApp={agent?.nativeEmbedding !== false ? () => onChangeSurfaceMode?.('native') : null}
-                onOpenProjectTask={onOpenProjectTask}
-                onOpenProjectMap={onOpenProjectMap}
-                onOpenProjectPlan={onOpenProjectPlan}
-                onOpenArtifact={onOpenArtifact}
+                onOpenNativeApp={mode !== 'project' && agent?.nativeEmbedding !== false ? () => onChangeSurfaceMode?.('native') : null}
                 onOpenProjectSession={onOpenProjectSession}
                 onCreateProject={onCreateProject}
                 snapshot={snapshot}
                 members={members}
-                projectPanelOpen={Boolean(projectPanel?.open)}
+                onRefreshProject={onRefreshProject}
+                onProjectChanged={onProjectChanged}
                 onNotice={onNotice}
               />
             </div>
-            {mode === 'project' && projectPanel?.open ? (
-              <ProjectPanel
-                project={project}
-                sessionId={sessionId}
-                sessionInfo={projectPanel.sessionInfo || null}
-                requestKey={projectPanel.requestKey || 0}
-                wide={splitWide}
-                onClose={onCloseProjectPanel}
-              />
-            ) : null}
           </div>
         ) : (
         <div className="cc-dock" ref={dockRef} data-concerto-dock="agent" data-docked={dockStatus === 'docked' ? 'true' : 'false'}>
@@ -941,7 +967,7 @@ export default function AgentWorkspaceView({
         )}
       </div>
 
-      {mode === 'project' ? (
+      {mode === 'project' && project?.runId ? (
         <div className="cc-collab" data-concerto-collab-bar="true" data-collapsed={collabOpen ? 'false' : 'true'}>
           <div className="cc-collab-head">
             <span className="cc-collab-title">实时协作</span>

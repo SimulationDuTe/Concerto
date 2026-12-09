@@ -2,10 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 
 import {
-  isProjectPanelOpen,
   readProjectViewMap,
   resolveProjectView,
-  writeProjectPanelOpen,
   writeProjectView,
 } from '../packages/concerto-ui/project_workspace_state.js'
 import {
@@ -36,24 +34,18 @@ test('项目默认恢复上次有效会话，否则进入 Commander', () => {
   assert.equal(resolveProjectView(PROJECT, ''), 'codex')
 })
 
-test('没有 Commander 时回到编队/连接入口，不伪造会话', () => {
+test('没有 Commander 时回到新建对话入口，不伪造会话', () => {
   const noCommander = { ...PROJECT, roster: { commander: '', workers: ['doubao'], reviewers: [] } }
   assert.equal(resolveProjectView(noCommander, 'doubao'), 'doubao')
-  assert.equal(resolveProjectView(noCommander, ''), 'team')
-  assert.equal(resolveProjectView({ projectId: 'p2' }, ''), 'team')
+  assert.equal(resolveProjectView(noCommander, ''), '')
+  assert.equal(resolveProjectView({ projectId: 'p2' }, ''), '')
 })
 
-test('项目视图与面板展开状态按项目持久化', () => {
+test('项目的会话 Agent 选择按项目持久化', () => {
   const storage = memoryStorage()
   writeProjectView('p1', 'doubao', storage)
   writeProjectView('p2', 'codex', storage)
   assert.deepEqual(readProjectViewMap(storage), { p1: 'doubao', p2: 'codex' })
-  assert.equal(isProjectPanelOpen('p1', storage), false)
-  writeProjectPanelOpen('p1', true, storage)
-  assert.equal(isProjectPanelOpen('p1', storage), true)
-  assert.equal(isProjectPanelOpen('p2', storage), false)
-  writeProjectPanelOpen('p1', false, storage)
-  assert.equal(isProjectPanelOpen('p1', storage), false)
 })
 
 test('待办排序：审批 → 阻塞/未知 → 审查 → 待领取 → 执行中 → 已验收', () => {

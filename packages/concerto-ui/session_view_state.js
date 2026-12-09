@@ -90,6 +90,7 @@ export function createSessionUiStateStore({ storage = null } = {}) {
       for (const [key, val] of map.entries()) {
         out[key] = {
           draft: typeof val.draft === 'string' ? val.draft : '',
+          mentions: Array.isArray(val.mentions) ? val.mentions : [],
           activeSessionId: typeof val.activeSessionId === 'string' ? val.activeSessionId : '',
         }
       }
@@ -102,6 +103,7 @@ export function createSessionUiStateStore({ storage = null } = {}) {
     if (!val || typeof val !== 'object') continue
     memory.set(key, {
       draft: typeof val.draft === 'string' ? val.draft : '',
+      mentions: Array.isArray(val.mentions) ? val.mentions : [],
       scrollTop: 0,
       pinnedToBottom: true,
       selectionStart: null,
@@ -116,6 +118,7 @@ export function createSessionUiStateStore({ storage = null } = {}) {
     if (hit) return { ...hit }
     return {
       draft: '',
+      mentions: [],
       scrollTop: 0,
       pinnedToBottom: true,
       selectionStart: null,
@@ -131,6 +134,7 @@ export function createSessionUiStateStore({ storage = null } = {}) {
     const next = {
       ...prev,
       ...(typeof partial.draft === 'string' ? { draft: partial.draft } : {}),
+      ...(Array.isArray(partial.mentions) ? { mentions: partial.mentions } : {}),
       ...(Number.isFinite(partial.scrollTop) ? { scrollTop: Math.max(0, partial.scrollTop) } : {}),
       ...(typeof partial.pinnedToBottom === 'boolean' ? { pinnedToBottom: partial.pinnedToBottom } : {}),
       ...(partial.selectionStart === null || Number.isInteger(partial.selectionStart) ? { selectionStart: partial.selectionStart } : {}),
@@ -206,8 +210,12 @@ export function mergeSessionSnapshot(previous, incoming) {
       }
       return {
         ...message,
+        ...(old.consultations?.length ? {
+          consultations: old.consultations.reduce(mergeConsultation, message.consultations ?? []),
+        } : {}),
         ...(delegations?.length ? { delegations } : {}),
         ...(!message.delegationRequest && old.delegationRequest ? { delegationRequest: old.delegationRequest } : {}),
+        ...(!message.planProposalId && old.planProposalId ? { planProposalId: old.planProposalId } : {}),
         ...(!message.bindingRequest && old.bindingRequest ? { bindingRequest: old.bindingRequest } : {}),
       }
     }),
@@ -224,6 +232,15 @@ export function applySessionEvent(session, event) {
 
   const type = String(event.type || '')
 
+  if (type === 'consultation.updated' && event.consultation) {
+    return {
+      ...session,
+      messages: (session.messages ?? []).map((message) => message.id === event.messageId
+        ? { ...message, consultations: mergeConsultation(message.consultations ?? [], event.consultation) }
+        : message),
+    }
+  }
+
   if (type === 'delegation.updated') {
     const messages = withDelegationCards(session.messages ?? [], event.cards)
     return messages === session.messages ? session : { ...session, messages }
@@ -231,6 +248,10 @@ export function applySessionEvent(session, event) {
 
   if (type === 'delegation.request.updated') {
     return { ...session, messages: withMessageLink(session.messages ?? [], event, 'delegationRequest') }
+  }
+
+  if (type === 'plan.proposal.linked') {
+    return { ...session, messages: withMessageLink(session.messages ?? [], { ...event, request: event.proposalId }, 'planProposalId') }
   }
 
   if (type === 'binding.requested' || type === 'binding.applied') {
@@ -343,6 +364,13 @@ export function applySessionEvent(session, event) {
   }
 
   return session
+}
+
+function mergeConsultation(list, record) {
+  const current = list.find((item) => item.id === record.id)
+  if (!current) return [...list, record]
+  if (current.updatedAt > record.updatedAt || (current.status !== 'running' && record.status === 'running')) return list
+  return list.map((item) => item.id === record.id ? record : item)
 }
 
 /** 根据后端实际能力与状态生成诚实的恢复状态说明。 */
